@@ -98,3 +98,9 @@ build-logs/
 %SystemDrive%/
 .local/
 compile_out.txt
+
+# 公开仓库只放软件本身（2026-12-13）：工程文档、开发脚本、AI 协作规则只留本地
+docs/
+tools/
+AGENTS.md
+

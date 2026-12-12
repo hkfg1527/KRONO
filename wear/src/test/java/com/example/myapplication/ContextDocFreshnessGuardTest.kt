@@ -3,6 +3,8 @@ package com.example.myapplication
 import com.example.myapplication.readProjectFile
 import java.io.File
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
 import org.junit.Test
 
 /**
@@ -14,8 +16,23 @@ import org.junit.Test
  *
  * 判据只钉最容易同步的东西：版本号。而且**两个接续段都要写**（0.0.0.100 审查点名）：
  * 以前只在整篇里 `contains`，于是 §0.0 写对了、§0.5 还停在上一个版本时守卫照样绿。
+ *
+ * `docs/` 只在本地留存（公开仓库只放软件本身，不带工程文档），所以没有 docs/ 时整组跳过：
+ * 「文档不在仓库里」不是失败。
  */
 class ContextDocFreshnessGuardTest {
+
+    /** docs/ 可能不在（CI、新克隆），也可能在（本机开发）。本机三条候选路径任一存在即认为有。 */
+    private fun localDocsDir(): File? =
+        sequenceOf(File("../docs"), File("docs"), File("wear/docs"))
+            .map { it.absoluteFile }
+            .firstOrNull { it.isDirectory }
+
+    @Before
+    fun skipWhenDocsAreNotOnDisk() {
+        val docs = localDocsDir()
+        assumeTrue("本地没有 docs/（仓库不提交工程文档），跳过文档新鲜度守卫", docs != null)
+    }
 
     private fun currentVersionName(): String {
         val gradle = readProjectFile("build.gradle.kts")
