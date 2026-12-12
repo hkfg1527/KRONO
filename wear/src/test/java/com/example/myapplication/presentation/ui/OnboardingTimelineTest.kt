@@ -1,56 +1,70 @@
 package com.example.myapplication.presentation.ui
 
-import com.example.myapplication.agent.AgentPreferences
-import com.example.myapplication.agent.FakeSharedPreferences
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 迎新动画编排与真实本地初始化测试：
- * - 关动效直达教学阶段，开动效从点阵汇聚开场；
- * - 旋转形变曲线从星轨平稳落到表针与进度弧；
- * - 真实初始化不依懒 API Key、三步全部就绪。
- */
 class OnboardingTimelineTest {
-
     @Test
-    fun initialPhaseRespectsAnimationsToggle() {
-        assertEquals(OnboardingPhase.DOTS_CONVERGE, OnboardingTimeline.initialPhase(animationsEnabled = true))
-        assertEquals(OnboardingPhase.TUTORIAL, OnboardingTimeline.initialPhase(animationsEnabled = false))
+    fun fourTilesEndOnTheProjectNameAfterChat() {
+        assertEquals(4, OnboardingTimeline.TileCount)
+        assertEquals("Wrist Agent", OnboardingTimeline.ProjectName)
+        assertEquals(1f, OnboardingTimeline.Stage.Reply.at(0.76f), 0f)
+        assertEquals(0f, OnboardingTimeline.Stage.Brand.at(0.76f), 0f)
+        assertEquals(1f, OnboardingTimeline.Stage.Brand.at(0.91f), 0f)
     }
 
     @Test
-    fun convergeFactorClampsAndIncreasesMonotonically() {
-        assertEquals(0f, OnboardingTimeline.convergeFactor(-0.2f), 0.001f)
-        assertEquals(1f, OnboardingTimeline.convergeFactor(1.4f), 0.001f)
-        val early = OnboardingTimeline.convergeFactor(0.25f)
-        val late = OnboardingTimeline.convergeFactor(0.75f)
-        assertTrue(early > 0f && late > early && late < 1f)
+    fun controlsFollowTheFingerBeforeRelease() {
+        assertEquals(0.5f, OnboardingPractice.travel(2, 0f, -14f), 0.001f)
+        assertEquals(0f, OnboardingPractice.travel(2, 0f, 12f), 0f)
+        assertEquals(0.5f, OnboardingPractice.travel(3, -18f, 0f), 0.001f)
+        assertEquals(0.5f, OnboardingPractice.travel(4, -28f, 0f), 0.001f)
+        assertEquals(1f, OnboardingPractice.travel(4, -80f, 0f), 0f)
+        assertEquals(null, OnboardingPractice.feedback(4, -40f, 0f, 300, 0.85f))
     }
 
     @Test
-    fun dialMorphTransitionsFromOrbitPhaseToSettledHandsAndArc() {
-        val orbiting = OnboardingTimeline.dialMorphState(0.25f)
-        assertEquals(0f, orbiting.handFraction, 0.001f)
-        assertTrue(orbiting.orbitAngleDeg > 0f && orbiting.orbitAngleDeg < 360f)
-
-        val settled = OnboardingTimeline.dialMorphState(1.0f)
-        assertEquals(1f, settled.handFraction, 0.001f)
-        assertEquals(360f, settled.orbitAngleDeg, 0.001f)
-        assertEquals(210f, settled.arcSweepDeg, 0.01f)
-        assertEquals(1f, settled.arcAlpha, 0.001f)
-        assertTrue(settled.minuteAngleDeg > settled.hourAngleDeg)
+    fun practiceDistinguishesTapsHoldsAndSwipeDirection() {
+        fun tryIt(page: Int, x: Float = 0f, y: Float = 0f, ms: Long = 100L) =
+            OnboardingPractice.feedback(page, x, y, ms, 0.85f)
+        assertEquals(null, tryIt(0, ms = 339))
+        assertEquals("已练习松手发送", tryIt(0, ms = 340))
+        assertEquals("已练习轻触录音", tryIt(1))
+        assertEquals(null, tryIt(2, y = 45f))
+        assertEquals("已练习打开设置", tryIt(2, y = -45f))
+        assertEquals("已展开键盘和管理", tryIt(3, x = 40f))
+        assertEquals("已练习拒绝", tryIt(4))
+        assertEquals("已练习放行", tryIt(4, x = -60f))
+        assertEquals(null, tryIt(4, x = 60f))
     }
 
     @Test
-    fun realInitializationCompletesWithoutRequiringApiKey() {
-        val prefs = AgentPreferences(FakeSharedPreferences())
-        assertEquals("", prefs.apiKey)
-        val steps = OnboardingTimeline.runRealInitialization(prefs)
-        assertEquals(3, steps.size)
-        assertTrue("缺少 API Key 时本地初始化仍须全部就绪", steps.all { it.done })
-        assertFalse("步骤文案不得出现索要 API Key 提示", steps.any { it.label.contains("Key", ignoreCase = true) })
+    fun reducedMotionBypassesTheEntireIntro() {
+        assertTrue(OnboardingTimeline.durationMs(true) in 4400..5600)
+        assertEquals(0, OnboardingTimeline.durationMs(false))
+    }
+
+    @Test
+    fun eachStageSettlesWithoutJumpingBack() {
+        for (stage in OnboardingTimeline.Stage.entries) {
+            var previous = 0f
+            for (frame in -1..101) {
+                val value = stage.at(frame / 100f)
+                assertTrue("$stage $frame", value in previous..1f)
+                assertTrue(value - previous < 0.2f)
+                previous = value
+            }
+            assertEquals(1f, previous, 0f)
+        }
+    }
+
+    @Test
+    fun theMicrophoneTakesOverAfterTheWave() {
+        val wave = OnboardingTimeline.Stage.Wave
+        val mic = OnboardingTimeline.Stage.Mic
+        assertEquals(1f, wave.at(0.46f), 0f)
+        assertEquals(0f, mic.at(0.46f), 0f)
+        assertEquals(1f, mic.at(0.60f), 0f)
     }
 }

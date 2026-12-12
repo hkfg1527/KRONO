@@ -4,20 +4,20 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.wear.compose.material3.SwipeToDismissBox
+import kotlin.math.abs
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -25,10 +25,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,11 +49,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import com.example.myapplication.presentation.ui.scroll.SilkyMotion
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import com.example.myapplication.R
@@ -67,7 +68,6 @@ import com.example.myapplication.presentation.ui.chat.ModalPointerBlockerScrim
 import com.example.myapplication.presentation.ui.chat.WingContainerTransformMath
 import com.example.myapplication.presentation.ui.chat.WingMenuHierarchy
 import com.example.myapplication.presentation.ui.chat.WingMenuPage
-import com.example.myapplication.presentation.ui.chat.WingMenuTransformMath
 import com.example.myapplication.presentation.ui.settings.LocalAnimationsEnabled
 import com.example.myapplication.presentation.ui.settings.SettingsGroupLabel
 import com.example.myapplication.presentation.ui.settings.SettingsHeaderRow
@@ -83,7 +83,6 @@ import com.example.myapplication.presentation.ui.settings.vibrateTick
 import com.example.myapplication.presentation.ui.theme.Wear
 import com.example.myapplication.presentation.ui.theme.dangerContainerColor
 import com.example.myapplication.presentation.ui.theme.dangerContentColor
-import com.example.myapplication.presentation.ui.metrics.ScreenMetrics
 import com.example.myapplication.presentation.ui.metrics.rememberScreenMetrics
 import com.example.myapplication.presentation.ui.theme.WearMaterialTheme
 import kotlinx.coroutines.delay
@@ -104,8 +103,7 @@ private enum class DrawerMorphPhase { Hidden, Opening, Open }
  * 那些数字的唯一真源是 SettingsLayout / SettingsType，抽屉只做消费者。
  *
  * 层级只有两层：根页 4 行（模型管理 / 会话管理 / Agent 快捷 / 系统设置），三个二级页（模型 / 会话 / Agent 快捷）。
- * 「关闭」不占行：关闭/返回用的那颗键就是底栏右翼（[CloseButton] / [BackButton]），打开动画播完之后
- * 一直显示在底层原位 —— 它在变形容器之外，不吃内容的透明度，也不随容器缩放。
+ * 右翼只作入场起点，关闭与返回使用列表末尾的月牙键、系统返回和手势。
  */
 @Composable
 fun SessionDrawer(
@@ -125,7 +123,6 @@ fun SessionDrawer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val screenMetrics = rememberScreenMetrics()
     val animationsEnabled = LocalAnimationsEnabled.current
@@ -171,20 +168,10 @@ fun SessionDrawer(
 
     if (phase == DrawerMorphPhase.Hidden) return
 
-    val listState = rememberTransformingLazyColumnState()
     var menu by remember(isOpen) { mutableStateOf(WingMenuHierarchy.initial()) }
     // Agent 快捷是抽屉自己的二级页：右翼共享的 WingMenuPage 只有根/模型/会话三档。
     // 层级判据仍然只有一个（在根页 / 在子页），所以这里用布尔表达，不另立第三套状态机。
     var quickPageOpen by remember(isOpen) { mutableStateOf(false) }
-
-    val dragOffsetX = remember { Animatable(0f) }
-    // 初值取窗口实测宽度（px）：旧实现写死 384f，那是 192dp×2.0 的结果，换个密度就错
-    var cardWidthPx by remember { mutableFloatStateOf(screenMetrics.widthDp * density.density) }
-    val dismissThresholdPx = with(density) { DrawerGestureMath.DismissThresholdDp.toPx() }
-
-    LaunchedEffect(isOpen) {
-        if (isOpen) dragOffsetX.snapTo(0f)
-    }
 
     WearMaterialTheme {
         val motionScheme = MaterialTheme.motionScheme
@@ -202,8 +189,6 @@ fun SessionDrawer(
             DrawerModelMenuMath.activeModelDisplayLabel(currentModelName, availableModels).orEmpty()
         }
         val atRoot = WingMenuHierarchy.isRoot(menu) && !quickPageOpen
-        val fullscreenBg = MaterialTheme.colorScheme.background
-        val pageMorph = remember { Animatable(0f) }
         var prefRevision by remember { mutableStateOf(0) }
         val thinkingEnabled = remember(prefRevision, isOpen) { preferences?.defaultThinkingEnabled ?: true }
         val subAgentEnabled = remember(prefRevision, isOpen) { preferences?.subAgentEnabled ?: false }
@@ -227,21 +212,6 @@ fun SessionDrawer(
             }
         }
 
-        LaunchedEffect(menu.page, quickPageOpen, animationsEnabled) {
-            listState.scrollToItem(0)
-            val target = if (quickPageOpen) 1f else WingMenuTransformMath.progressTarget(menu.page)
-            // 进子页保留形变（那是"打开"方向）；返回直接落位 —— 返回动画按设计全部去掉，
-            // 且必须 snap 到目标值，否则下次再进子页会从非 0 的位置起跳。
-            if (!animationsEnabled || target <= pageMorph.value) {
-                pageMorph.snapTo(target)
-            } else {
-                pageMorph.animateTo(
-                    targetValue = target,
-                    animationSpec = WingMenuTransformMath.morphSpring()
-                )
-            }
-        }
-
         SessionDrawerModalHost(
             visible = true,
             modifier = modifier
@@ -253,7 +223,8 @@ fun SessionDrawer(
                         drawRect(
                             Wear.Palette.Bg.copy(
                                 alpha = WingContainerTransformMath.ScrimAlphaFraction *
-                                    positionProgress.value.coerceIn(0f, 1f)
+                                    positionProgress.value.coerceIn(0f, 1f) *
+                                    (1f - sizeProgress.value.coerceIn(0f, 1f))
                             )
                         )
                     },
@@ -282,8 +253,6 @@ fun SessionDrawer(
                         .fillMaxSize()
                         .onGloballyPositioned { coords ->
                             val bounds = coords.boundsInRoot()
-                            cardWidthPx = coords.size.width.toFloat()
-                                .coerceAtLeast(ScreenMetrics.DrawerCardMinWidthPx)
                             measuredEndRect.value = Rect(
                                 bounds.left / density.density,
                                 bounds.top / density.density,
@@ -292,77 +261,39 @@ fun SessionDrawer(
                             )
                         }
                 ) {
-                    val cornerRadius = WingContainerTransformMath.StartArcRadiusDp *
-                        (1f - sizeProgress.value.coerceIn(0f, 1f))
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
                                 val morph = currentMorph()
-                                shape = RoundedCornerShape(cornerRadius)
+                                shape = RoundedCornerShape(
+                                    WingContainerTransformMath.StartArcRadiusDp *
+                                        (1f - sizeProgress.value.coerceIn(0f, 1f))
+                                )
                                 clip = sizeProgress.value < 0.99f
                                 scaleX = morph.scaleX
                                 scaleY = morph.scaleY
                                 transformOrigin = TransformOrigin.Center
-                                translationX = morph.translationX * density.density + dragOffsetX.value
+                                translationX = morph.translationX * density.density
                                 translationY = morph.translationY * density.density
                             }
-                            .drawBehind {
-                                val surfaceAlpha = (sizeProgress.value / 0.14f).coerceIn(0f, 1f)
-                                drawRect(fullscreenBg.copy(alpha = surfaceAlpha))
-                            }
-                            .pointerInput(isOpen, atRoot) {
-                                detectHorizontalDragGestures(
-                                    onDragEnd = {
-                                        // 方向语义照设置页：根页右滑关闭、子页左滑返回；
-                                        // 不过阈值或方向不对一律直接落位，不做回弹动画。
-                                        when (
-                                            DrawerGestureMath.resolve(
-                                                offsetPx = dragOffsetX.value,
-                                                thresholdPx = dismissThresholdPx,
-                                                isRoot = atRoot,
-                                            )
-                                        ) {
-                                            DrawerGesture.Close -> onClose()
-                                            DrawerGesture.Back -> {
-                                                scope.launch { dragOffsetX.snapTo(0f) }
-                                                goBackOneLevel()
-                                            }
-
-                                            DrawerGesture.None -> scope.launch { dragOffsetX.snapTo(0f) }
-                                        }
-                                    },
-                                    onDragCancel = {
-                                        scope.launch { dragOffsetX.snapTo(0f) }
-                                    },
-                                    onHorizontalDrag = { change, dragAmount ->
-                                        change.consume()
-                                        scope.launch {
-                                            dragOffsetX.snapTo(
-                                                (dragOffsetX.value + dragAmount).coerceIn(-cardWidthPx, cardWidthPx)
-                                            )
-                                        }
-                                    }
-                                )
-                            }
                     ) {
-                        // 正文内容：整页菜单，从手表顶上开始，标题是列表里的第一项
                         Box(
-                            modifier = Modifier
-                                .fillMaxSize()
+                            modifier = Modifier.fillMaxSize()
                                 .graphicsLayer { alpha = currentMorph().contentAlpha }
                         ) {
-                            SettingsScreenScaffold(
-                                state = listState,
-                                onBack = {
-                                    if (atRoot) onClose() else goBackOneLevel()
-                                },
-                                showEdgeButton = false,
-                            ) { motion ->
+                            DrawerPageList(
+                                page = menu.page,
+                                quickPageOpen = quickPageOpen,
+                                onBack = { if (atRoot) onClose() else goBackOneLevel() },
+                            ) { motion, showRoot ->
                                 item(key = "title") {
-                                    if (atRoot) {
+                                    if (showRoot) {
                                         SettingsRowFrame(index = 0, motion = motion, playEnter = false) {
-                                            SettingsGroupLabel(stringResource(R.string.ui_drawer_title))
+                                            SettingsGroupLabel(
+                                                stringResource(R.string.ui_drawer_title),
+                                                alignment = Alignment.Center,
+                                            )
                                         }
                                     } else {
                                         SettingsHeaderRow(
@@ -386,7 +317,7 @@ fun SessionDrawer(
                                 }
 
                                 when {
-                                    quickPageOpen -> {
+                                    !showRoot && quickPageOpen -> {
                                         val prefs = preferences
                                         if (prefs != null) {
                                             DrawerQuickRow.entries.forEachIndexed { index, row ->
@@ -485,7 +416,7 @@ fun SessionDrawer(
                                         }
                                     }
 
-                                    menu.page == WingMenuPage.Model -> {
+                                    !showRoot && menu.page == WingMenuPage.Model -> {
                                         item(key = "model_hero") {
                                             SettingsRowFrame(index = 1, motion = motion, playEnter = false) {
                                                 SettingsInfoRow(
@@ -528,7 +459,7 @@ fun SessionDrawer(
                                         }
                                     }
 
-                                    menu.page == WingMenuPage.Session -> {
+                                    !showRoot && menu.page == WingMenuPage.Session -> {
                                         item(key = "session_compact") {
                                             SettingsRowFrame(index = 1, motion = motion, playEnter = false) {
                                                 SettingsNavRow(
@@ -588,21 +519,13 @@ fun SessionDrawer(
                                     }
 
                                     else -> {
-                                        // 根页瘦身：关闭交给底层常驻键，这里剩四个入口（三个二级页 + 系统设置）。
+                                        // 根页瘦身：关闭交给列表末尾的返回键，这里剩四个入口（三个二级页 + 系统设置）。
                                         // 行高由设置页行原语给出。
                                         val rootRows = DrawerRootRow.entries.filter {
                                             it != DrawerRootRow.AgentQuick || preferences != null
                                         }
                                         rootRows.forEachIndexed { index, row ->
                                             item(key = "root_${row.name}") {
-                                                val childProgress = WingMenuTransformMath.childProgress(
-                                                    progress = pageMorph.value,
-                                                    index = index,
-                                                    count = rootRows.size,
-                                                )
-                                                val rowModifier = Modifier.graphicsLayer {
-                                                    alpha = (1f - 0.15f * childProgress).coerceIn(0f, 1f)
-                                                }
                                                 SettingsRowFrame(
                                                     index = index + 1,
                                                     motion = motion,
@@ -615,7 +538,6 @@ fun SessionDrawer(
                                                                 stringResource(R.string.ui_drawer_no_models)
                                                             },
                                                             value = "",
-                                                            modifier = rowModifier,
                                                             onClick = {
                                                                 context.vibrateTick()
                                                                 menu = WingMenuHierarchy.enter(menu, WingMenuPage.Model)
@@ -629,7 +551,6 @@ fun SessionDrawer(
                                                                 sessions.size,
                                                             ),
                                                             value = "",
-                                                            modifier = rowModifier,
                                                             onClick = {
                                                                 context.vibrateTick()
                                                                 menu = WingMenuHierarchy.enter(menu, WingMenuPage.Session)
@@ -639,7 +560,6 @@ fun SessionDrawer(
                                                         DrawerRootRow.AgentQuick -> SettingsNavRow(
                                                             title = stringResource(R.string.ui_drawer_quick),
                                                             value = "",
-                                                            modifier = rowModifier,
                                                             onClick = {
                                                                 context.vibrateTick()
                                                                 quickPageOpen = true
@@ -649,7 +569,6 @@ fun SessionDrawer(
                                                         DrawerRootRow.Settings -> SettingsNavRow(
                                                             title = stringResource(R.string.ui_drawer_settings),
                                                             value = "",
-                                                            modifier = rowModifier,
                                                             onClick = {
                                                                 context.vibrateTick()
                                                                 onOpenSettings()
@@ -661,39 +580,8 @@ fun SessionDrawer(
                                         }
                                     }
                                 }
-
-                                // 键位留白：常驻键住在底栏右翼的位置，列表滚到底时最后一行不许压在它上面
-                                item(key = "key_clearance") {
-                                    Spacer(modifier = Modifier.height(WingContainerTransformMath.BarHeightDp))
-                                }
                             }
                         }
-                    }
-
-                    // 底层常驻键：在变形容器之外、内容的透明度之外 —— 打开动画播完之后一直显示在原位，
-                    // 关闭时抽屉整页落位，真右翼在同一处接手。
-                    val keyModifier = Modifier.offset {
-                        IntOffset(
-                            (wingStartRect.center.x.dp - BottomBarVisualMetrics.WingVisualDiameter / 2).roundToPx(),
-                            (wingStartRect.center.y.dp - BottomBarVisualMetrics.WingVisualDiameter / 2).roundToPx(),
-                        )
-                    }
-                    if (atRoot) {
-                        CloseButton(
-                            onClick = {
-                                context.vibrateTick()
-                                onClose()
-                            },
-                            modifier = keyModifier,
-                        )
-                    } else {
-                        BackButton(
-                            onClick = {
-                                context.vibrateTick()
-                                goBackOneLevel()
-                            },
-                            modifier = keyModifier,
-                        )
                     }
                 }
             }
@@ -701,6 +589,79 @@ fun SessionDrawer(
             BackHandler {
                 if (atRoot) onClose() else goBackOneLevel()
             }
+        }
+    }
+}
+
+@Composable
+private fun DrawerPageList(
+    page: WingMenuPage,
+    quickPageOpen: Boolean,
+    onBack: () -> Unit,
+    content: TransformingLazyColumnScope.(SilkyMotion, Boolean) -> Unit,
+) {
+    val atRoot = page == WingMenuPage.Root && !quickPageOpen
+    val rootState = rememberTransformingLazyColumnState()
+    // 每层独立的手势和列表。只在右滑预览时绘制下层，预览不能夺走表冠焦点。
+    key(page, quickPageOpen) {
+        SwipeToDismissBox(onDismissed = onBack) { isBackground ->
+            if (isBackground && atRoot) return@SwipeToDismissBox
+            val showRoot = atRoot || isBackground
+            val state = if (showRoot) rootState else rememberTransformingLazyColumnState()
+            val leftProgress = remember { mutableFloatStateOf(0f) }
+            val animate = LocalAnimationsEnabled.current
+            Box(
+                Modifier.fillMaxSize()
+                    .then(if (showRoot) Modifier else Modifier.drawerLeftBack(leftProgress, onBack))
+                    .graphicsLayer {
+                        val fraction = if (animate) leftProgress.floatValue else 0f
+                        scaleX = 1f - 0.05f * fraction
+                        scaleY = scaleX
+                        translationX = -size.width * 0.035f * fraction
+                    }
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
+                SettingsScreenScaffold(
+                    state = state,
+                    onBack = onBack,
+                    rotaryTarget = !isBackground,
+                    userScrollEnabled = !isBackground,
+                ) { motion -> content(motion, showRoot) }
+            }
+        }
+    }
+}
+
+// 只接管已锁定的左滑，右滑及其取消动画交给 Wear。坐标在变换层外采样。
+private fun Modifier.drawerLeftBack(
+    progress: androidx.compose.runtime.MutableFloatState,
+    onBack: () -> Unit,
+) = pointerInput(onBack) {
+    val threshold = 46.dp.toPx()
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        var dragging = false
+        try {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.singleOrNull() ?: break
+                if (change.id != down.id || change.isConsumed) break
+                val delta = change.position - down.position
+                if (!dragging) {
+                    if (!change.pressed) break
+                    if (delta.getDistance() < viewConfiguration.touchSlop) continue
+                    if (!DrawerGestureMath.isLeftSwipe(delta.x, delta.y)) break
+                    dragging = true
+                }
+                change.consume()
+                progress.floatValue = DrawerGestureMath.progress(delta.x, threshold)
+                if (!change.pressed) {
+                    if (progress.floatValue >= 1f) onBack()
+                    break
+                }
+            }
+        } finally {
+            progress.floatValue = 0f
         }
     }
 }
@@ -774,57 +735,6 @@ private fun SessionRow(
     )
 }
 
-/**
- * 根页的常驻键：就是底栏那颗右翼，根页点它关抽屉。
- *
- * 热区只取可见圆（34dp）：再大一圈就会把旁边一行的尾部控件（会话的删除叉号）的点击抢走。
- */
-@Composable
-private fun CloseButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val closeDescription = stringResource(R.string.ui_drawer_close)
-    Box(
-        modifier = modifier
-            .size(BottomBarVisualMetrics.WingVisualDiameter)
-            .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = closeDescription },
-        contentAlignment = Alignment.Center
-    ) {
-        WingKeySurface()
-    }
-}
-
-/** 子页的常驻键：同一颗右翼，子页点它返回上一级。 */
-@Composable
-private fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val backDescription = stringResource(R.string.ui_drawer_back)
-    Box(
-        modifier = modifier
-            .size(BottomBarVisualMetrics.WingVisualDiameter)
-            .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = backDescription },
-        contentAlignment = Alignment.Center
-    ) {
-        WingKeySurface()
-    }
-}
-
-/** 常驻键的表面：与底栏右翼落定态同一套颜色（深面 + 细描边 + 主题主色图标）。 */
-@Composable
-private fun WingKeySurface() {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
-        contentAlignment = Alignment.Center
-    ) {
-        MinimalistLayersIcon(tint = MaterialTheme.colorScheme.primary)
-    }
-}
-
 @Composable
 internal fun SessionDrawerModalHost(
     visible: Boolean,
@@ -889,7 +799,7 @@ private fun CrossMark(color: Color) {
 /**
  * 根页条目，顺序即自上而下。
  *
- * 瘦身的判据就写在这里：根页只留四个入口。「关闭」不占行（底层常驻键就是关闭）；
+ * 瘦身的判据就写在这里：根页只留四个入口。「关闭」不占行（列表末尾可返回）；
  * 「系统设置」留在根页 —— 它是离开抽屉的入口，藏进二级页等于让用户多翻一层。行高仍由设置页行原语给 56dp。
  */
 internal enum class DrawerRootRow { Models, Sessions, AgentQuick, Settings }
@@ -897,26 +807,9 @@ internal enum class DrawerRootRow { Models, Sessions, AgentQuick, Settings }
 /** Agent 快捷二级页的条目，顺序即自上而下（与设置页同义的项复用 settings_* 文案）。 */
 internal enum class DrawerQuickRow { Thinking, ReasoningEffort, SubAgent, Mcp, Sandbox, Approval, AutoSpeak }
 
-/** 松手时的手势结论。 */
-internal enum class DrawerGesture { None, Close, Back }
-
-/**
- * 横滑手势判定。
- *
- * 方向语义照设置页：根页只认右滑关闭，子页只认左滑返回；其余情况（方向不对、距离不足）
- * 一律返回 DrawerGesture.None 直接落回原位。做成纯函数是为了让"阈值本身算不算过线"
- * 这类边界可以被断言，而不是埋在一个闭包里。
- */
 internal object DrawerGestureMath {
-
-    /** 触发阈值：与旧实现一致（46dp）。 */
-    val DismissThresholdDp: Dp = 46.dp
-
-    fun resolve(offsetPx: Float, thresholdPx: Float, isRoot: Boolean): DrawerGesture = when {
-        isRoot && offsetPx >= thresholdPx -> DrawerGesture.Close
-        !isRoot && offsetPx <= -thresholdPx -> DrawerGesture.Back
-        else -> DrawerGesture.None
-    }
+    fun isLeftSwipe(dx: Float, dy: Float): Boolean = -dx > abs(dy) * 1.4f
+    fun progress(dx: Float, threshold: Float): Float = (-dx / threshold).coerceIn(0f, 1f)
 }
 
 /**

@@ -474,11 +474,6 @@ fun AgentSquareBlurBox(
     groupedWithPrevious: Boolean = false,
     groupedWithNext: Boolean = false,
     approvalVisualState: ApprovalVisualState = ApprovalVisualState.NONE,
-    isTaskCompletedTrigger: Boolean = false,
-    thinkingIntensity: Float = 0f,
-    isRecordingVoice: Boolean = false,
-    shockwaveProgress: Float = -1f,
-    gridSpacingDp: Float = 16f,
     verticalPaddingDp: Float? = null,
     transformation: SurfaceTransformation? = null,
     content: @Composable () -> Unit

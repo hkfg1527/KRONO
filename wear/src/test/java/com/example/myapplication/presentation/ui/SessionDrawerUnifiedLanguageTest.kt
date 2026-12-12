@@ -84,21 +84,15 @@ class SessionDrawerUnifiedLanguageTest {
         assertTrue("骨架必须整屏铺开", code.contains("SettingsScreenScaffold("))
     }
 
-    // ------------------------------------------- 底层常驻键：打开动画播完后一直显示
-
     @Test
-    fun theWingKeyIsAlwaysShownOnTheBottomLayer() {
+    fun theWingIsOnlyTheOriginAndNeverCoversTheList() {
         val code = drawerCode()
-        assertTrue("根页常驻键必须叫 CloseButton", code.contains("CloseButton("))
-        assertTrue("子页常驻键必须叫 BackButton", code.contains("BackButton("))
-        assertTrue(
-            "常驻键必须钉在底栏右翼的矩形上（返回时真右翼原地接手）",
-            code.contains("WingContainerTransformMath.rightWingStartRectDp"),
-        )
-        assertTrue(
-            "常驻键必须用 offset 定位在变形容器之外（不随容器缩放、不吃内容的透明度）",
-            Regex("Modifier\\s*\\.offset").containsMatchIn(code),
-        )
+        assertTrue(code.contains("WingContainerTransformMath.rightWingStartRectDp"))
+        assertFalse(code.contains("WingKeySurface("))
+        assertFalse(code.contains("MinimalistLayersIcon("))
+        assertFalse(code.contains("key_clearance"))
+        assertFalse(code.contains("showEdgeButton = false"))
+        assertTrue(code.contains("key(page, quickPageOpen)"))
     }
 
     // ------------------------------------------------------- D. 关闭/返回只留 snap
@@ -108,11 +102,8 @@ class SessionDrawerUnifiedLanguageTest {
         val code = drawerCode()
         assertTrue("关闭时位置通道必须直接落位", code.contains("positionProgress.snapTo(0f)"))
         assertTrue("关闭时尺寸通道必须直接落位", code.contains("sizeProgress.snapTo(0f)"))
-        assertTrue(
-            "返回根页必须 snap 到目标进度（否则下次进子页会从错误起点起跳）",
-            Regex("pageMorph\\.snapTo\\(").containsMatchIn(code),
-        )
-        assertTrue("手势回弹/返回也必须直接落位", Regex("dragOffsetX\\.snapTo\\(0f\\)").containsMatchIn(code))
+        assertFalse("不应在不可见的根页继续启动弹簧", code.contains("pageMorph"))
+        assertFalse("拖动不应逐帧启动协程", code.contains("dragOffsetX.snapTo"))
         assertFalse("关闭动画的 animateTo(0f) 必须退场", Regex("animateTo\\(\\s*0f").containsMatchIn(code))
         assertFalse("手势回弹的 spring(dampingRatio = 0.72f) 必须退场", code.contains("dampingRatio = 0.72f"))
         assertFalse("关闭相位必须退场", code.contains("DrawerMorphPhase.Closing"))
@@ -144,32 +135,23 @@ class SessionDrawerUnifiedLanguageTest {
     // ------------------------------------------------------- 手势：根右滑 / 子左滑
 
     @Test
-    fun rootClosesOnARightSwipeOnly() {
-        assertEquals(DrawerGesture.Close, DrawerGestureMath.resolve(60f, 46f, isRoot = true))
-        assertEquals(
-            "根页左滑不关闭（方向语义与设置页一致）",
-            DrawerGesture.None,
-            DrawerGestureMath.resolve(-60f, 46f, isRoot = true),
-        )
+    fun rightSwipeUsesWearDismiss() {
+        assertTrue(drawerCode().contains("SwipeToDismissBox(onDismissed = onBack)"))
     }
 
     @Test
-    fun subPageGoesBackOnALeftSwipeOnly() {
-        assertEquals(DrawerGesture.Back, DrawerGestureMath.resolve(-60f, 46f, isRoot = false))
-        assertEquals(
-            "子页右滑不关闭整页",
-            DrawerGesture.None,
-            DrawerGestureMath.resolve(60f, 46f, isRoot = false),
-        )
+    fun onlyHorizontalLeftSwipesAreIntercepted() {
+        assertTrue(DrawerGestureMath.isLeftSwipe(-60f, 5f))
+        assertFalse(DrawerGestureMath.isLeftSwipe(60f, 0f))
+        assertFalse(DrawerGestureMath.isLeftSwipe(-60f, 55f))
     }
 
     @Test
-    fun shortSwipesBounceAndTheThresholdItselfCounts() {
-        assertEquals(DrawerGesture.None, DrawerGestureMath.resolve(45f, 46f, isRoot = true))
-        assertEquals(DrawerGesture.None, DrawerGestureMath.resolve(-45f, 46f, isRoot = false))
-        assertEquals(DrawerGesture.Close, DrawerGestureMath.resolve(46f, 46f, isRoot = true))
-        assertEquals(DrawerGesture.Back, DrawerGestureMath.resolve(-46f, 46f, isRoot = false))
-        assertEquals("零位移不许误判", DrawerGesture.None, DrawerGestureMath.resolve(0f, 46f, isRoot = true))
+    fun shortSwipesCancelAndTheThresholdItselfCounts() {
+        assertTrue(DrawerGestureMath.progress(-45f, 46f) < 1f)
+        assertEquals(1f, DrawerGestureMath.progress(-46f, 46f), 0f)
+        assertEquals(1f, DrawerGestureMath.progress(-100f, 46f), 0f)
+        assertEquals(0f, DrawerGestureMath.progress(10f, 46f), 0f)
     }
 
     // ------------------------------------------------- E. 根页瘦身 / 快捷页归属
@@ -177,7 +159,7 @@ class SessionDrawerUnifiedLanguageTest {
     @Test
     fun rootPageKeepsExactlyTheFourUnifiedRows() {
         assertEquals(
-            "根页只剩模型管理、会话管理、Agent 快捷、系统设置（关闭交给底层常驻键）",
+            "根页只剩模型管理、会话管理、Agent 快捷、系统设置（关闭交给系统返回和列表末尾的返回键）",
             listOf(
                 DrawerRootRow.Models,
                 DrawerRootRow.Sessions,

@@ -66,6 +66,17 @@ class WingContainerTransformMathTest {
     }
 
     @Test
+    fun keyboardGlyphAndFormNeverOverlapEvenWhenTravelLeadsSize() {
+        for (step in 0..100) {
+            val size = step / 100f
+            val t = WingContainerTransformMath.morphTransformOf(wingStart, cardEnd, 0.65f, size)
+            assertEquals("size=$size", 0f, t.contentAlpha * t.wingGlyphAlpha, 0f)
+            if (size == 0f) assertEquals(1f, t.wingGlyphAlpha, 0f)
+            if (size == 1f) assertEquals(1f, t.contentAlpha, 0f)
+        }
+    }
+
+    @Test
     fun atZeroProgressTheContentSitsAtTheWingScaleAndPosition() {
         val t = WingContainerTransformMath.morphTransformOf(wingStart, cardEnd, 0f, 0f)
         assertEquals("p=0：scale = startSize/endSize（34/208）", 34f / 208f, t.scaleX, 1e-4f)

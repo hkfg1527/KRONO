@@ -34,7 +34,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -95,7 +96,7 @@ fun M3ESettingsScreen(
     var route by remember(initialSection) { mutableStateOf(initialRouteFor(initialSection)) }
     val sectionsState = rememberTransformingLazyColumnState()
     val sectionScrollStates = remember { mutableMapOf<SettingsSectionId, TransformingLazyColumnState>() }
-    val sectionBounds = remember { mutableMapOf<SettingsSectionId, Rect>() }
+    val sectionCoordinates = remember { mutableMapOf<SettingsSectionId, LayoutCoordinates>() }
     val sectionOrigins = remember { mutableMapOf<SettingsSectionId, PillMorphOrigin>() }
     val sectionScaleMetrics = remember { mutableMapOf<SettingsSectionId, Pair<Float, Float>>() }
     var hasVisitedSections by remember { mutableStateOf(false) }
@@ -104,19 +105,24 @@ fun M3ESettingsScreen(
     val pillController = remember { PillMorphController() }
 
     pillController.liveOriginProvider = { sectionId ->
-        val cached = sectionOrigins[sectionId]
-        val liveBounds = sectionBounds[sectionId]
-        if (cached != null && liveBounds != null && !liveBounds.isEmpty) {
-            val metrics = sectionScaleMetrics[sectionId]
-            val scale = metrics?.first ?: cached.visualScale
-            val dist = metrics?.second ?: 0f
+        val cached = sectionOrigins[sectionId] ?: pillOrigin?.takeIf { it.sectionId == sectionId }
+        val coords = sectionCoordinates[sectionId]
+        if (cached != null && coords != null && coords.isAttached && coords.size.width > 0) {
+            // localToRoot 包含祖先图层的实际变换。保留完整布局尺寸，避免视口裁断和重复缩放。
+            val width = coords.size.width.toFloat()
+            val height = coords.size.height.toFloat()
+            val center = coords.localToRoot(Offset(width / 2f, height / 2f))
+            val scale = (coords.localToRoot(Offset(width, 0f)).x - coords.localToRoot(Offset.Zero).x) / width
             cached.copyBoundsAndMetrics(
-                boundsInRoot = liveBounds,
+                boundsInRoot = Rect(
+                    center.x - width / 2f, center.y - height / 2f,
+                    center.x + width / 2f, center.y + height / 2f,
+                ),
                 visualScale = scale,
-                startEdgeAlpha = SilkyMotions.edgeAlpha(dist, SilkyMotions.M3e),
+                startEdgeAlpha = SilkyMotions.edgeAlpha(sectionScaleMetrics[sectionId]?.second ?: 0f, SilkyMotions.M3e),
             )
         } else {
-            cached ?: pillOrigin
+            pillOrigin?.takeIf { it.sectionId == sectionId } ?: cached
         }
     }
 
@@ -169,7 +175,7 @@ fun M3ESettingsScreen(
                 sections = sections,
                 values = values,
                 state = sectionsState,
-                sectionBounds = sectionBounds,
+                sectionCoordinates = sectionCoordinates,
                 sectionOrigins = sectionOrigins,
                 sectionScaleMetrics = sectionScaleMetrics,
                 playEnter = !hasVisitedSections,
@@ -440,7 +446,7 @@ private fun M3ESectionsPage(
     sections: List<SettingSection>,
     values: SettingsValues,
     state: TransformingLazyColumnState,
-    sectionBounds: MutableMap<SettingsSectionId, Rect>,
+    sectionCoordinates: MutableMap<SettingsSectionId, LayoutCoordinates>,
     sectionOrigins: MutableMap<SettingsSectionId, PillMorphOrigin>,
     sectionScaleMetrics: MutableMap<SettingsSectionId, Pair<Float, Float>>,
     playEnter: Boolean,
@@ -512,7 +518,7 @@ private fun M3ESectionsPage(
                     val snapshotOrigin = PillMorphOrigin(
                         sectionId = section.id,
                         title = titleText,
-                        boundsInRoot = sectionBounds[section.id] ?: Rect.Zero,
+                        boundsInRoot = Rect.Zero,
                         accentColor = accentRing,
                         containerColor = surfaceColor,
                         startStyle = cardTitleStyle,
@@ -546,22 +552,14 @@ private fun M3ESectionsPage(
                         },
                         trailing = if (type.stackedValue) null else countBadge,
                         onClick = {
-                            val bounds = sectionBounds[section.id] ?: Rect.Zero
-                            val metrics = sectionScaleMetrics[section.id]
-                            onOpen(
-                                section.id,
-                                snapshotOrigin.copyBoundsAndMetrics(
-                                    boundsInRoot = bounds,
-                                    visualScale = metrics?.first ?: 1f,
-                                    startEdgeAlpha = SilkyMotions.edgeAlpha(metrics?.second ?: 0f, motion),
-                                ),
-                            )
+                            val origin = pillController.liveOriginProvider?.invoke(section.id) ?: snapshotOrigin
+                            onOpen(section.id, origin)
                         },
                         modifier = Modifier
                             .graphicsLayer { alpha = if (isSuppressed) 0f else 1f }
                             .onGloballyPositioned { coords ->
                                 if (coords.size.width > 0 && coords.size.height > 0) {
-                                    sectionBounds[section.id] = coords.boundsInRoot()
+                                    sectionCoordinates[section.id] = coords
                                 }
                             },
                     )

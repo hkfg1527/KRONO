@@ -41,7 +41,11 @@ object MetaballFieldMath {
     private const val SMOOTH_K_RATIO = 0.82f
     private const val REVERSE_MERGE_SMOOTH_K_RATIO = 0.85f
     private const val MAX_STRETCH_SHRINK = 0.05f
-    private const val MAX_IMPACT_SWELL = 0.06f
+    private const val MAX_IMPACT_SWELL = 0.008f
+    const val BRIDGE_FADE_START = 0.94f
+
+    fun openingBeadProgress(wing: Float): Float =
+        ((wing - BREAK_THRESHOLD) / (BRIDGE_FADE_START - BREAK_THRESHOLD)).coerceIn(0f, 1f)
 
     /**
      * 两翼起飞时的视觉尺度：0.88f -> 1.0f，以左右平移为主、轻微放大，展现丝滑滑出感。
@@ -66,11 +70,7 @@ object MetaballFieldMath {
     fun inReverseMergeZone(progress: Float): Boolean =
         progress in REVERSE_MERGE_EXIT_PROGRESS..REVERSE_MERGE_ENTER_PROGRESS
 
-    /**
-     * 主球半径倍率：
-     * - 未断桥前随拉伸进度略微内收（表面张力被拉走体积，最多 -6%）；
-     * - 断桥后卫星珠撞回主球末端（0.72..1.0）短暂外鼓（最多 +7%）再回正圆。
-     */
+    /** 拉伸内收 5%，断桥后仅保留亚像素级的体积补偿。 */
     fun orbRadiusMultiplier(
         wingStretchProgress: Float,
         beadImpactProgress: Float,
@@ -121,7 +121,10 @@ object MetaballFieldMath {
             if (isBrokenOff(leftProgress)) leftBeadProgress else 0f,
             if (isBrokenOff(rightProgress)) rightBeadProgress else 0f,
         )
-        return orbRadiusMultiplier(max(stretchLeft, stretchRight), maxImpact)
+        val radius = orbRadiusMultiplier(max(stretchLeft, stretchRight), maxImpact)
+        if (radius <= 1f) return radius
+        val remaining = 1f - openingBeadProgress(max(leftProgress, rightProgress))
+        return 1f + (radius - 1f) * remaining
     }
 
     fun evaluate(

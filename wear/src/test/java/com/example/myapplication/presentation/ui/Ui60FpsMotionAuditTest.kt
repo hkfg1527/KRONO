@@ -218,8 +218,9 @@ class Ui60FpsMotionAuditTest {
             layoutSource.contains("RoundedCornerShape(percent = 50)"),
         )
         assertTrue(
-            "MetaballLayer 必须在水波纹/卫星液滴尚未归位时保持液态尾迹不早退",
-            metaballSource.contains("beadInFlight") && metaballSource.contains("beadTailAlpha"),
+            "卫星珠不能让已淡出的桥重新点亮，绘制透明度必须直接取翼位移曲线",
+            metaballSource.contains("val dissolve = MetaballLayerAlpha.layerAlpha(") &&
+                !metaballSource.contains("beadTailAlpha"),
         )
         // 主人真机反馈："融球快结束的时候主球还会弹一下"。那一"弹"就是收起方向启动的
         // orbImpact（560ms tween 脉冲）：合拢瞬间它还在改主球 scale，所以机制整体删除。

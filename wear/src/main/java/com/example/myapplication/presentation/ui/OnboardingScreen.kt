@@ -2,7 +2,8 @@ package com.example.myapplication.presentation.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,6 +12,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -29,19 +33,32 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -50,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material3.MaterialTheme
 import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.presentation.ui.OnboardingTimeline.Stage
 import com.example.myapplication.presentation.ui.metrics.ScreenMetrics
 import com.example.myapplication.presentation.ui.metrics.rememberScreenMetrics
 import com.example.myapplication.presentation.ui.settings.LocalAnimationsEnabled
@@ -61,7 +79,6 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
-import kotlinx.coroutines.delay
 
 /** 引导页的一页文案：标题与说明都必须单行放得下对应屏幕尺寸的正文列。 */
 internal data class OnboardingPage(
@@ -75,8 +92,8 @@ internal data class OnboardingPage(
  * 五页各对应一条**真实存在**的手势：
  * 1. 长按主键 340ms 起录、松手发送 —— BottomInteractiveBlock 的长按计时器
  * 2. 轻触主键：恒为语音起录（文字输入由左翼一步打开）
- * 3. 主键上滑超过 38dp 进设置
- * 4. 主键横滑超过 22dp 弹开左右两翼（左翼打开输入框，右翼打开会话抽屉）
+ * 3. 主键上滑超过 28dp 进设置
+ * 4. 主键横滑超过 18dp 弹开左右两翼（左翼打开输入框，右翼打开会话抽屉）
  * 5. 审批滑轨与表冠：单击拒绝，左滑到 85% 才放行
  */
 internal object OnboardingPager {
@@ -87,22 +104,22 @@ internal object OnboardingPager {
     val Pages: List<OnboardingPage> = listOf(
         OnboardingPage(
             title = "按住说话",
-            description = "长按0.34秒，松手发送"
+            description = "试试长按，松手发送"
         ),
         OnboardingPage(
             title = "轻触主键",
-            description = "单击恒为语音起录"
+            description = "轻点麦克风开始说话"
         ),
         OnboardingPage(
             title = "上滑设置",
-            description = "上滑越过 28dp 进设置"
+            description = "从主键向上滑动"
         ),
         OnboardingPage(
-            title = "横滑两翼",
-            description = "左翼打字，右翼开会话"
+            title = "横滑主键",
+            description = "左边打字，右边管理"
         ),
         OnboardingPage(
-            title = "滑动放行",
+            title = "操作审批",
             description = "左滑放行，点按拒绝"
         )
     )
@@ -304,7 +321,7 @@ internal object OnboardingGeometry {
 }
 
 /**
- * 引导页：开场点阵汇聚 -> 底座/表针/进度弧形变 -> 真实本机初始化（配置延后至设置）-> 五页手势教学。
+ * 引导页：彩点汇聚、声波变为主键，随后展示五页手势教学。
  */
 @Composable
 fun OnboardingScreen(
@@ -317,49 +334,22 @@ fun OnboardingScreen(
     val layout = remember(screenDiameterDp) { OnboardingGeometry.layoutFor(screenDiameterDp) }
 
     val animationsEnabled = LocalAnimationsEnabled.current
-    var phase by remember(animationsEnabled) {
-        mutableStateOf(OnboardingTimeline.initialPhase(animationsEnabled))
-    }
+    var inGuide by remember(animationsEnabled) { mutableStateOf(!animationsEnabled) }
     var page by remember { mutableIntStateOf(0) }
+    var rehearsal by remember(page) { mutableIntStateOf(0) }
+    val spacing = remember { preferences.matrixSpacingDp }
+    val allowThreshold = remember { preferences.approvalAllowThreshold }
     val introProgress = remember { Animatable(0f) }
-    val initProgress = remember { Animatable(0f) }
-    var initStatusLabel by remember { mutableStateOf("正在设置") }
-
-    // 两条出口共用同一个收尾：先写完成标记再交给上层，保证"跳过"与"开始"都不会再回到引导页
     val finishOnboarding: () -> Unit = {
         preferences.hasCompletedOnboarding = true
         onFinish()
     }
-
     LaunchedEffect(animationsEnabled) {
-        val initSteps = OnboardingTimeline.runRealInitialization(preferences)
-        if (!animationsEnabled) {
-            phase = OnboardingPhase.TUTORIAL
-            return@LaunchedEffect
+        if (animationsEnabled) {
+            introProgress.snapTo(0f)
+            introProgress.animateTo(1f, tween(OnboardingTimeline.durationMs(true), easing = LinearEasing))
+            inGuide = true
         }
-        phase = OnboardingPhase.DOTS_CONVERGE
-        introProgress.snapTo(0f)
-        introProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = OnboardingTimeline.CONVERGE_MS.toInt())
-        )
-        phase = OnboardingPhase.DIAL_MORPH
-        introProgress.snapTo(0f)
-        introProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = OnboardingTimeline.DIAL_MORPH_MS.toInt())
-        )
-        phase = OnboardingPhase.REAL_INIT
-        val stepCount = initSteps.size.coerceAtLeast(1)
-        initSteps.forEachIndexed { index, step ->
-            initStatusLabel = step.label
-            initProgress.animateTo(
-                targetValue = (index + 1).toFloat() / stepCount.toFloat(),
-                animationSpec = tween(durationMillis = OnboardingTimeline.INIT_STEP_PACE_MS.toInt())
-            )
-            delay(40L)
-        }
-        phase = OnboardingPhase.TUTORIAL
     }
 
     WearMaterialTheme {
@@ -369,15 +359,15 @@ fun OnboardingScreen(
                 .background(Wear.Palette.Bg)
         ) {
             // 突出点阵的新手引导主角场：随页次产生波纹/气流/左右展开脉冲
-            OnboardingMatrixBackdrop(
-                activePage = if (phase == OnboardingPhase.TUTORIAL) page else -1,
-                gridSpacingDp = preferences.matrixSpacingDp,
+            if (inGuide) OnboardingMatrixBackdrop(
+                activePage = page,
+                gridSpacingDp = spacing,
+                rehearsal = rehearsal,
                 animationsEnabled = animationsEnabled,
                 modifier = Modifier.fillMaxSize(),
             )
-
             AnimatedContent(
-                targetState = phase == OnboardingPhase.TUTORIAL,
+                targetState = inGuide,
                 transitionSpec = {
                     (
                         fadeIn(motionSpec(animationsEnabled, Wear.Motion.page())) +
@@ -392,7 +382,11 @@ fun OnboardingScreen(
                 },
                 label = "onboardingStage"
             ) { inTutorial ->
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.fillMaxSize()) stage@{
+                    if (!inTutorial) {
+                        IntroTheaterBody({ introProgress.value }, layout, spacing, finishOnboarding)
+                        return@stage
+                    }
                     Column(
                         modifier = Modifier
                             .align(Alignment.Center)
@@ -400,63 +394,48 @@ fun OnboardingScreen(
                             .width(layout.contentWidthDp.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        if (!inTutorial) {
-                            IntroTheaterBody(
-                                phase = phase,
-                                introProgress = introProgress.value,
-                                initProgress = initProgress.value,
-                                statusLabel = initStatusLabel,
-                                layout = layout
-                            )
-                            Spacer(Modifier.height(layout.textGroupGapDp.dp))
-                            Spacer(Modifier.height(layout.dotsRowHeightDp.dp))
-                            Spacer(Modifier.height(layout.footerGapDp.dp))
-                            IntroSkipFooter(layout = layout, onSkip = finishOnboarding)
-                        } else {
-                            // 4dp 轻推只作用于正文；页码与页脚保持空间锚点，切换途中按钮始终可点
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(layout.bodyHeightDp.dp),
-                                contentAlignment = Alignment.TopCenter
-                            ) {
-                                AnimatedContent(
-                                    targetState = page,
-                                    transitionSpec = {
-                                        (
-                                            fadeIn(motionSpec(animationsEnabled, Wear.Motion.page())) +
-                                                slideInVertically(
-                                                    animationSpec = motionSpec(animationsEnabled, Wear.Motion.page()),
-                                                    initialOffsetY = { fullHeight ->
-                                                        (fullHeight * OnboardingGeometry.EntryShiftDp /
-                                                            layout.bodyHeightDp).toInt()
-                                                    }
-                                                )
-                                            ) togetherWith fadeOut(motionSpec(animationsEnabled, Wear.Motion.page()))
-                                    },
-                                    label = "onboardingPage"
-                                ) { current ->
-                                    PageBody(page = current, layout = layout)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(layout.bodyHeightDp.dp),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            AnimatedContent(
+                                targetState = page,
+                                transitionSpec = {
+                                    (
+                                        fadeIn(motionSpec(animationsEnabled, Wear.Motion.page())) +
+                                            slideInVertically(
+                                                animationSpec = motionSpec(animationsEnabled, Wear.Motion.page()),
+                                                initialOffsetY = { fullHeight ->
+                                                    (fullHeight * OnboardingGeometry.EntryShiftDp /
+                                                        layout.bodyHeightDp).toInt()
+                                                }
+                                            )
+                                        ) togetherWith fadeOut(motionSpec(animationsEnabled, Wear.Motion.page()))
+                                },
+                                label = "onboardingPage"
+                            ) { current ->
+                                PageBody(current, layout, allowThreshold) { rehearsal++ }
+                            }
+                        }
+
+                        Spacer(Modifier.height(layout.textGroupGapDp.dp))
+                        PageDots(page = page, layout = layout)
+                        Spacer(Modifier.height(layout.footerGapDp.dp))
+
+                        OnboardingFooter(
+                            page = page,
+                            layout = layout,
+                            onSkip = finishOnboarding,
+                            onAction = {
+                                if (OnboardingPager.isLast(page)) {
+                                    finishOnboarding()
+                                } else {
+                                    page = OnboardingPager.next(page)
                                 }
                             }
-
-                            Spacer(Modifier.height(layout.textGroupGapDp.dp))
-                            PageDots(page = page, layout = layout)
-                            Spacer(Modifier.height(layout.footerGapDp.dp))
-
-                            OnboardingFooter(
-                                page = page,
-                                layout = layout,
-                                onSkip = finishOnboarding,
-                                onAction = {
-                                    if (OnboardingPager.isLast(page)) {
-                                        finishOnboarding()
-                                    } else {
-                                        page = OnboardingPager.next(page)
-                                    }
-                                }
-                            )
-                        }
+                        )
                     }
                 }
             }
@@ -464,225 +443,150 @@ fun OnboardingScreen(
     }
 }
 
-/** 开场三幕剧场：高亮点阵汇聚 → M3E 莫奈几何色块拼合 → 真实初始化进度。 */
+/** 圆屏开场与首页共用麦克风造型。 */
 @Composable
 private fun IntroTheaterBody(
-    phase: OnboardingPhase,
-    introProgress: Float,
-    initProgress: Float,
-    statusLabel: String,
-    layout: OnboardingLayoutSpec
+    progress: () -> Float,
+    layout: OnboardingLayoutSpec,
+    spacing: Float,
+    onSkip: () -> Unit,
 ) {
-    val primary = MaterialTheme.colorScheme.primary
-    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
-    val secondaryContainer = MaterialTheme.colorScheme.secondaryContainer
-    val tertiaryContainer = MaterialTheme.colorScheme.tertiaryContainer
-    val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(layout.bodyHeightDp.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Canvas(
-            modifier = Modifier
-                .size(layout.illustrationDp.dp)
-                .semantics { contentDescription = "Wrist Agent 启动引导" }
-        ) {
-            val unit = size.minDimension / layout.illustrationDp
-            fun px(value: Float): Float = value * unit
-            val cx = size.width / 2f
-            val cy = size.height / 2f
-            val ringRadius = layout.frameRadiusDp * unit
-
-            when (phase) {
-                OnboardingPhase.DOTS_CONVERGE -> {
-                    val t = OnboardingTimeline.convergeFactor(introProgress)
-                    val spread = ringRadius * (0.95f - 0.56f * t)
-                    val blockColors = listOf(primary, primaryContainer, secondaryContainer, tertiaryContainer)
-                    val blockCorners = px(6f + 8f * t)
-                    val blockSize = px(12f + 10f * t)
-                    val angles = listOf(-135f, -45f, 45f, 135f)
-                    for (i in 0 until 4) {
-                        val rad = ((angles[i] + 45f * t) * PI / 180.0).toFloat()
-                        val bx = cx + cos(rad) * spread
-                        val by = cy + sin(rad) * spread
-                        drawRoundRect(
-                            color = blockColors[i].copy(alpha = 0.45f + 0.55f * t),
-                            topLeft = Offset(bx - blockSize / 2f, by - blockSize / 2f),
-                            size = Size(blockSize, blockSize),
-                            cornerRadius = CornerRadius(blockCorners, blockCorners),
-                        )
-                    }
-                }
-
-                OnboardingPhase.DIAL_MORPH -> {
-                    val state = OnboardingTimeline.dialMorphState(introProgress)
-                    val p = state.handFraction
-                    val baseSize = px(58f + 10f * p)
-                    drawRoundRect(
-                        color = surfaceHigh.copy(alpha = 0.72f + 0.22f * state.arcAlpha),
-                        topLeft = Offset(cx - baseSize / 2f, cy - baseSize / 2f),
-                        size = Size(baseSize, baseSize),
-                        cornerRadius = CornerRadius(px(18f + 10f * p), px(18f + 10f * p)),
-                    )
-                    val tileW = px(30f)
-                    val tileH = px(20f)
-                    val slide = px(12f * (1f - p))
-                    drawRoundRect(
-                        color = primaryContainer.copy(alpha = 0.92f),
-                        topLeft = Offset(cx - tileW / 2f - slide, cy - tileH - px(2f)),
-                        size = Size(tileW, tileH),
-                        cornerRadius = CornerRadius(px(10f), px(10f)),
-                    )
-                    drawRoundRect(
-                        color = tertiaryContainer.copy(alpha = 0.92f),
-                        topLeft = Offset(cx - tileW / 2f + slide, cy + px(2f)),
-                        size = Size(tileW, tileH),
-                        cornerRadius = CornerRadius(px(10f), px(10f)),
-                    )
-                    drawCircle(color = primary, radius = px(7f * (0.4f + 0.6f * p)), center = Offset(cx, cy))
-                }
-
-                OnboardingPhase.REAL_INIT, OnboardingPhase.TUTORIAL -> {
-                    val p = initProgress.coerceIn(0f, 1f)
-                    val outerW = px(72f)
-                    val outerH = px(44f)
-                    drawRoundRect(
-                        color = surfaceHigh,
-                        topLeft = Offset(cx - outerW / 2f, cy - outerH / 2f),
-                        size = Size(outerW, outerH),
-                        cornerRadius = CornerRadius(px(22f), px(22f)),
-                    )
-                    val fillW = (outerW - px(8f)) * p
-                    if (fillW > 0f) {
-                        drawRoundRect(
-                            color = primaryContainer,
-                            topLeft = Offset(cx - outerW / 2f + px(4f), cy - outerH / 2f + px(4f)),
-                            size = Size(fillW, outerH - px(8f)),
-                            cornerRadius = CornerRadius(px(18f), px(18f)),
-                        )
-                    }
-                    drawCircle(
-                        color = primary,
-                        radius = px(8f),
-                        center = Offset(cx - outerW / 2f + px(14f) + (outerW - px(28f)) * p, cy),
-                    )
-                }
+    val scheme = MaterialTheme.colorScheme
+    val colors = remember {
+        listOf(Color(0xFFA4C6FF), Color(0xFFFFB2CC), Color(0xFFFFD878), Color(0xFF82E5C0))
+    }
+    val diameter = layout.circleDiameterDp
+    val tile = remember { Path() }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        WelcomeMatrix(progress, spacing)
+        Canvas(Modifier.fillMaxSize()) {
+            val p = progress()
+            val d = size.minDimension
+            val bloom = Stage.Bloom.at(p)
+            val mic = Stage.Mic.at(p)
+            val brand = Stage.Brand.at(p)
+            val bottom = Offset(center.x, size.height - ScreenMetrics.MatrixMicOriginOffsetDp.dp.toPx())
+            val logo = center - Offset(0f, d * 0.12f)
+            val hub = center + (bottom - center) * mic + (logo - bottom) * brand
+            // 四个容器共用一组中心、长宽和角半径。大色块 → 花瓣 → 声波 → 主键 → 标志。
+            for (i in 0 until OnboardingTimeline.TileCount) {
+                val gather = Stage.Gather.at(p - i * 0.012f)
+                val wave = Stage.Wave.at(p - i * 0.006f)
+                val a = (i * 90f + 45f + 134f * bloom + 12f * p) * PI.toFloat() / 180f
+                val radial = Offset(cos(a), sin(a))
+                val axis = center + radial * d * (0.76f - 0.48f * gather - 0.09f * bloom)
+                val bar = center + Offset((i - 1.5f) * 0.155f * d, 0f)
+                val rhythm = 0.5f + 0.5f * sin(54f * p - i * 1.6f)
+                val point = (axis + (bar - axis) * wave) * (1f - mic) +
+                    (hub + radial * (d * 0.083f * brand)) * mic
+                val width = d * ((0.385f - 0.108f * bloom - 0.157f * wave) * (1f - mic) + 0.118f * brand)
+                val height = d * ((0.385f + 0.056f * bloom + wave * (0.34f * rhythm - 0.29f)) *
+                    (1f - mic) + 0.146f * brand)
+                if (width < 0.1f) continue
+                val radius = minOf(width, height) * 0.5f
+                val small = CornerRadius(radius * (0.18f + 0.82f * wave * (1f - brand)))
+                val large = CornerRadius(radius)
+                val rect = androidx.compose.ui.geometry.Rect(
+                    point - Offset(width / 2f, height / 2f), Size(width, height)
+                )
+                tile.reset()
+                tile.addRoundRect(RoundRect(rect, large, small, large, large))
+                val tilt = (i * 90f + 134f * bloom + 12f * p) * (1f - wave) +
+                    (i * 90f + 56f) * brand
+                rotate(tilt, point) { drawPath(tile, colors[i]) }
+            }
+            val r = 23.dp.toPx() * mic * (1f - brand)
+            if (r > 0.5f) {
+                drawCircle(Color.White, r, hub)
+                drawMicrophone(hub, r, Color.Black.copy(alpha = mic * (1f - brand)))
             }
         }
-
-        val title = if (phase == OnboardingPhase.REAL_INIT) "正在设置" else "Wrist Agent"
-        val subtitle = if (phase == OnboardingPhase.REAL_INIT) statusLabel else "准备唤醒腕上助手"
+        WelcomeBubble("你好", 0.13f, -0.18f, diameter,
+            scheme.primaryContainer, scheme.onPrimaryContainer) {
+            Stage.Greeting.at(progress()) * (1f - Stage.Brand.at(progress()))
+        }
+        WelcomeBubble("我在，想聊什么？", -0.04f, 0.015f, diameter,
+            scheme.surfaceContainerHigh, scheme.onSurface) {
+            Stage.Reply.at(progress()) * (1f - Stage.Brand.at(progress()))
+        }
         BasicText(
-            text = title,
-            modifier = Modifier
-                .width(layout.titleWidthDp.dp)
-                .height(layout.titleLineDp.dp),
-            style = Wear.TextTitle.copy(textAlign = TextAlign.Center),
+            OnboardingTimeline.ProjectName,
+            style = Wear.TextTitle.copy(fontSize = 21.sp, color = Color.White, fontWeight = FontWeight.SemiBold),
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            modifier = Modifier.offset(y = (diameter * 0.135f).dp).graphicsLayer {
+                val shown = Stage.Brand.at(progress())
+                alpha = shown
+                translationY = (1f - shown) * 18.dp.toPx()
+                scaleX = 0.85f + shown * 0.15f
+                scaleY = scaleX
+            },
         )
-        BasicText(
-            text = subtitle,
-            modifier = Modifier
-                .width(layout.contentWidthDp.dp)
-                .height(layout.descriptionLineDp.dp),
-            style = Wear.TextBody.copy(
-                fontSize = layout.descriptionFontSp.sp,
-                color = Wear.Palette.TextSecondary,
-                textAlign = TextAlign.Center
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Box(Modifier.offset(y = (-diameter * 0.36f).dp)) { IntroSkipFooter(layout, onSkip) }
     }
+}
+
+@Composable
+private fun WelcomeBubble(
+    text: String, x: Float, y: Float, diameter: Float, bg: Color, ink: Color, reveal: () -> Float,
+) {
+    // 气泡由圆形起点展开。只改变背景轮廓，字形始终等比。
+    Box(
+        modifier = Modifier.offset(x = (diameter * x).dp, y = (diameter * y).dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            val t = reveal()
+            val h = size.height * (0.64f + 0.36f * t)
+            val w = h + (size.width - h) * t
+            val radius = h * (0.5f - 0.11f * t)
+            drawRoundRect(bg.copy(alpha = t), Offset((size.width - w) / 2f, (size.height - h) / 2f),
+                Size(w, h), CornerRadius(radius))
+        }
+        BasicText(text, style = Wear.TextBody.copy(color = ink, fontSize = 13.sp),
+            maxLines = 1, modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                .graphicsLayer { alpha = ((reveal() - 0.6f) / 0.4f).coerceIn(0f, 1f) })
+    }
+}
+
+@Composable
+private fun WelcomeMatrix(progress: () -> Float, spacing: Float) {
+    val p = progress()
+    if (p < 0.46f) return
+    UnifiedMatrixCanvas(
+        modifier = Modifier.fillMaxSize().graphicsLayer {
+            alpha = Stage.Mic.at(progress()) * (1f - 0.72f * Stage.Brand.at(progress()))
+        },
+        gridSpacingDp = spacing,
+        shockwaveProgress = Stage.Ripple.at(p),
+        keyPressAmplitude = sin(Stage.Ripple.at(p) * PI).toFloat(),
+    )
+}
+
+private fun DrawScope.drawMicrophone(c: Offset, r: Float, ink: Color) {
+    drawLine(ink, c - Offset(0f, 0.39f * r), c, 0.38f * r, StrokeCap.Round)
+    drawArc(ink, 0f, 180f, false, c - Offset(r * 0.37f, r * 0.37f),
+        Size(0.74f * r, 0.74f * r), style = Stroke(r * 0.105f, cap = StrokeCap.Round))
+    drawLine(ink, c + Offset(0f, 0.37f * r), c + Offset(0f, 0.57f * r), r * 0.105f, StrokeCap.Round)
 }
 
 @Composable
 private fun OnboardingMatrixBackdrop(
     activePage: Int,
     gridSpacingDp: Float,
+    rehearsal: Int,
     animationsEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val primary = MaterialTheme.colorScheme.primary
-    val secondary = MaterialTheme.colorScheme.secondary
-    val tertiary = MaterialTheme.colorScheme.tertiary
-    val waveAnim = remember(activePage) { Animatable(0f) }
-    LaunchedEffect(activePage, animationsEnabled) {
-        if (!animationsEnabled) {
-            waveAnim.snapTo(0.45f)
-        } else {
-            waveAnim.snapTo(0f)
-            waveAnim.animateTo(
-                targetValue = 0.55f,
-                animationSpec = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
-            )
-        }
+    if (!animationsEnabled) return
+    val pulse = remember(activePage, rehearsal) { Animatable(0f) }
+    LaunchedEffect(pulse) {
+        pulse.animateTo(1f, tween(780, easing = LinearEasing))
     }
-    val infinitePhase = waveAnim.value
-
-    Canvas(modifier = modifier) {
-        val spacing = gridSpacingDp.coerceIn(10f, 18f).dp.toPx()
-        val cx = size.width / 2f
-        val cy = size.height / 2f
-        val maxR = size.minDimension / 2f - 4.dp.toPx()
-        val baseDotR = 1.6.dp.toPx()
-        val cols = (size.width / spacing).toInt() + 1
-        val rows = (size.height / spacing).toInt() + 1
-        val xStart = cx - (cols / 2) * spacing
-        val yStart = cy - (rows / 2) * spacing
-
-        for (row in 0..rows) {
-            val y = yStart + row * spacing
-            for (col in 0..cols) {
-                val x = xStart + col * spacing
-                val dx = x - cx
-                val dy = y - cy
-                val dist = sqrt(dx * dx + dy * dy)
-                if (dist > maxR) continue
-
-                val edgeFade = (1f - (dist / maxR) * 0.65f).coerceIn(0.15f, 1f)
-                val normX = dx / maxR
-                val normY = dy / maxR
-                val wave = when (activePage) {
-                    0, 1 -> {
-                        val ringDist = abs((dist / maxR) - infinitePhase)
-                        (1f - (ringDist / 0.26f)).coerceIn(0f, 1f)
-                    }
-                    2 -> {
-                        val focusY = 0.6f - infinitePhase * 1.3f
-                        val band = abs(normY - focusY)
-                        if (abs(normX) < 0.35f) (1f - band / 0.25f).coerceIn(0f, 1f) else 0f
-                    }
-                    3 -> {
-                        val lateralWave = abs(abs(normX) - infinitePhase * 0.85f)
-                        if (abs(normY - 0.15f) < 0.30f) (1f - lateralWave / 0.24f).coerceIn(0f, 1f) else 0f
-                    }
-                    4 -> {
-                        val sweepX = 0.7f - infinitePhase * 1.4f
-                        (1f - abs(normX - sweepX) / 0.25f).coerceIn(0f, 1f)
-                    }
-                    else -> {
-                        val pulse = 0.5f + 0.5f * sin((infinitePhase * 2f * PI + (row + col) * 0.4).toFloat())
-                        pulse * 0.65f
-                    }
-                }
-                val highlightTone = when {
-                    activePage == 2 || activePage == 3 -> lerp(primary, secondary, 0.35f)
-                    activePage == 4 -> tertiary
-                    else -> primary
-                }
-                val dotColor = lerp(Wear.Palette.TextMuted.copy(alpha = 0.42f), highlightTone, wave)
-                drawCircle(
-                    color = dotColor.copy(alpha = (0.28f + 0.68f * wave) * edgeFade),
-                    radius = baseDotR * (1f + 0.95f * wave),
-                    center = Offset(x, y),
-                )
-            }
-        }
-    }
+    UnifiedMatrixCanvas(
+        modifier = modifier.graphicsLayer { alpha = 0.27f },
+        gridSpacingDp = gridSpacingDp,
+        shockwaveProgress = pulse.value,
+    )
 }
 
 @Composable
@@ -692,7 +596,7 @@ private fun IntroSkipFooter(layout: OnboardingLayoutSpec, onSkip: () -> Unit) {
             .width(layout.footerWidthDp.dp)
             .height(layout.footerHeightDp.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Start
+        horizontalArrangement = Arrangement.Center
     ) {
         val skipLabel = OnboardingPager.SkipLabel
         Box(
@@ -700,6 +604,7 @@ private fun IntroSkipFooter(layout: OnboardingLayoutSpec, onSkip: () -> Unit) {
                 .width(layout.skipWidthDp.dp)
                 .fillMaxHeight()
                 .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.65f))
                 .clickable(onClickLabel = skipLabel, role = Role.Button, onClick = onSkip)
                 .semantics { contentDescription = skipLabel },
             contentAlignment = Alignment.Center
@@ -715,12 +620,16 @@ private fun IntroSkipFooter(layout: OnboardingLayoutSpec, onSkip: () -> Unit) {
 
 /** 单页正文：几何色块拼接舞台 + 精简标题与说明。 */
 @Composable
-private fun PageBody(page: Int, layout: OnboardingLayoutSpec) {
+private fun PageBody(page: Int, layout: OnboardingLayoutSpec, threshold: Float, onPractice: () -> Unit) {
     val copy = OnboardingPager.Pages[page]
+    var feedback by remember(page) { mutableStateOf<String?>(null) }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        ColorBlockCluster(page = page, layout = layout)
+        ColorBlockCluster(page, layout, threshold) {
+            feedback = it
+            onPractice()
+        }
         // 宽高都钉死成几何表里的数值：排版实测高矮与"落在圆周内"的判据是同一组数字
         BasicText(
             text = copy.title,
@@ -735,13 +644,14 @@ private fun PageBody(page: Int, layout: OnboardingLayoutSpec) {
             overflow = TextOverflow.Ellipsis
         )
         BasicText(
-            text = copy.description,
+            text = feedback ?: copy.description,
             modifier = Modifier
                 .width(layout.contentWidthDp.dp)
-                .height(layout.descriptionLineDp.dp),
+                .height(layout.descriptionLineDp.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
             style = Wear.TextBody.copy(
                 fontSize = layout.descriptionFontSp.sp,
-                color = Wear.Palette.TextSecondary,
+                color = Wear.Palette.TextSecondary.copy(alpha = if (feedback == null) 0.90f else 1f),
                 textAlign = TextAlign.Center
             ),
             maxLines = 1,
@@ -765,7 +675,7 @@ private fun OnboardingFooter(
     val skipBg = MaterialTheme.colorScheme.surfaceContainerHigh
     Row(
         modifier = Modifier
-            .width(layout.footerWidthDp.dp)
+            .width(if (OnboardingPager.isLast(page)) layout.actionWidthDp.dp else layout.footerWidthDp.dp)
             .height(layout.footerHeightDp.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -777,7 +687,7 @@ private fun OnboardingFooter(
                     .width(layout.skipWidthDp.dp)
                     .fillMaxHeight()
                     .clip(CircleShape)
-                    .background(skipBg.copy(alpha = 0.65f))
+                    .background(skipBg)
                     .clickable(onClickLabel = skipLabel, role = Role.Button, onClick = onSkip)
                     .semantics { contentDescription = skipLabel },
                 contentAlignment = Alignment.Center
@@ -789,7 +699,7 @@ private fun OnboardingFooter(
                 )
             }
         } else {
-            Spacer(Modifier.width(layout.skipWidthDp.dp))
+            Spacer(Modifier.width(0.dp))
         }
 
         val actionLabel = OnboardingPager.actionLabel(page)
@@ -805,7 +715,7 @@ private fun OnboardingFooter(
             Box(
                 modifier = Modifier
                     .width(layout.actionWidthDp.dp)
-                    .height(Wear.Size.ChipHeight)
+                    .height(40.dp)
                     .clip(RoundedCornerShape(Wear.Radius.Pill))
                     .background(pillBg),
                 contentAlignment = Alignment.Center
@@ -844,6 +754,7 @@ private fun PageDots(page: Int, layout: OnboardingLayoutSpec) {
             Box(
                 modifier = Modifier
                     .size(OnboardingGeometry.DotSizeDp.dp)
+                    .graphicsLayer { scaleX = if (active) 1.75f else 0.78f }
                     .clip(CircleShape)
                     .background(
                         if (active) activeColor else Wear.Palette.TextMuted
@@ -853,153 +764,217 @@ private fun PageDots(page: Int, layout: OnboardingLayoutSpec) {
     }
 }
 
-/**
- * M3E 几何色块拼接动画舞台：以莫奈多色阶圆角块、胶囊与圆球的位移/拼合动画直接呈现手势意图，
- * 取代旧版单调的纯线框演示。
- */
+/** 只在练习控件里起手。实际操作控制形变进度，松手后由 M3E 弹簧完成剩余行程。 */
 @Composable
-private fun ColorBlockCluster(page: Int, layout: OnboardingLayoutSpec) {
-    val primary = MaterialTheme.colorScheme.primary
-    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
-    val secondaryContainer = MaterialTheme.colorScheme.secondaryContainer
-    val tertiaryContainer = MaterialTheme.colorScheme.tertiaryContainer
-    val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
-    val animationsEnabled = LocalAnimationsEnabled.current
-    val demoProgress = remember(page) { Animatable(if (animationsEnabled) 0f else 1f) }
-
-    LaunchedEffect(page, animationsEnabled) {
-        if (!animationsEnabled) {
-            demoProgress.snapTo(1f)
-        } else {
-            demoProgress.snapTo(0f)
-            demoProgress.animateTo(
-                1f,
-                animationSpec = M3eMotionRouting.springFor(M3eMotionRole.ElasticDisplacement),
-            )
+private fun ColorBlockCluster(
+    page: Int,
+    layout: OnboardingLayoutSpec,
+    threshold: Float,
+    onFeedback: (String?) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val enabled = LocalAnimationsEnabled.current
+    val motion = MaterialTheme.motionScheme
+    val latestFeedback by rememberUpdatedState(onFeedback)
+    var pressed by remember(page) { mutableStateOf(false) }
+    var travel by remember(page) { mutableFloatStateOf(0f) }
+    var active by remember(page) { mutableStateOf(false) }
+    var selected by remember(page) { mutableIntStateOf(0) }
+    val hold = remember(page) { Animatable(0f) }
+    LaunchedEffect(pressed) {
+        hold.snapTo(0f)
+        if (pressed && page == 0 && enabled) {
+            hold.animateTo(1f, tween(OnboardingPractice.HoldMs, easing = LinearEasing))
         }
     }
-
-    val p = demoProgress.value
-    val pClamped = p.coerceIn(0f, 1f)
-    Canvas(
-        modifier = Modifier
-            .size(layout.illustrationDp.dp)
-            .semantics { contentDescription = OnboardingPager.Pages[page].title }
+    val fraction by animateFloatAsState(
+        targetValue = when {
+            pressed && page >= 2 -> travel
+            active || (pressed && page <= 1) -> 1f
+            else -> 0f
+        },
+        animationSpec = motionSpec(enabled && !(pressed && page >= 2), motion.defaultSpatialSpec<Float>()),
+        label = "practiceContainer",
+    )
+    val accent = when (page) {
+        0, 3 -> scheme.primary
+        1, 4 -> scheme.tertiary
+        else -> scheme.secondary
+    }
+    val ink = when (page) {
+        0, 3 -> scheme.onPrimary
+        1, 4 -> scheme.onTertiary
+        else -> scheme.onSecondary
+    }
+    val desc = OnboardingPager.Pages[page].description
+    val width = when {
+        page == 4 -> OnboardingPractice.TrackDp
+        active && page == 3 -> 132f
+        active && page == 2 -> 96f
+        else -> 56f
+    }
+    Box(
+        modifier = Modifier.fillMaxWidth().height(layout.illustrationDp.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        val unit = size.minDimension / OnboardingGeometry.IllustrationDp
-        val cx = size.width / 2f
-        val cy = size.height / 2f
-        fun px(value: Float): Float = value * unit
-
-        when (page) {
-            0 -> {
-                val pulseW = px(44f + 28f * p)
-                val pulseH = px(28f + 16f * pClamped)
-                drawRoundRect(
-                    color = primaryContainer.copy(alpha = 0.85f),
-                    topLeft = Offset(cx - pulseW / 2f, cy - pulseH / 2f),
-                    size = Size(pulseW, pulseH),
-                    cornerRadius = CornerRadius(pulseH / 2f, pulseH / 2f),
-                )
-                drawRoundRect(
-                    color = secondaryContainer,
-                    topLeft = Offset(cx - px(26f), cy - px(22f) + px(6f) * (1f - pClamped)),
-                    size = Size(px(24f), px(20f)),
-                    cornerRadius = CornerRadius(px(8f), px(8f)),
-                )
-                drawRoundRect(
-                    color = tertiaryContainer,
-                    topLeft = Offset(cx + px(2f), cy + px(2f) - px(6f) * (1f - pClamped)),
-                    size = Size(px(24f), px(20f)),
-                    cornerRadius = CornerRadius(px(8f), px(8f)),
-                )
-                drawCircle(color = primary, radius = px(13f), center = Offset(cx, cy))
+        Canvas(
+            Modifier.width(width.dp).height(56.dp)
+                .semantics {
+                    contentDescription = desc
+                    if (page == 1 || page == 4) onClick {
+                        active = page == 1 && !active
+                        latestFeedback(if (active) "再点一次结束练习" else if (page == 4) "已练习拒绝" else desc)
+                        true
+                    }
+                }
+                .pointerInput(page, threshold) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        val start = down.position
+                        val startSide = (start.x - size.width / 2f) / density
+                        pressed = true
+                        travel = if (active) 1f else 0f
+                        try {
+                            while (true) {
+                                val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                                if (change.id != down.id || change.isConsumed) break
+                                val delta = change.position - start
+                                val dx = delta.x / density
+                                val dy = delta.y / density
+                                val tap = abs(dx) < 12f && abs(dy) < 12f
+                                val ms = change.uptimeMillis - down.uptimeMillis
+                                if (page >= 2 && !(active && tap)) {
+                                    travel = OnboardingPractice.travel(page, dx, dy)
+                                }
+                                change.consume()
+                                if (change.pressed) continue
+                                val result = OnboardingPractice.feedback(page, dx, dy, ms, threshold)
+                                when {
+                                    page == 2 && active && tap -> {
+                                        if (startSide < -16f) {
+                                            active = false
+                                            latestFeedback(null)
+                                        } else {
+                                            selected = 1 - selected
+                                            latestFeedback(if (selected == 1) "练习开关已打开" else "练习开关已关闭")
+                                        }
+                                    }
+                                    page == 3 && active && tap -> {
+                                        selected = when {
+                                            startSide < -22f -> -1
+                                            startSide > 22f -> 1
+                                            else -> 0
+                                        }
+                                        active = selected != 0
+                                        latestFeedback(when (selected) {
+                                            -1 -> "左键打开文字输入"
+                                            1 -> "右键管理模型与会话"
+                                            else -> null
+                                        })
+                                    }
+                                    result == null -> {
+                                        active = false
+                                        latestFeedback(if (page == 0) "按住直到圆环亮起" else "再试一次")
+                                    }
+                                    page == 1 -> {
+                                        active = !active
+                                        latestFeedback(if (active) "模拟录音中，再点结束" else "录音练习已结束")
+                                    }
+                                    page == 2 -> {
+                                        active = true
+                                        latestFeedback("试试开关，点箭头返回")
+                                    }
+                                    page == 3 -> {
+                                        selected = 0
+                                        active = true
+                                        latestFeedback("点两侧按钮试试")
+                                    }
+                                    else -> {
+                                        active = page == 4 && dx < -22f
+                                        latestFeedback(result)
+                                    }
+                                }
+                                break
+                            }
+                        } finally {
+                            pressed = false
+                        }
+                    }
+                },
+        ) {
+            val t = fraction.coerceIn(0f, 1f)
+            val u = 1.dp.toPx()
+            fun pt(x: Float, y: Float) = center + Offset(x * u, y * u)
+            fun line(a: Offset, b: Offset, w: Float, color: Color) =
+                drawLine(color, a, b, w * u, StrokeCap.Round)
+            fun disc(x: Float, radius: Float, color: Color) = drawCircle(color, radius * u, pt(x, 0f))
+            fun check(c: Offset, tint: Color) {
+                line(c + Offset(-7f, 0f) * u, c + Offset(-2f, 5f) * u, 2.5f, tint)
+                line(c + Offset(-2f, 5f) * u, c + Offset(7f, -5f) * u, 2.5f, tint)
             }
-
-            1 -> {
-                val drop = px(16f * (1f - pClamped))
-                drawRoundRect(
-                    color = surfaceHigh,
-                    topLeft = Offset(cx - px(34f), cy - px(18f)),
-                    size = Size(px(68f), px(40f)),
-                    cornerRadius = CornerRadius(px(20f), px(20f)),
-                )
-                drawRoundRect(
-                    color = tertiaryContainer,
-                    topLeft = Offset(cx - px(18f), cy - px(30f) + drop),
-                    size = Size(px(36f), px(14f)),
-                    cornerRadius = CornerRadius(px(7f), px(7f)),
-                )
-                drawCircle(color = primary, radius = px(15f), center = Offset(cx, cy + px(4f)))
-                drawCircle(color = primaryContainer, radius = px(6f), center = Offset(cx, cy + px(4f)))
-            }
-
-            2 -> {
-                val lift = px(14f * p)
-                drawRoundRect(
-                    color = tertiaryContainer,
-                    topLeft = Offset(cx - px(28f), cy - px(30f) - lift * 0.25f),
-                    size = Size(px(56f), px(16f)),
-                    cornerRadius = CornerRadius(px(8f), px(8f)),
-                )
-                drawRoundRect(
-                    color = secondaryContainer,
-                    topLeft = Offset(cx - px(32f), cy - px(10f) - lift * 0.45f),
-                    size = Size(px(64f), px(18f)),
-                    cornerRadius = CornerRadius(px(9f), px(9f)),
-                )
-                drawRoundRect(
-                    color = primary,
-                    topLeft = Offset(cx - px(18f), cy + px(18f) - lift),
-                    size = Size(px(36f), px(20f)),
-                    cornerRadius = CornerRadius(px(10f), px(10f)),
-                )
-            }
-
-            3 -> {
-                val spread = px(26f * p)
-                drawRoundRect(
-                    color = secondaryContainer,
-                    topLeft = Offset(cx - spread - px(13f), cy - px(14f)),
-                    size = Size(px(26f), px(28f)),
-                    cornerRadius = CornerRadius(px(13f), px(13f)),
-                )
-                drawRoundRect(
-                    color = primaryContainer,
-                    topLeft = Offset(cx + spread - px(13f), cy - px(14f)),
-                    size = Size(px(26f), px(28f)),
-                    cornerRadius = CornerRadius(px(13f), px(13f)),
-                )
-                drawRoundRect(
-                    color = surfaceHigh,
-                    topLeft = Offset(cx - px(14f), cy - px(16f)),
-                    size = Size(px(28f), px(32f)),
-                    cornerRadius = CornerRadius(px(14f), px(14f)),
-                )
-                drawCircle(color = primary, radius = px(11f), center = Offset(cx, cy))
-            }
-
-            else -> {
-                val trackW = px(72f)
-                val trackH = px(28f)
-                val left = cx - trackW / 2f
-                val top = cy - trackH / 2f
-                drawRoundRect(
-                    color = surfaceHigh,
-                    topLeft = Offset(left, top),
-                    size = Size(trackW, trackH),
-                    cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
-                )
-                val sweep = (trackW - px(10f)) * pClamped + px(10f)
-                drawRoundRect(
-                    color = primaryContainer,
-                    topLeft = Offset(left + px(3f), top + px(3f)),
-                    size = Size(sweep - px(6f), trackH - px(6f)),
-                    cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
-                )
-                val thumbX = left + trackW - px(14f) - (trackW - px(28f)) * pClamped
-                drawCircle(color = primary, radius = px(11f), center = Offset(thumbX, cy))
-                drawCircle(color = tertiaryContainer, radius = px(4.5f), center = Offset(left + px(14f), cy))
+            when (page) {
+                0, 1 -> {
+                    val w = 40f + 46f * t
+                    val cr = (20f - 6f * t) * u
+                    drawRoundRect(accent, pt(-w / 2f, -20f), Size(w * u, 40f * u), CornerRadius(cr))
+                    if (t < 0.5f) {
+                        drawMicrophone(center, 19f * u, ink)
+                    } else {
+                        for (i in -3..3) {
+                            val h = 3f + (10f - abs(i) * 2f) *
+                                (0.7f + 0.3f * cos(hold.value * 10f + i))
+                            line(pt(i * 6f, -h), pt(i * 6f, h), 3f, ink)
+                        }
+                    }
+                    if (page == 0 && pressed) {
+                        drawArc(scheme.primary, -90f, 360f * (if (enabled) hold.value else 1f), false,
+                            pt(-48f, -25f), Size(96f * u, 50f * u), style = Stroke(2f * u, cap = StrokeCap.Round))
+                    }
+                    if (page == 1 && active) {
+                        disc(-31f, 3f, ink)
+                        drawRoundRect(ink, pt(25f, -5f), Size(10f * u, 10f * u), CornerRadius(2f * u))
+                    }
+                }
+                2 -> {
+                    val w = 40f + t * 52f
+                    val y = 6f * (1f - t)
+                    drawRoundRect(accent, pt(-w / 2f, y - 20f), Size(w * u, 40f * u),
+                        CornerRadius((20f - 6f * t) * u))
+                    if (t < 0.65f) {
+                        drawMicrophone(pt(0f, y), 18f * u, ink)
+                        for (s in listOf(-1, 1)) line(pt(s * 5f, -18f), pt(0f, -23f), 2f, accent)
+                    } else {
+                        for (s in listOf(-1, 1)) line(pt(-25f, s * 6f), pt(-31f, 0f), 2.5f, ink)
+                        line(pt(3f, 0f), pt(22f, 0f), 24f, ink.copy(alpha = if (selected == 1) 1f else 0.36f))
+                        disc(if (selected == 1) 22f else 3f, 9f, if (selected == 1) accent else ink)
+                    }
+                }
+                3 -> {
+                    if (t < 0.1f) for (s in listOf(-1, 1)) {
+                        for (j in listOf(-1, 1)) line(pt(31f * s, 4f * j), pt(35f * s, 0f), 2f, accent)
+                    }
+                    val reach = 44f * t
+                    for (s in listOf(-1, 1)) {
+                        val x = s * reach
+                        val chosen = selected == s
+                        disc(x, 18f, if (chosen) scheme.tertiary else scheme.surfaceContainerHigh)
+                        val tint = if (chosen) scheme.onTertiary else scheme.onSurface
+                        for (i in -1..1) {
+                            if (s == 1) line(pt(x - 6f, i * 4f), pt(x + 6f, i * 4f), 1.7f, tint)
+                            else for (j in -1..1) drawCircle(tint, 1.4f * u, pt(x + j * 5f, i * 4f))
+                        }
+                    }
+                    disc(0f, 20f, accent)
+                    drawMicrophone(center, 18f * u, ink)
+                }
+                else -> {
+                    val x = 28f - 56f * t
+                    line(pt(-28f, 0f), pt(28f, 0f), 40f, scheme.surfaceContainerHigh)
+                    line(pt(28f, 0f), pt(x, 0f), 40f, accent.copy(alpha = 0.27f))
+                    disc(x, 19f, accent)
+                    if (t >= threshold) check(pt(x, 0f), ink)
+                    else for (s in listOf(-1, 1)) line(pt(x + 3f, s * 6f), pt(x - 4f, 0f), 2.6f, ink)
+                }
             }
         }
     }

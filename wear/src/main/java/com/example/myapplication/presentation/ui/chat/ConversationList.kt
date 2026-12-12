@@ -122,12 +122,6 @@ internal fun ConversationList(
     errorMessage: String?,
     isStreamingBurst: Boolean,
     approvalVisualState: ApprovalVisualState,
-    isTaskCompleted: Boolean,
-    thinkingIntensity: Float,
-    isRecordingVoice: Boolean,
-    shockwaveProgress: Float,
-    gridSpacingDp: Float,
-    /** 已展开的胶囊键（ViewModel 持有）：滚动与重组都不会把它折回去。 */
     expandedCapsules: Set<String>,
     onToggleCapsule: (String) -> Unit,
     /** 简洁模式（ChatUiState.compactMode）：只收紧正文行高与块间距，见 [ChatBodyGeometry]。 */
@@ -231,11 +225,6 @@ internal fun ConversationList(
                         groupedWithPrevious = items.getOrNull(index - 1) is RenderableConversationItem.AssistantTurn,
                         groupedWithNext = items.getOrNull(index + 1) is RenderableConversationItem.AssistantTurn,
                         approvalVisualState = approvalVisualState,
-                        isTaskCompletedTrigger = isTaskCompleted,
-                        thinkingIntensity = thinkingIntensity,
-                        isRecordingVoice = isRecordingVoice,
-                        shockwaveProgress = shockwaveProgress,
-                        gridSpacingDp = gridSpacingDp,
                         // 192dp 空态：问候卡垂直内边距收窄，卡片底边才让得开主球顶部
                         verticalPaddingDp = if (isGreetingCard) {
                             EmptyStateLayout.greetingCardVerticalPaddingDp(

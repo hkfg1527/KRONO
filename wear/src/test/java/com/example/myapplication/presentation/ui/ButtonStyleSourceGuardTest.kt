@@ -103,6 +103,42 @@ class ButtonStyleSourceGuardTest {
     }
 
     @Test
+    fun theCrescentBackKeyKeepsItsFilledTier() {
+        // 2026-12-12 真机反馈：设置列表的月牙返回键"变成细线了"。
+        // 根因是 9492655 把它从 EdgeButton 的官方默认（实心 primary）换成了
+        // outlinedButtonColors() + outlinedButtonBorder()：透明容器 + 1dp 描边，在 192dp 圆屏下
+        // 整颗键只剩一弯细弧，跟滚动指示器难以区分。
+        // 判据：这颗键必须吃官方无参默认（实心档），不许出现描边容器。
+        val text = stripComments(readUiFile("settings/SettingsLayout.kt"))
+        val start = text.indexOf("fun SettingsEdgeBackButton")
+        assertTrue("SettingsLayout.kt 里找不到 SettingsEdgeBackButton", start >= 0)
+        val window = text.substring(start, minOf(text.length, start + 1200))
+        assertTrue(
+            "月牙返回键必须吃官方无参默认（实心 primary 档）：",
+            window.contains("ButtonDefaults.buttonColors()"),
+        )
+        assertEquals(
+            "月牙返回键不许再换成描边档（透明容器 + 细描边 = 一弯细线）：",
+            false,
+            window.contains("outlinedButtonColors(") || window.contains("outlinedButtonBorder("),
+        )
+    }
+
+    @Test
+    fun nobodyExplicitlyOptsIntoTheOutlinedColorTier() {
+        // OutlinedButton 本身允许（透明容器 + outline 描边是官方默认），禁的是**显式**去写
+        // ButtonDefaults.outlinedButtonColors()：唯一这样写过的是月牙返回键，真机判定为「细线」后已撤回。
+        val offenders = uiSources()
+            .filter { it.readText().contains("outlinedButtonColors(") }
+            .map { it.name }
+        assertEquals(
+            "不许再显式指定 outlined 色源（官方默认已经够用；要写先说明为什么默认档不够）：",
+            emptyList<String>(),
+            offenders,
+        )
+    }
+
+    @Test
     fun theZeroReferenceCardAndRowPrimitivesAreDeleted() {
         val components = stripComments(readUiFile("components/WearComponents.kt"))
         assertEquals("WearCard 全仓零引用，必须删掉（死代码会被人当成还能用的选项）", false, components.contains("fun WearCard("))
@@ -157,14 +193,14 @@ class ButtonStyleSourceGuardTest {
 
     private companion object {
         /**
-         * 官方无参默认 = 与"不传 colors"逐像素等价，允许。
+         * 唯一放行的写法：官方无参默认（与"不传 colors"逐像素等价）。
          *
-         * outlinedButtonColors() 也要（唯一一处：ScreenScaffold 的 EdgeButton 没有 outlined 变体，
-         * 导航键只能显式换成 outlined 的官方默认档，见 SettingsEdgeBackButton）。
+         * outlinedButtonColors() 曾经放行过一次（月牙返回键，理由是"导航不穿实心"），2026-12-12
+         * 真机把它判成「变成细线」—— 透明容器 + 1dp 描边在圆屏上只剩一弯细弧。键收回去吃默认之后
+         * 全仓再无显式 outlined 色源，这条允许也一并撤掉：再有人要写，必须先说清为什么官方档不够。
          */
         val AllowedColorExpressions = setOf(
             "ButtonDefaults.buttonColors()",
-            "ButtonDefaults.outlinedButtonColors()",
         )
 
         /** 主题里的三个档：危险按钮 / 分段选择 / 危险卡片。 */
@@ -184,8 +220,8 @@ class ButtonStyleSourceGuardTest {
         /**
          * 带参数的手写描边。
          *
-         * 唯一放行的官方写法是 `outlinedButtonBorder(enabled = …)`（EdgeButton 没有 outlined 变体，
-         * 只能显式换成 outlined 的默认档）；一旦开始传 borderColor / disabledBorderColor / borderWidth，
+         * 全仓已没有任何 `outlinedButtonBorder(...)` 调用（月牙返回键撤回实心档后，连 `enabled = …`
+         * 这一种也没了）。规则照旧：一旦冒出来并且传了 borderColor / disabledBorderColor / borderWidth，
          * 就是在自叠描边色 —— 那套 0.65 叠法必须退场。
          */
         val HandWrittenBorder = Regex("outlinedButtonBorder\\(\\s*(?!enabled\\s*=)[^)\\s]")

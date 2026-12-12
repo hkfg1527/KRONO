@@ -119,10 +119,12 @@ fun WearAgentApp(
                 .fillMaxSize()
                 .background(Wear.Palette.Bg)
         ) {
+        val animateScreens = LocalAnimationsEnabled.current
         AnimatedContent(
             targetState = currentScreen,
             transitionSpec = {
                 when {
+                    !animateScreens -> fadeIn(tween(0)).togetherWith(fadeOut(tween(0)))
                     // 进入设置：容器只做一层极轻淡入盖住切换，逐行浮动由 SettingsScreen 内部按行播放
                     targetState == AppScreen.SETTINGS ->
                         fadeIn(tween(SettingsScreenVeilMs))

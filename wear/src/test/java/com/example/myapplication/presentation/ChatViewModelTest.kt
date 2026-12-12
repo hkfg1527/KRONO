@@ -541,6 +541,21 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun keyboardAndDrawerNeverStack() = runTest {
+        val vm = viewModel(FakeAgentGateway())
+        vm.openSessionDrawer()
+        vm.openTextInput()
+        assertEquals(false, vm.uiState.value.isSessionDrawerOpen)
+        vm.changeDraft("draft")
+        vm.openSessionDrawer()
+        assertEquals(false, vm.uiState.value.isSessionDrawerOpen)
+        vm.cancelTextInput()
+        vm.openSessionDrawer()
+        assertEquals(true, vm.uiState.value.isSessionDrawerOpen)
+        assertEquals("draft", vm.uiState.value.draft.text)
+    }
+
+    @Test
     fun `切换会话载入历史并替换时间线`() = runTest {
         val gateway = FakeAgentGateway()
         val vm = viewModel(gateway)

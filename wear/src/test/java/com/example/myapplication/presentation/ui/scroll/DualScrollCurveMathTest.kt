@@ -12,6 +12,14 @@ class DualScrollCurveMathTest {
     private val viewportH = 400f
 
     @Test
+    fun touchKeepsTheInnerEdgeFixedAndCrownKeepsTheCenterFixed() {
+        assertEquals(8f, touchEdgeOffset(40f, 400f, 100f, 0.84f, 0f), 0.001f)
+        assertEquals(-8f, touchEdgeOffset(360f, 400f, 100f, 0.84f, 0f), 0.001f)
+        assertEquals(0f, touchEdgeOffset(40f, 400f, 100f, 0.74f, 1f), 0.001f)
+        assertEquals(0f, touchEdgeOffset(200f, 400f, 100f, 1f, 0f), 0.001f)
+    }
+
+    @Test
     fun touchModeKeepsMiddleSixtyPercentAtExactOne() {
         val sampleRatios = listOf(0.22f, 0.35f, 0.50f, 0.65f, 0.78f)
         sampleRatios.forEach { ratio ->

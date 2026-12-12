@@ -607,7 +607,9 @@ class ChatViewModel(
     }
 
     fun openSessionDrawer() {
-        _uiState.update { it.copy(isSessionDrawerOpen = true) }
+        _uiState.update {
+            if (it.draft.isOpen || it.isApprovalFocus) it else it.copy(isSessionDrawerOpen = true)
+        }
     }
 
     fun closeSessionDrawer() {
@@ -697,7 +699,10 @@ class ChatViewModel(
     }
 
     private fun reduceDraft(event: TextInputEvent) {
-        _uiState.update { it.copy(draft = it.draft.reduce(event)) }
+        _uiState.update {
+            val draft = it.draft.reduce(event)
+            it.copy(draft = draft, isSessionDrawerOpen = it.isSessionDrawerOpen && !draft.isOpen)
+        }
     }
 
     // ======================== 语音 ========================

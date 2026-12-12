@@ -34,6 +34,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.State
+import com.example.myapplication.agent.ApprovalVisualState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -185,7 +187,6 @@ fun ChatScreen(
 
     // 底栏激荡波纹：每一轮被接受的新执行播一次 (纯白微晶光波)
     val shockwaveAnim = remember { Animatable(-1f) }
-    val shockwaveProgress = if (animationsEnabled) shockwaveAnim.value else -1f
 
     // 主键按压 → 点阵被顶开的幅度：底栏只上报布尔的按下/抬起，弹簧在这里把它驱动成 0..1。
     // 按下瞬间是 0（点阵与静息逐像素相同），随后 ~150ms 弹到位；松开同一条弹簧回 0，不留残影。
@@ -203,14 +204,6 @@ fun ChatScreen(
             )
         )
     }
-    val keyPressAmplitude = if (animationsEnabled) orbPressAnim.value else 0f
-
-    val thinkingIntensity by animateFloatAsState(
-        targetValue = if (state.isThinkingActive) 1f else 0f,
-        animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
-        label = "thinkingIntensity"
-    )
-
     val conversationItems = remember(state.blocks) {
         ConversationGrouping.groupBlocks(state.blocks)
     }
@@ -337,10 +330,7 @@ fun ChatScreen(
         }
     }
 
-    // 审批挂起、返回拦截与多会话抽屉关闭
-    BackHandler(enabled = state.isSessionDrawerOpen) {
-        viewModel.closeSessionDrawer()
-    }
+    // 管理页自己按层处理返回，避免两个回调同时持有关闭逻辑。
     BackHandler(enabled = isApprovalFocus) {
         viewModel.rejectPending()
     }
@@ -703,20 +693,14 @@ fun ChatScreen(
         // 点阵常驻：滚动期间不再冻结。曾试过 isScrollInProgress 门控，实测 janky 只从
         // 69.8% 降到 66.3%（收益边际），但滚动时背景突然静止再接上，观感比省下的那点帧更差。
         if (animationsEnabled && !isApprovalFocus) {
-            UnifiedMatrixCanvas(
-                modifier = Modifier.fillMaxSize(),
-                approvalVisualState = state.agentState.approvalVisualState,
-                // 完工掠影已删除：它和消息卡收尾动画抢同一时刻，两个动效叠加看起来"诡异"。
-                // 一个动作只允许一组动效（收尾交给消息卡自己的 160ms 亮度回落）。
-                isTaskCompletedTrigger = false,
-                thinkingIntensity = thinkingIntensity,
-                isRecordingVoice = state.isRecordingVoice,
-                shockwaveProgress = shockwaveProgress,
-                gridSpacingDp = liveSpacingDp,
-                // 审批滑块进度直接交给点阵：越往左推，点本身从冷白基色连续变绿变亮，不叠加任何整屏色层
+            ChatMatrix(
+                approval = state.agentState.approvalVisualState,
+                thinking = state.isThinkingActive,
+                recording = state.isRecordingVoice,
+                shockwave = shockwaveAnim.asState(),
+                press = orbPressAnim.asState(),
+                spacing = liveSpacingDp,
                 approvalProgress = state.approvalProgress,
-                // 主键按下的幅度：让点阵在原点附近被径向顶开，远处点不动（不是整盘平移）
-                keyPressAmplitude = keyPressAmplitude
             )
         } else {
             // 关闭动效：呼吸、冲击波、审批红瀑、完工掠影全部随点阵一起消失，
@@ -751,11 +735,6 @@ fun ChatScreen(
             errorMessage = state.agentState.errorMessage,
             isStreamingBurst = state.isStreamingBurst,
             approvalVisualState = state.agentState.approvalVisualState,
-            isTaskCompleted = state.isTaskCompleted,
-            thinkingIntensity = thinkingIntensity,
-            isRecordingVoice = state.isRecordingVoice,
-            shockwaveProgress = shockwaveProgress,
-            gridSpacingDp = liveSpacingDp,
             expandedCapsules = state.expandedCapsules,
             compactMode = state.compactMode,
             entrancePendingKeys = entrancePendingKeys,
@@ -797,8 +776,7 @@ fun ChatScreen(
         val bottomBlockStates = rememberSaveableStateHolder()
         var dialogSteadyOpen by remember { mutableStateOf(false) }
         var dialogMorphActive by remember { mutableStateOf(false) }
-        // 抽屉在场时真右翼必须让位：常驻键（关闭/返回）由 SessionDrawer 自己在同一位置画，
-        // 底栏右翼同时在场就是两份图标同框。关闭已无动画，所以抽屉一消失真右翼就在同一帧接手。
+        // 管理页打开时隐藏底栏右翼，避免入口图标留在展开中的页面背后。
         if (!dialogSteadyOpen) bottomBlockStates.SaveableStateProvider(BottomBlockStateKey) {
             BottomInteractiveBlock(
             // 形态只认派生值：底栏不会再被某个写者单独改出"半套"状态
@@ -1006,6 +984,34 @@ fun ChatScreen(
         }
     }
     }
+}
+
+/** 将点阵的逐帧读取限制在背景，消息列表无需跟随波纹和主键按压重组。 */
+@Composable
+private fun ChatMatrix(
+    approval: ApprovalVisualState,
+    thinking: Boolean,
+    recording: Boolean,
+    shockwave: State<Float>,
+    press: State<Float>,
+    spacing: Float,
+    approvalProgress: Float,
+) {
+    val intensity by animateFloatAsState(
+        targetValue = if (thinking) 1f else 0f,
+        animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
+        label = "thinkingIntensity",
+    )
+    UnifiedMatrixCanvas(
+        modifier = Modifier.fillMaxSize(),
+        approvalVisualState = approval,
+        thinkingIntensity = intensity,
+        isRecordingVoice = recording,
+        shockwaveProgress = shockwave.value,
+        gridSpacingDp = spacing,
+        approvalProgress = approvalProgress,
+        keyPressAmplitude = press.value,
+    )
 }
 
 /**

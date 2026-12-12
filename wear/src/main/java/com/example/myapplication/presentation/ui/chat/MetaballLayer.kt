@@ -122,25 +122,9 @@ internal fun MetaballLayer(
         val drew = runCatching {
             // 延长水波纹/液体寿命：双翼落位或合拢期间只要断桥液滴或桥颈仍在运动，就持续保留至完全归位零连接
             val settledProgress = maxOf(leftProgress(), rightProgress()).coerceIn(0f, 1f)
-            val leftBead = leftBeadProgress()
-            val rightBead = rightBeadProgress()
-            val maxBead = maxOf(leftBead, rightBead).coerceIn(0f, 1f)
-            val beadInFlight = (leftBead > 0.005f && leftBead < 0.992f) ||
-                (rightBead > 0.005f && rightBead < 0.992f)
-            val isCollapsingNow = collapsing()
-            // 收回时不再把翼面强制常亮：那会让"正在淡入的实心翼"与"满不透明的液态翼"同框重复。
-            // 溶解曲线只认进度，展开与收回同一条（翼体本身已由实心翼独占绘制）。
-            // 收尾不再靠几何硬收：收起末段整层亮度压到 0，让两翼与主球的交接点"变暗化掉"，
-            // 露出来的是画在本层之上、已经就位的实心主球盘与两颗实心翼盘（alpha 恒 1，不露空洞）。
-            val layerAlpha = MetaballLayerAlpha.layerAlpha(settledProgress, isCollapsingNow)
-            val beadTailAlpha = if (!isCollapsingNow && beadInFlight) {
-                1f - smoothStep(0.84f, 0.995f, maxBead)
-            } else {
-                0f
-            }
-            val dissolve = maxOf(layerAlpha, beadTailAlpha)
-            // 色调读**同一个通道**（effects 弹簧，阻尼 1.0）：实心翼与液桥若各算各的，
-            // 翼面中途就会与颈部"半白半灰"地撞色。通道值在绘制阶段读，不触发重组。
+            // 液滴仅改变几何，不能覆盖已经衰减的整层透明度。
+            val dissolve = MetaballLayerAlpha.layerAlpha(settledProgress, collapsing())
+            if (dissolve <= 0.004f) return@Canvas
             val liveWingColor = lerp(wingColor, settledWingColor, wingTone().coerceIn(0f, 1f))
             shaderState.setFloatUniform("uOrb", snapshot.orb.x, snapshot.orb.y, snapshot.orb.radius)
             shaderState.setFloatUniform("uWingL", snapshot.leftWing.x, snapshot.leftWing.y, snapshot.leftWing.radius)
@@ -182,7 +166,7 @@ internal object MetaballLayerAlpha {
     const val COLLAPSE_FADE_ZERO_PROGRESS = 0.02f
 
     /** 展开方向：alpha 从这里开始下降（既有曲线，不改）。 */
-    const val EXPAND_FADE_FULL_PROGRESS = 0.94f
+    const val EXPAND_FADE_FULL_PROGRESS = MetaballFieldMath.BRIDGE_FADE_START
 
     /** 展开方向：alpha 归零（既有曲线，不改）。 */
     const val EXPAND_FADE_ZERO_PROGRESS = 1f

@@ -25,6 +25,17 @@ import org.junit.Test
  *  3. 主球只有一个不透明绘制者，且两个绘制者读同一个半径倍率。
  */
 class OrbMergeContinuityTest {
+    @Test
+    fun openingTailNeverInflatesWithLateBeads() {
+        for (step in 94..100) {
+            val wing = step / 100f
+            for (bead in listOf(0f, 0.73f, 0.86f, 0.95f, 1f)) {
+                assertEquals("翼已落位时液滴不能再撑大主键", 1f,
+                    MetaballFieldMath.orbDeformScale(wing, wing, bead, bead, false), 0.0001f)
+            }
+        }
+    }
+
 
     private val orbRadiusDp = BottomBarVisualMetrics.orbVisualRadiusDp
 

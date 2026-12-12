@@ -268,7 +268,8 @@ internal fun TextInputDialog(
                     modifier = Modifier.graphicsLayer {
                         val morph = currentMorph()
                         val cornerRadius = MultimodalDialogShape.cardCornerRadiusDp(sizeProgress.value)
-                        shape = RoundedCornerShape(cornerRadius)
+                        // 裁切在缩放之前执行，先换算到图层内部尺寸，保证收尾仍是圆键。
+                        shape = RoundedCornerShape(cornerRadius / minOf(morph.scaleX, morph.scaleY).coerceAtLeast(0.01f))
                         clip = true
                         scaleX = morph.scaleX
                         scaleY = morph.scaleY
@@ -285,7 +286,8 @@ internal fun TextInputDialog(
                                 val morph = currentMorph()
                                 val surfaceAlpha = (sizeProgress.value / 0.18f).coerceIn(0f, 1f)
                                 drawRect(cardColor.copy(alpha = surfaceAlpha))
-                                val cornerPx = MultimodalDialogShape.cardCornerRadiusDp(sizeProgress.value).toPx()
+                                val cornerPx = MultimodalDialogShape.cardCornerRadiusDp(sizeProgress.value).toPx() /
+                                    minOf(morph.scaleX, morph.scaleY).coerceAtLeast(0.01f)
                                 drawRoundRect(
                                     color = Wear.Palette.Border.copy(alpha = morph.borderAlpha),
                                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerPx, cornerPx),

@@ -36,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -67,7 +68,7 @@ import kotlin.math.roundToInt
  * 引发的每帧重排与双文本叠层残影：
  * - 分区列表 ↔ 分区页：只由被点击的那一颗胶囊按钮在独立 GPU 覆盖层里平滑缩小至紧贴居中标题文字
  *   的圆角胶囊框（带可见容器底色与边框环）并平稳升至顶部标题栏；全程由 `graphicsLayer` 与
- *   `drawBehind` 驱动，零每帧 relayout、无超调（`dampingRatio = 1f`）、遵守 [LocalAnimationsEnabled]；
+ *   `drawBehind` 驱动，位置与宽度允许轻微回弹，遵守 [LocalAnimationsEnabled]；
  * - 分区页 ↔ 详情页：沿用方向对称的轻位移淡入淡出（[routeMotion]）。
  */
 internal object SettingsContainerTransform {
@@ -171,6 +172,18 @@ internal class PillMorphController {
     var targetPillCenter by mutableStateOf<Offset?>(null)
     var targetPillSize by mutableStateOf<Size?>(null)
     var liveOriginProvider: ((SettingsSectionId) -> PillMorphOrigin?)? = null
+
+    /** 返回需要重置到的进度。同一胶囊中途改向时返回 null，沿用当前帧和已测量的标题位置。 */
+    fun beginMorph(sectionId: SettingsSectionId, entering: Boolean): Float? {
+        if (isMorphing && activeSectionId == sectionId) return null
+        if (entering) {
+            targetPillCenter = null
+            targetPillSize = null
+        }
+        activeSectionId = sectionId
+        isMorphing = true
+        return if (entering) 0f else 1f
+    }
 }
 
 /**
@@ -221,15 +234,9 @@ internal fun <T> SettingsRouteHost(
         }
 
         if (animated && origin != null && (enteringSection || returningSections)) {
-            if (enteringSection) {
-                pillController.targetPillCenter = null
-                pillController.targetPillSize = null
-            }
             runningOrigin = origin
             forwardMorph = enteringSection
-            pillController.activeSectionId = origin.sectionId
-            pillController.isMorphing = true
-            progress.snapTo(if (enteringSection) 0f else 1f)
+            pillController.beginMorph(origin.sectionId, enteringSection)?.let { progress.snapTo(it) }
             progress.animateTo(
                 targetValue = if (enteringSection) 1f else 0f,
                 animationSpec = SettingsContainerTransform.pillMorphSpring(),
@@ -299,7 +306,8 @@ internal fun <T> SettingsRouteHost(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val morphing = pillController.isMorphing && forwardMorph && isSectionPage
+                        // 中途返回时仍沿同一曲线退场，避免尚未显现的子列表突然全亮。
+                        val morphing = pillController.isMorphing && isSectionPage
                         alpha = if (morphing) {
                             PillTakeoverTimeline.contentRevealAlpha(progress.value)
                         } else {
@@ -456,6 +464,7 @@ private fun SinglePillMorphOverlay(
                 modifier = Modifier.graphicsLayer {
                     translationX = (posCenterX - currentW / 2f) + badgeLeftPadPx * visualScale
                     translationY = posCenterY - badgeRadiusPx * visualScale
+                    transformOrigin = TransformOrigin(0f, 0f)
                     alpha = badgeAlpha
                     val badgeScale = (0.82f + 0.18f * badgeAlpha) * visualScale
                     scaleX = badgeScale
@@ -479,7 +488,10 @@ private fun SinglePillMorphOverlay(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.graphicsLayer {
                     translationX = (posCenterX - currentW / 2f) + titleInsetPx
-                    translationY = posCenterY + with(density) { 2.dp.toPx() }
+                    transformOrigin = TransformOrigin(0f, 0f)
+                    scaleX = visualScale
+                    scaleY = visualScale
+                    translationY = posCenterY + with(density) { 2.dp.toPx() } * visualScale
                     alpha = subtitleAlpha
                 },
             )
@@ -511,6 +523,9 @@ private fun SinglePillMorphOverlay(
                 textHeightPx = result.size.height.toFloat()
             },
             modifier = Modifier.graphicsLayer {
+                transformOrigin = TransformOrigin(0f, 0.5f)
+                scaleX = visualScale + (1f - visualScale) * p
+                scaleY = scaleX
                 val startY = posCenterY - textHeightPx / 2f - if (hasSecondary) {
                     with(density) { 9.dp.toPx() } * visualScale
                 } else {

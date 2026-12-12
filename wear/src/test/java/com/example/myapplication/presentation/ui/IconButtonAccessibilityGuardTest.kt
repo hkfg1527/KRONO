@@ -51,10 +51,10 @@ class IconButtonAccessibilityGuardTest {
             2,
             Regex("role = Role\\.Button").findAll(cleanCode(BottomPath)).count()
         )
-        // 抽屉的三个 44dp 图标框（删除 / 确认 / 关闭）逐个查函数体：
+        // 抽屉的自绘按钮（删除 / 确认）逐个查函数体：
         // 按文件计数会被会话卡、新开对话那些带文字的整行点击混进来，拉平了也没有意义。
         val drawer = cleanCode(DrawerPath)
-        for (name in listOf("DeleteButton", "ConfirmDeleteButton", "CloseButton")) {
+        for (name in listOf("DeleteButton", "ConfirmDeleteButton")) {
             assertTrue(name + " 必须存在", drawer.contains("fun " + name + "("))
             assertTrue(
                 name + " 必须声明 Role.Button，否则读屏只念出一个没有角色的可点框",
@@ -144,12 +144,11 @@ class IconButtonAccessibilityGuardTest {
         const val VoicePath = "src/main/java/com/example/myapplication/presentation/ui/VoiceListeningOverlay.kt"
         const val TokensPath = "src/main/java/com/example/myapplication/presentation/ui/theme/WearTokens.kt"
 
-        /** 4 个用 contentDescription 的纯图标按钮（第 5 处整层取消区走 onClickLabel）。 */
+        /** 3 个自绘图标按钮，列表末尾的官方返回键由 SessionDrawerLayoutTest 验证。 */
         val describedSites = listOf(
             Site(BottomPath, "ui_bottom_open_keyboard", "底栏左翼（键盘图标）"),
             Site(BottomPath, "ui_bottom_open_sessions", "底栏右翼（图层图标）"),
             Site(DrawerPath, "ui_drawer_delete_session", "抽屉删除叉号"),
-            Site(DrawerPath, "ui_drawer_close", "抽屉关闭叉号")
         )
     }
 }

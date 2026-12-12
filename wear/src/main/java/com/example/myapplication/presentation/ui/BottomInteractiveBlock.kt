@@ -49,6 +49,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -267,7 +268,6 @@ fun BottomInteractiveBlock(
     var wingsMotionJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(isSplitExpanded, animationsEnabled) {
-        val transitioningToOpen = isSplitExpanded && !prevExpandedForBead
         val transitioningToClose = !isSplitExpanded && prevExpandedForBead
         prevExpandedForBead = isSplitExpanded
         if (!isSplitExpanded) {
@@ -309,36 +309,9 @@ fun BottomInteractiveBlock(
             }
             return@LaunchedEffect
         }
-        // 重挂载恢复已展开态时不重播断桥卫星珠，防止关闭弹窗时底栏闪出回吸波
-        if (!transitioningToOpen || !animationsEnabled) {
-            leftBeadProgress.snapTo(1f)
-            rightBeadProgress.snapTo(1f)
-            return@LaunchedEffect
-        }
-        val expandBeadSpring = WingLiquidMotion.progressSpring()
-        launch {
-            snapshotFlow { wingLeftProgress.value }
-                .filter { MetaballFieldMath.isBrokenOff(it) }
-                .first()
-            leftBeadProgress.snapTo(0f)
-            leftBeadProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = expandBeadSpring
-            )
-        }
-        launch {
-            snapshotFlow { wingRightProgress.value }
-                .filter { MetaballFieldMath.isBrokenOff(it) }
-                .first()
-            rightBeadProgress.snapTo(0f)
-            rightBeadProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = expandBeadSpring
-            )
-        }
+        // 展开时液滴位置直接由翼位移计算，不另起弹簧。
     }
 
-    // ================= 两翼弹道的唯一驱动 =================
     // 唯一输入是 isSplitExpanded：手势、收起判定只写这个状态，动画永远跟随状态。
     // 旧实现有五个调用点各自 cancel + 重启弹道 —— 起始值贴在目标上时只有尾段被重演，
     // 这就是真机"两翼展开尾帧重复几次"。状态是布尔量后，同值不会重入，重复起飞被结构性消灭。
@@ -611,10 +584,18 @@ fun BottomInteractiveBlock(
                 )
             }
             val leftWingBeadFor: () -> Float = {
-                if (suppressLeftWing) 1f else leftBeadProgress.value
+                when {
+                    suppressLeftWing -> 1f
+                    isSplitExpanded -> MetaballFieldMath.openingBeadProgress(leftWingProgressFor())
+                    else -> leftBeadProgress.value
+                }
             }
             val rightWingBeadFor: () -> Float = {
-                if (suppressRightWing) 1f else rightBeadProgress.value
+                when {
+                    suppressRightWing -> 1f
+                    isSplitExpanded -> MetaballFieldMath.openingBeadProgress(rightWingProgressFor())
+                    else -> rightBeadProgress.value
+                }
             }
             // 液态形变（唯一真源 MetaballFieldMath.orbDeformScale）：展开方向内收/外鼓，
             // 收回方向恒等。实心主球盘与液桥层读**同一个**倍率 —— 各算各的就会出现
@@ -710,6 +691,9 @@ fun BottomInteractiveBlock(
                     with(density) { WingContainerTransformMath.WingCenterOffsetXDp.toPx() }
 
                 // 左副键：打开文字输入对话框。
+                val leftInteractive by remember(suppressLeftWing) {
+                    derivedStateOf { isSplitExpanded && leftWingProgressFor() >= 0.8f && wingTone.value >= 0.55f }
+                }
                 if (leftWingShown) {
                     // 纯图标副键：没有可见文字，无障碍名称只能由 contentDescription 提供
                     val leftWingDescription = stringResource(R.string.ui_bottom_open_keyboard)
@@ -719,7 +703,7 @@ fun BottomInteractiveBlock(
                             .size(Wear.Size.Touch)
                             .graphicsLayer { translationX = -wingOffsetPx * leftWingProgressFor() }
                             .clickable(
-                                enabled = !suppressLeftWing,
+                                enabled = leftInteractive,
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                                 role = Role.Button,
@@ -737,7 +721,7 @@ fun BottomInteractiveBlock(
                         WingSurface(progress = leftWingProgressFor, tone = { wingTone.value })
                         Box(
                             modifier = Modifier.graphicsLayer {
-                                alpha = WingLiquidMotion.iconAlpha(leftWingProgressFor())
+                                alpha = WingLiquidMotion.iconAlpha(leftWingProgressFor(), wingTone.value)
                             }
                         ) {
                             MinimalistKeyboardIcon(tint = Wear.Palette.TextSecondary)
@@ -748,6 +732,9 @@ fun BottomInteractiveBlock(
                 // 右副键：固定打开会话抽屉 (横向手势已被系统占用，不再按偏好渲染三种图标)
                 // 抽屉开场会从右翼矩形做容器形变（SessionDrawer 自己的"右翼残影"），
                 // 期间真右翼必须让位：旧实现只传 suppressLeftWing，于是抽屉开场那几帧有两份右翼。
+                val rightInteractive by remember(suppressRightWing) {
+                    derivedStateOf { isSplitExpanded && rightWingProgressFor() >= 0.8f && wingTone.value >= 0.55f }
+                }
                 if (rightWingShown) {
                     val rightWingDescription = stringResource(R.string.ui_bottom_open_sessions)
                     Box(
@@ -755,7 +742,7 @@ fun BottomInteractiveBlock(
                             .size(Wear.Size.Touch)
                             .graphicsLayer { translationX = wingOffsetPx * rightWingProgressFor() }
                             .clickable(
-                                enabled = !suppressRightWing,
+                                enabled = rightInteractive,
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                                 role = Role.Button,
@@ -770,7 +757,7 @@ fun BottomInteractiveBlock(
                         WingSurface(progress = rightWingProgressFor, tone = { wingTone.value })
                         Box(
                             modifier = Modifier.graphicsLayer {
-                                alpha = WingLiquidMotion.iconAlpha(rightWingProgressFor())
+                                alpha = WingLiquidMotion.iconAlpha(rightWingProgressFor(), wingTone.value)
                             }
                         ) {
                             MinimalistLayersIcon(tint = Wear.Accent)
@@ -958,7 +945,7 @@ fun BottomInteractiveBlock(
                 modifier = Modifier
                     .then(hitAreaLayout)
                     // 纵向基线不在这里写：整簇由外层容器统一位移一次，热区是它的子节点、自动跟随。
-                    .pointerInput(isSplitExpanded, isCollapsedNow) {
+                    .pointerInput(isCollapsedNow) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             if (isCollapsedNow) {
@@ -1018,10 +1005,7 @@ fun BottomInteractiveBlock(
                                         // 下滑不再收起（主键下滑手势已整体删除）。竖滑未到上滑阈值时
                                         // 什么都不做，但也不许掉进下面的"轻触"分支 —— 那会把一次竖滑
                                         // 当成录音起录。
-                                    } else if (isDraggingX) {
-                                        // 水平滑动：只写状态，弹道由 LaunchedEffect(isSplitExpanded) 唯一驱动
-                                        isSplitExpanded = true
-                                    } else {
+                                    } else if (!isDraggingX) {
                                         // 轻触单击：
                                         if (isSplitExpanded) {
                                             // 已展开状态下轻触一次弹性收起
@@ -1054,6 +1038,9 @@ fun BottomInteractiveBlock(
                                     if (abs(deltaX) > 18.dp.toPx() && abs(deltaX) > abs(deltaY) * 1.35f) {
                                         isDraggingX = true
                                         longPressJob?.cancel()
+                                        // 锁定横轴即展开，松手不再重复触发。保持同一手势直到抬手。
+                                        isOrbPressed = false
+                                        isSplitExpanded = true
                                     } else if (abs(deltaY) > 28.dp.toPx() && abs(deltaY) > abs(deltaX) * 1.35f) {
                                         isDraggingY = true
                                         longPressJob?.cancel()
@@ -1154,29 +1141,32 @@ private fun RememberAndAllowBand(
     val scope = rememberCoroutineScope()
     val animationsEnabled = LocalAnimationsEnabled.current
     val hold = remember { Animatable(0f) }
+    val latestAllow by rememberUpdatedState(onRememberAndAllow)
 
     Box(
         modifier = modifier.pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
+                // 动画倍速不能改变实际确认时长。移出、多指和系统取消均撤销。
                 val holdJob = scope.launch {
-                    hold.snapTo(0f)
-                    hold.animateTo(1f, tween(durationMillis = RememberHoldMs, easing = LinearEasing))
-                    onRememberAndAllow()
-                }
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    if (!change.pressed) break
-                }
-                // 抬手早于完成：撤回到 0，这一次触摸什么也不发生。
-                // awaitEachGesture 的 lambda 是 AwaitPointerEventScope（受限挂起作用域），
-                // 不能就地 await 动画，必须丢回组合作用域里跑。
-                if (holdJob.isActive) {
-                    holdJob.cancel()
-                    scope.launch {
-                        hold.animateTo(0f, motionSpec(animationsEnabled, Wear.Motion.quick()))
+                    if (animationsEnabled) launch {
+                        hold.snapTo(0f)
+                        hold.animateTo(1f, tween(durationMillis = RememberHoldMs, easing = LinearEasing))
                     }
+                    delay(RememberHoldMs.toLong())
+                    latestAllow()
+                }
+                try {
+                    while (true) {
+                        val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                        if (change.id != down.id || !change.pressed || change.isConsumed ||
+                            change.position.x !in 0f..size.width.toFloat() ||
+                            change.position.y !in 0f..size.height.toFloat()
+                        ) break
+                    }
+                } finally {
+                    holdJob.cancel()
+                    scope.launch { hold.animateTo(0f, motionSpec(animationsEnabled, Wear.Motion.quick())) }
                 }
             }
         },
@@ -1596,7 +1586,7 @@ private fun WingSurface(progress: () -> Float, tone: () -> Float) {
                 // 色调读与液桥层**同一个通道**（effects 弹簧，阻尼 1.0）：翼面与颈部任何一帧都同色。
                 drawCircle(color = lerp(liquidColor, settledColor, tone().coerceIn(0f, 1f)))
                 // 描边只在"落定"这一段淡入：飞行中的液态翼面本来就没有描边
-                val borderAlpha = WingLiquidMotion.surfaceAlpha(p)
+                val borderAlpha = WingLiquidMotion.surfaceAlpha(p, tone())
                 if (borderAlpha > 0.01f) {
                     val strokePx = 1.dp.toPx()
                     drawCircle(

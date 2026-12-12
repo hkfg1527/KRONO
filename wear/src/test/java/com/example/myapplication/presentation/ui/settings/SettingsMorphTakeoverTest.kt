@@ -1,8 +1,11 @@
 package com.example.myapplication.presentation.ui.settings
 
 import androidx.compose.animation.core.Spring
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -24,6 +27,32 @@ import org.junit.Test
 class SettingsMorphTakeoverTest {
 
     // ---------------- 弹簧与起点 ----------------
+
+    @Test
+    fun reversingInFlightKeepsTheCurrentFrameAndMeasuredHeader() {
+        val controller = PillMorphController()
+        val section = SettingsSectionId.CONTEXT
+        assertEquals(0f, controller.beginMorph(section, entering = true))
+        controller.targetPillCenter = Offset(192f, 76f)
+        controller.targetPillSize = Size(128f, 72f)
+
+        assertNull("飞入时返回不应重置进度", controller.beginMorph(section, entering = false))
+        assertNull("返回时重进不应重置进度", controller.beginMorph(section, entering = true))
+        assertEquals(Offset(192f, 76f), controller.targetPillCenter)
+        assertEquals(Size(128f, 72f), controller.targetPillSize)
+    }
+
+    @Test
+    fun freshReturnStartsAtTheHeaderAndAnotherSectionResetsMeasurements() {
+        val controller = PillMorphController()
+        controller.targetPillCenter = Offset(192f, 76f)
+        controller.targetPillSize = Size(128f, 72f)
+        assertEquals(1f, controller.beginMorph(SettingsSectionId.MCP, entering = false))
+        assertEquals(Offset(192f, 76f), controller.targetPillCenter)
+        assertEquals(0f, controller.beginMorph(SettingsSectionId.TOOLS, entering = true))
+        assertNull(controller.targetPillCenter)
+        assertNull(controller.targetPillSize)
+    }
 
     @Test
     fun morphSpringIsHandTunedInsteadOfTheComposeDefault() {

@@ -1691,7 +1691,7 @@
           { id: 'autoSpeakReplies', type: 'switch', label: '自动朗读回复', hint: '回答结束后自动语音播报', keys: ['autoSpeakReplies'], def: false, kw: 'autoSpeakReplies 自动朗读 tts' },
           { id: 'ttsSpeechRate', type: 'slider', label: '朗读语速', hint: '调节语音播报速度（0.5x–2.0x）', min: 0.5, max: 2.0, step: 0.1, int: false, round: 1, fmt: function (v) { return Number(v).toFixed(1) + 'x'; }, keys: ['ttsSpeechRate'], def: 1.0, kw: 'ttsSpeechRate 语速 朗读' },
           { id: 'ttsVolume', type: 'slider', label: '朗读音量', hint: '控制 TTS 播报相对音量', min: 0, max: 1, step: 0.05, int: false, round: 2, fmt: function (v) { return Math.round(Number(v) * 100) + '%'; }, keys: ['ttsVolume'], def: 1.0, kw: 'ttsVolume 音量 tts' },
-          { id: 'ttsQueueMode', type: 'segmented', label: '播报队列模式', hint: 'FLUSH 打断当前播报，ADD 顺序排队', keys: ['ttsQueueMode'], def: 'ADD', options: [{ v: 'FLUSH', t: '插播 (FLUSH)' }, { v: 'ADD', t: '排队 (ADD)' }], kw: 'ttsQueueMode 队列 播报' }
+          { id: 'ttsQueueMode', type: 'segmented', label: '播报队列模式', hint: 'FLUSH 打断当前播报，ADD 顺序排队', keys: ['ttsQueueMode'], def: 'INTERRUPT', options: [{ v: 'INTERRUPT', t: '插播 (FLUSH)' }, { v: 'QUEUE', t: '排队 (ADD)' }], kw: 'ttsQueueMode 队列 播报' }
         ]
       }]
     },

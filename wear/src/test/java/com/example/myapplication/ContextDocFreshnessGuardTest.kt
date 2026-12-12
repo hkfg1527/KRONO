@@ -28,7 +28,12 @@ class ContextDocFreshnessGuardTest {
     @Test
     fun theContextDocMentionsTheCurrentVersionName() {
         val versionName = currentVersionName()
-        assertTrue("解析出的版本号不像版本号：" + versionName, versionName.count { it == 46.toChar() } >= 3)
+        // 0.0.4 起对外版本号改成三段语义化（此前内部版是四段 0.0.0.x）。
+        // 判据只要求"至少三段且每段都是数字"，段数本身不再钉死 —— 钉段数会把方案变更误判成故障。
+        assertTrue(
+            "解析出的版本号不像版本号：" + versionName,
+            versionName.count { it == 46.toChar() } >= 2 && versionName.split('.').all { part -> part.isNotEmpty() && part.all { it.isDigit() } },
+        )
         val doc = readProjectFile("../docs/CONTEXT.md")
         assertTrue(
             "docs/CONTEXT.md 没有提到当前版本 " + versionName + " —— 升版本时把 0.5 运行中状态一起更新",
@@ -45,9 +50,9 @@ class ContextDocFreshnessGuardTest {
         assertTrue("§0.0 接续卡没写当前版本 " + versionName, head.contains(versionName))
         // §0.5 里还有一整段历史条目（每条都带自己的版本号），所以**只认版本行**，
         // 否则「版本行停在旧版本、但历史里提过新版本」这种最常见的不一致会被放过。
-        val versionLine = running.lines().firstOrNull { it.trimStart().startsWith("- 内部版") }.orEmpty()
-        assertTrue("§0.5 缺少版本行（应以「- 内部版」开头）", versionLine.isNotBlank())
-        assertTrue("§0.5 的版本行没写当前版本：$versionLine", versionLine.contains(versionName))
+        val versionLine = running.lines().firstOrNull { it.startsWith("- 公开版 ") || it.startsWith("- 内部版 ") }.orEmpty()
+        assertTrue("§0.5 缺少版本行（应以「- 公开版」或「- 内部版」开头）", versionLine.isNotBlank())
+        assertTrue("§0.5 的版本行没写当前版本：$versionLine", versionLine.substringAfter("版 ").substringBefore("（").substringBefore(" ").trim('`') == versionName)
     }
 
     /**

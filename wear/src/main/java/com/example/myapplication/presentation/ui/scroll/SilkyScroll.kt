@@ -316,6 +316,9 @@ fun CircleFit(
                 )
                 scaleX = rowScaleXAxis
                 scaleY = rowScaleYAxis
+                translationY = touchEdgeOffset(
+                    (top + bottom) / 2f, screenH, size.height, rowScaleYAxis, crownWeight.value,
+                )
             },
     ) {
         content()
@@ -406,6 +409,13 @@ fun rowScaleFor(
         CrownFlare.rowScaleX(baseScale = baseScale, normDist = normDist, crownWeight = crownWeight),
     )
     return uniform to uniform
+}
+
+// 触摸收边时锚定朝向屏幕中心的一侧，避免缩小的半行高度变成额外间距。
+internal fun touchEdgeOffset(center: Float, viewport: Float, height: Float, scale: Float, crown: Float): Float {
+    if (viewport <= 0f) return 0f
+    val side = ((viewport / 2f - center) / (viewport * 0.3f)).coerceIn(-1f, 1f)
+    return side * height * (1f - scale) * 0.5f * (1f - crown.coerceIn(0f, 1f))
 }
 
 /**

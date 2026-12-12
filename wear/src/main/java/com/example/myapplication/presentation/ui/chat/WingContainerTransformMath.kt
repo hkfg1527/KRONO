@@ -138,8 +138,9 @@ object WingContainerTransformMath {
             scaleY = scaleComponent(start.height, end.height, sizeProgress),
             translationX = (start.center.x - end.center.x) * travel,
             translationY = (start.center.y - end.center.y) * travel,
-            contentAlpha = position,
-            wingGlyphAlpha = 1f - position,
+            // 尺寸弹簧不会过冲。小于三成时仅显示翼图标，避免缩小的表单叠在图标上。
+            contentAlpha = ((sizeProgress - 0.3f) / 0.7f).coerceIn(0f, 1f),
+            wingGlyphAlpha = (1f - sizeProgress / 0.3f).coerceIn(0f, 1f),
             scrimAlpha = position * ScrimAlphaFraction,
             borderAlpha = position
         )

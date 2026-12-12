@@ -124,16 +124,16 @@ class OnboardingPagerTest {
     }
 
     @Test
-    fun copyStillNamesTheRealGestureThresholds() {
+    fun copyTeachesTheActualGestures() {
         assertEquals("按住说话", OnboardingPager.Pages[0].title)
-        assertEquals("长按0.34秒，松手发送", OnboardingPager.Pages[0].description)
+        assertEquals("试试长按，松手发送", OnboardingPager.Pages[0].description)
         assertEquals("轻触主键", OnboardingPager.Pages[1].title)
-        assertEquals("单击恒为语音起录", OnboardingPager.Pages[1].description)
+        assertEquals("轻点麦克风开始说话", OnboardingPager.Pages[1].description)
         assertEquals("上滑设置", OnboardingPager.Pages[2].title)
-        assertEquals("上滑越过 28dp 进设置", OnboardingPager.Pages[2].description)
-        assertEquals("横滑两翼", OnboardingPager.Pages[3].title)
-        assertEquals("左翼打字，右翼开会话", OnboardingPager.Pages[3].description)
-        assertEquals("滑动放行", OnboardingPager.Pages[4].title)
+        assertEquals("从主键向上滑动", OnboardingPager.Pages[2].description)
+        assertEquals("横滑主键", OnboardingPager.Pages[3].title)
+        assertEquals("左边打字，右边管理", OnboardingPager.Pages[3].description)
+        assertEquals("操作审批", OnboardingPager.Pages[4].title)
         assertEquals("左滑放行，点按拒绝", OnboardingPager.Pages[4].description)
     }
 }

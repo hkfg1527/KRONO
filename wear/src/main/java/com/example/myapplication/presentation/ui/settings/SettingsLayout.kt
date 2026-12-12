@@ -177,9 +177,12 @@ fun SettingsScreenScaffold(
  * 返回键"该有的行为：静止在顶部时不占地方、不遮内容，滚开了才出现。
  * 形状由官方 `EdgeButtonShape` 算（贴住圆屏下缘的那一弯），不需要自定义 shape。
  *
- * 配色：它是**导航**，不是主操作，所以不穿 primary 实心 —— 取官方 OutlinedButton 那一档
- * （透明容器 + outline 描边 + onSurface 字形），把"实心强调"留给每页真正的主操作。
- * 两处都必须传官方**无参**默认值（EdgeButton 没有 outlined 变体，只能显式换成 outlined 的默认档）。
+ * 配色：吃 `EdgeButton` 的官方无参默认（实心 primary + onPrimary 字形）。
+ *
+ * 曾经按"导航不是主操作"的理由换成 outlined 档（透明容器 + 1dp 描边）。2026-12-12 真机反馈
+ * 「返回键变成细线了」—— 192dp 圆屏上那圈 1dp 描边只剩一弯细弧，跟右侧滚动指示器分不清，
+ * 「这里能点」的语义没了。导航与主操作的区别由位置（贴圆下缘的月牙）和字形「‹」承担，
+ * 不需要也不该靠收掉容器；`EdgeButton` 本身也没有 outlined 变体，硬套等于自造档位。
  *
  * 早先试过自绘一条常驻胶囊，真机上会永久压住列表最后一行，弃用。
  */
@@ -193,8 +196,7 @@ fun SettingsEdgeBackButton(onBack: () -> Unit) {
             onBack()
         },
         buttonSize = EdgeButtonSize.Small,
-        colors = ButtonDefaults.outlinedButtonColors(),
-        border = ButtonDefaults.outlinedButtonBorder(enabled = true),
+        colors = ButtonDefaults.buttonColors(),
         modifier = Modifier.semantics { contentDescription = label },
     ) {
         Text(
@@ -573,11 +575,15 @@ fun SettingsInfoRow(
 }
 
 /** 分区标题：一行小字，不占一张卡的位置，也不手绘任何徽标。 */@Composable
-fun SettingsGroupLabel(title: String, modifier: Modifier = Modifier) {
+fun SettingsGroupLabel(
+    title: String,
+    modifier: Modifier = Modifier,
+    alignment: Alignment = Alignment.CenterStart,
+) {
     val type = rememberSettingsType()
     Box(
         modifier = modifier.fillMaxWidth().padding(horizontal = SettingsLayout.RowPadding),
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = alignment,
     ) {
         Text(
             text = title,

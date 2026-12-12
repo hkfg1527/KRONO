@@ -20,10 +20,12 @@ import kotlin.math.sqrt
 internal object WingLiquidMotion {
 
     /** 落定后翼面描边淡入；飞行中翼面没有描边。 */
-    fun surfaceAlpha(progress: Float): Float = smoothstep(0.94f, 1f, progress)
+    fun surfaceAlpha(progress: Float, tone: Float = 1f): Float =
+        smoothstep(0.94f, 1f, progress) * smoothstep(0.55f, 0.95f, tone)
 
     /** 图标等翼面实体到场后才淡入。 */
-    fun iconAlpha(progress: Float): Float = smoothstep(0.62f, 0.80f, progress)
+    fun iconAlpha(progress: Float, tone: Float = 1f): Float =
+        smoothstep(0.62f, 0.80f, progress) * smoothstep(0.35f, 0.85f, tone)
 
     /**
      * 静息微放幅度：两翼收在主球里时主球比基准大 5%。

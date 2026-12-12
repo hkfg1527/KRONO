@@ -18,11 +18,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.myapplication.agent.AgentPreferences
 import com.example.myapplication.agent.ChatSession
-import com.example.myapplication.presentation.ui.chat.WingContainerTransformMath
 import com.example.myapplication.presentation.ui.settings.LocalAnimationsEnabled
 import com.example.myapplication.presentation.ui.settings.SettingsType
 import com.example.myapplication.presentation.ui.theme.WearMaterialTheme
@@ -41,8 +39,8 @@ import kotlin.math.abs
  *
  * 判据来自三条设计红线：
  * 1. 菜单从手表顶上开始，**没有**固定的标题带/遮罩：标题是列表里的第一项，会跟着列表滚走；
- * 2. 根页只剩四行（模型管理 / 会话管理 / Agent 快捷 / 系统设置），关闭交给底层常驻键；
- * 3. 关闭/返回用的那颗键就是底栏右翼：打开动画播完之后一直显示在底层原位，返回时看得见、点得到。
+ * 2. 根页只剩四行（模型管理 / 会话管理 / Agent 快捷 / 系统设置），关闭交给系统返回和列表末尾的返回键；
+ * 3. 右翼只作入场起点，列表上不常驻浮键。
  *
  * 高度用 600dp 的用例只是为了让所有行都进组合树，便于点按与断言；几何判据一律用 192dp 真表版面。
  */
@@ -103,43 +101,13 @@ class SessionDrawerLayoutTest {
         return results.first()
     }
 
-    /** 常驻键必须与底栏右翼同心、同大（34dp 可见圆），不是标题带里的键。 */
-    private fun assertSitsOnTheRightWing(description: String) {
-        val density = composeRule.density.density
-        val bounds = composeRule.onNodeWithContentDescription(description).fetchSemanticsNode().boundsInRoot
-        val wing = WingContainerTransformMath.rightWingStartRectDp(192.dp, 192.dp)
-        assertEquals(
-            "常驻键中心必须与底栏右翼同心（x）",
-            wing.center.x,
-            bounds.center.x / density,
-            1f,
-        )
-        assertEquals(
-            "常驻键中心必须与底栏右翼同心（y）",
-            wing.center.y,
-            bounds.center.y / density,
-            1f,
-        )
-        assertEquals(
-            "常驻键必须是翼的可见直径（不随容器变形缩放）",
-            BottomBarVisualMetrics.WingVisualDiameter.value,
-            bounds.width / density,
-            1f,
-        )
-        assertEquals(
-            "常驻键必须是正圆",
-            BottomBarVisualMetrics.WingVisualDiameter.value,
-            bounds.height / density,
-            1f,
-        )
-    }
-
     @Test
     @Config(sdk = [35], qualifiers = "zh-rCN-w192dp-h192dp-mdpi")
     fun theMenuStartsAtTheTopOfTheWatchWithoutATitleBand() {
         showDrawer()
         val density = composeRule.density.density
         val title = titleSemantics("模型与会话管理").boundsInRoot
+        assertEquals("标题应在圆屏中央", 96f * density, title.center.x, 1f)
         val firstRow = composeRule.onNode(hasText("模型管理") and hasClickAction()).fetchSemanticsNode()
         assertTrue(
             "标题必须从手表顶上开始（设置页默认顶距 20dp），实际 ${title.top / density}dp",
@@ -165,50 +133,39 @@ class SessionDrawerLayoutTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "zh-rCN-w192dp-h192dp-mdpi")
-    fun theWingKeyStaysOnTheBottomLayerThroughAndAfterTheOpenAnimation() {
-        composeRule.mainClock.autoAdvance = false
-        showDrawer(animationsEnabled = true)
-        composeRule.mainClock.advanceTimeBy(16L)
-        assertSitsOnTheRightWing("关闭")
-        composeRule.mainClock.autoAdvance = true
+    fun theWingDisappearsAfterOpeningAndTheListEndStillClosesTheDrawer() {
+        showDrawer(preferences(), animationsEnabled = true)
+        composeRule.onNodeWithContentDescription("关闭").assertDoesNotExist()
+        composeRule.onAllNodes(hasScrollAction()).onFirst().performScrollToIndex(4)
         composeRule.waitForIdle()
-        assertSitsOnTheRightWing("关闭")
-        composeRule.onNodeWithContentDescription("关闭").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("关闭").performClick()
+        composeRule.onNodeWithContentDescription("返回").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
-        assertTrue("底层常驻键必须真的关抽屉", closed)
+        assertTrue("列表末尾的返回键必须关闭抽屉", closed)
     }
 
     @Test
     @Config(sdk = [35], qualifiers = "zh-rCN-w192dp-h192dp-mdpi")
-    fun subPagesPutTheBackKeyOnTheWingAndItGoesBackOneLevel() {
+    fun modelTitleReturnsWithoutLeavingASecondWing() {
         showDrawer()
-        composeRule.onNodeWithText("会话管理").performClick()
+        composeRule.onNodeWithText("模型管理").performClick()
         composeRule.waitForIdle()
-        assertSitsOnTheRightWing("返回")
-        composeRule.onNodeWithContentDescription("返回").performClick()
+        composeRule.onNodeWithText("模型管理").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("模型管理").assertExists()
-        composeRule.onNodeWithContentDescription("返回").assertDoesNotExist()
-        assertSitsOnTheRightWing("关闭")
+        composeRule.onNodeWithText("会话管理").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("关闭").assertDoesNotExist()
     }
 
     @Test
     @Config(sdk = [35], qualifiers = "zh-rCN-w192dp-h192dp-mdpi")
-    fun theListEndsAboveTheWingKeyAt192dp() {
+    fun theLastSessionRowClearsTheEdgeButton() {
         showDrawer(sessions = manySessions)
         composeRule.onNodeWithText("会话管理").performClick()
         composeRule.waitForIdle()
-        // 标题 / 立即压缩 / 新开对话 / 12 条会话 / 系统设置 / 键位留白
-        composeRule.onAllNodes(hasScrollAction()).onFirst().performScrollToIndex(16)
+        composeRule.onAllNodes(hasScrollAction()).onFirst().performScrollToIndex(15)
         composeRule.waitForIdle()
-        val density = composeRule.density.density
         val lastRow = composeRule.onNode(hasText("系统设置") and hasClickAction()).fetchSemanticsNode()
-        val keyTopDp = WingContainerTransformMath.rightWingStartRectDp(192.dp, 192.dp).top
-        assertTrue(
-            "列表滚到底时最后一行（底边 ${lastRow.boundsInRoot.bottom / density}dp）不许压在常驻键（顶边 ${keyTopDp}dp）上",
-            lastRow.boundsInRoot.bottom / density <= keyTopDp,
-        )
+        val back = composeRule.onNodeWithContentDescription("返回").assertIsDisplayed().fetchSemanticsNode()
+        assertTrue(lastRow.boundsInRoot.bottom <= back.boundsInRoot.top + 1f)
     }
 
     @Test
