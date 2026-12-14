@@ -56,6 +56,18 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
         get() = prefs.getBoolean("show_thought_chain", true)
         set(value) = prefs.edit().putBoolean("show_thought_chain", value).apply()
 
+    var autoExpandThought: Boolean
+        get() = prefs.getBoolean("auto_expand_thought", true)
+        set(value) = prefs.edit().putBoolean("auto_expand_thought", value).apply()
+
+    var foldThought: Boolean
+        get() = prefs.getBoolean("fold_thought", true)
+        set(value) = prefs.edit().putBoolean("fold_thought", value).apply()
+
+    var followReply: Boolean
+        get() = prefs.getBoolean("follow_reply", true)
+        set(value) = prefs.edit().putBoolean("follow_reply", value).apply()
+
     /** 回答风格：CONCISE / BALANCED / DETAILED，注入系统提示词的表达约束。 */
     var replyStyle: String
         get() = prefs.getString(KEY_REPLY_STYLE, ReplyStyle.DEFAULT_STORAGE)
@@ -246,7 +258,7 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
         get() = HapticAmplitude.fromStorage(prefs.getString(KEY_HAPTIC_AMPLITUDE, null))
         set(value) = prefs.edit().putString(KEY_HAPTIC_AMPLITUDE, value.name).apply()
 
-    /** 底栏自动收起前的静默时长（毫秒），夹 1000..8000。 */
+    /** 底栏从变淡到自动收起的时长（毫秒），夹 1000..8000。 */
     var bottomBarAutoHideMs: Long
         get() = prefs.getLong(KEY_BOTTOM_BAR_AUTO_HIDE_MS, DEFAULT_BOTTOM_BAR_AUTO_HIDE_MS)
             .coerceIn(MIN_BOTTOM_BAR_AUTO_HIDE_MS, MAX_BOTTOM_BAR_AUTO_HIDE_MS)
@@ -299,6 +311,10 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
     var ultraSaving: Boolean
         get() = prefs.getBoolean("ultra_saving", false)
         set(value) = prefs.edit().putBoolean("ultra_saving", value).apply()
+
+    var hasWatchedIntro: Boolean
+        get() = prefs.getBoolean("has_watched_intro", hasCompletedOnboarding)
+        set(value) = prefs.edit().putBoolean("has_watched_intro", value).apply()
 
     var hasCompletedOnboarding: Boolean
         get() = prefs.getBoolean("has_completed_onboarding", false)
@@ -702,14 +718,6 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
         get() = prefs.getString(KEY_ACTIVE_PROMPT_PRESET_ID, DEFAULT_ACTIVE_PROMPT_PRESET_ID) ?: DEFAULT_ACTIVE_PROMPT_PRESET_ID
         set(value) = prefs.edit().putString(KEY_ACTIVE_PROMPT_PRESET_ID, value).apply()
 
-    var baiduAsrApiKey: String
-        get() = prefs.getString(KEY_BAIDU_ASR_API_KEY, DEFAULT_BAIDU_ASR_API_KEY) ?: DEFAULT_BAIDU_ASR_API_KEY
-        set(value) = prefs.edit().putString(KEY_BAIDU_ASR_API_KEY, value).apply()
-
-    var baiduAsrSecretKey: String
-        get() = prefs.getString(KEY_BAIDU_ASR_SECRET_KEY, DEFAULT_BAIDU_ASR_SECRET_KEY) ?: DEFAULT_BAIDU_ASR_SECRET_KEY
-        set(value) = prefs.edit().putString(KEY_BAIDU_ASR_SECRET_KEY, value).apply()
-
     var subagentIdleSpinLimit: Int
         get() = prefs.getInt(KEY_SUBAGENT_IDLE_SPIN_LIMIT, DEFAULT_SUBAGENT_IDLE_SPIN_LIMIT)
             .coerceIn(AgentLoopPolicy.MIN_IDLE_SPIN_STOP, AgentLoopPolicy.MAX_IDLE_SPIN_STOP)
@@ -728,6 +736,14 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
         get() = prefs.getBoolean(KEY_PARALLEL_TOOL_CALLS, DEFAULT_PARALLEL_TOOL_CALLS)
         set(value) = prefs.edit().putBoolean(KEY_PARALLEL_TOOL_CALLS, value).apply()
 
+    var customHeadersJson: String
+        get() = prefs.getString(KEY_CUSTOM_HEADERS_JSON, DEFAULT_CUSTOM_HEADERS_JSON) ?: DEFAULT_CUSTOM_HEADERS_JSON
+        set(value) = prefs.edit().putString(KEY_CUSTOM_HEADERS_JSON, value).apply()
+
+    var proxyUrl: String
+        get() = prefs.getString(KEY_PROXY_URL, DEFAULT_PROXY_URL) ?: DEFAULT_PROXY_URL
+        set(value) = prefs.edit().putString(KEY_PROXY_URL, value).apply()
+
     /** 多供应商 Profile 账本；纯逻辑在 [ProviderProfileBook]，这里只负责整块读写。 */
     fun providerProfiles(): ProviderProfileBook =
         ProviderProfileCodec.decode(prefs.getString(KEY_PROVIDER_PROFILES, null))
@@ -740,10 +756,25 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
     /** 以当前单值字段为模板复制出一套 Profile（名称留空时按序号自动命名）。 */
     fun createProviderProfileFromCurrent(name: String = ""): ProviderProfileBook {
         val book = providerProfiles()
-        val next = book.addFromCurrent(
-            name = name.ifBlank { "配置 " + (book.profiles.size + 1) },
-            endpoint = ProviderEndpoint(baseUrl = baseUrl, apiKey = apiKey, modelName = modelName),
-            id = providerProfileId()
+        val activeCfg = ModelConfigCodec.decode(modelConfigsJson).findById(modelName)
+        val protocolStr = when (activeCfg?.protocol) {
+            ApiProtocol.ANTHROPIC_MESSAGES -> "ANTHROPIC"
+            ApiProtocol.GEMINI_NATIVE -> "GEMINI"
+            ApiProtocol.OPENAI_RESPONSES -> "OPENAI_RESPONSES"
+            ApiProtocol.AZURE_OPENAI -> "AZURE_OPENAI"
+            else -> ProviderProfile.DEFAULT_API_PROTOCOL
+        }
+        val next = book.add(
+            ProviderProfile(
+                id = providerProfileId(),
+                name = name.ifBlank { "配置 " + (book.profiles.size + 1) },
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                modelName = modelName,
+                apiProtocol = protocolStr,
+                customHeadersJson = customHeadersJson,
+                proxyUrl = proxyUrl,
+            )
         )
         saveProviderProfiles(next)
         return next
@@ -762,16 +793,23 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
     }
 
     /**
-     * 一键套用：只把 Profile 的三项写回既有单值字段并记为 active，其余读取路径完全不变。
+     * 一键套用：把 Profile 的连接、密钥、模型、自定义请求头与代理写回生效字段并记为 active。
      * 返回实际写入的端点，null 表示该 Profile 已不存在。
      */
     fun applyProviderProfile(id: String): ProviderEndpoint? {
         val book = providerProfiles()
         val profile = book.profiles.firstOrNull { it.id == id } ?: return null
-        val endpoint = profile.endpoint()
+        val resolvedKey = profile.apiKey.ifBlank { profile.apiKeys.firstOrNull().orEmpty() }
+        val endpoint = ProviderEndpoint(
+            baseUrl = profile.baseUrl,
+            apiKey = resolvedKey,
+            modelName = profile.modelName,
+        )
         baseUrl = endpoint.baseUrl
         apiKey = endpoint.apiKey
         modelName = endpoint.modelName
+        customHeadersJson = profile.customHeadersJson
+        proxyUrl = profile.proxyUrl
         saveProviderProfiles(book.select(id))
         return endpoint
     }
@@ -968,11 +1006,11 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
         const val KEY_MCP_DISABLED_TOOLS_JSON = "mcpDisabledToolsJson"
         const val KEY_PROMPT_PRESETS_JSON = "promptPresetsJson"
         const val KEY_ACTIVE_PROMPT_PRESET_ID = "activePromptPresetId"
-        const val KEY_BAIDU_ASR_API_KEY = "baiduAsrApiKey"
-        const val KEY_BAIDU_ASR_SECRET_KEY = "baiduAsrSecretKey"
         const val KEY_SUBAGENT_IDLE_SPIN_LIMIT = "subagentIdleSpinLimit"
         const val KEY_IMAGE_DETAIL = "imageDetail"
         const val KEY_PARALLEL_TOOL_CALLS = "parallelToolCalls"
+        const val KEY_CUSTOM_HEADERS_JSON = "customHeaders"
+        const val KEY_PROXY_URL = "proxyUrl"
 
         const val DEFAULT_MODEL_CONFIGS_JSON = "{}"
         const val DEFAULT_CONTEXT_WINDOW_TOKENS = 64000
@@ -985,11 +1023,11 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
         const val DEFAULT_MCP_DISABLED_TOOLS_JSON = "[]"
         const val DEFAULT_PROMPT_PRESETS_JSON = "[]"
         const val DEFAULT_ACTIVE_PROMPT_PRESET_ID = ""
-        const val DEFAULT_BAIDU_ASR_API_KEY = ""
-        const val DEFAULT_BAIDU_ASR_SECRET_KEY = ""
         const val DEFAULT_SUBAGENT_IDLE_SPIN_LIMIT = 4
         const val DEFAULT_IMAGE_DETAIL = "auto"
         const val DEFAULT_PARALLEL_TOOL_CALLS = true
+        const val DEFAULT_CUSTOM_HEADERS_JSON = "{}"
+        const val DEFAULT_PROXY_URL = ""
     }
 }
 

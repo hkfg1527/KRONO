@@ -12,6 +12,32 @@ import org.junit.Test
  * 且耗时以请求发出为起点 —— 这两件事一起决定用户看到的是"逐块流式"还是"一次成型 · 0s"。
  */
 class ThoughtTimelineTest {
+    @Test
+    fun firstClosureFreezesTimeAndCannotBeReopenedByLateDeltas() {
+        val timeline = ThoughtTimeline(requestStartedAtMs = 1_000L)
+        val blocks = mutableListOf<ConversationBlock>()
+        timeline.onReasoning(blocks, "摘要")
+        assertTrue(timeline.finish(blocks, "摘要", 2_000L))
+        assertFalse(timeline.onReasoning(blocks, "迟到的内容"))
+        assertFalse(timeline.finish(blocks, "迟到的内容", 9_000L))
+        assertEquals("摘要", thoughtOf(blocks).reasoning)
+        assertEquals(1_000L, thoughtOf(blocks).durationMs)
+        assertFalse(thoughtOf(blocks).isStreaming)
+    }
+
+    @Test
+    fun providerSummariesStreamSeparatelyFromAnswersAndPrivateMetadata() {
+        val gemini = """data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"摘要","thoughtSignature":"opaque"},{"text":"答复"}]}}]}"""
+        assertEquals(listOf(StreamDelta.Reasoning("摘要"), StreamDelta.Content("答复")), ModelStreamParser.parseLine(gemini))
+        val response = """data: {"type":"response.reasoning_summary_text.delta","delta":"小结"}"""
+        assertEquals(listOf(StreamDelta.Reasoning("小结")), ModelStreamParser.parseLine(response))
+        assertEquals(listOf(StreamDelta.Content("内容")), ModelStreamParser.parseLine(
+            """data: {"type":"response.output_text.delta","delta":"内容"}"""
+        ))
+        assertTrue(ModelStreamParser.parseLine("""data: {"type":"response.reasoning.encrypted","delta":"opaque"}""").isEmpty())
+        assertTrue(ModelStreamParser.parseLine("""data: {"candidates":[{"content":{"parts":[{"thoughtSignature":"opaque"}]}}]}""").isEmpty())
+    }
+
 
     private fun thoughtOf(blocks: List<ConversationBlock>): ConversationBlock.Thought =
         blocks.last() as ConversationBlock.Thought

@@ -212,6 +212,15 @@ button, input, select, textarea {
   color: inherit;
 }
 
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
 button {
   cursor: pointer;
 }
@@ -380,6 +389,9 @@ button {
   top: 0;
   z-index: 15;
   background: var(--md-sys-color-surface-container-low);
+  background: color-mix(in srgb, var(--md-sys-color-surface-container-low) 86%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--md-sys-color-outline-variant);
 }
 
@@ -671,6 +683,11 @@ button {
   border: 1px solid var(--md-sys-color-outline-variant);
   overflow: hidden;
   box-shadow: var(--md-sys-elevation-1);
+  transition: border-color 160ms var(--md-sys-motion-easing-standard);
+}
+
+.card:hover {
+  border-color: var(--md-sys-color-outline);
 }
 
 .row {
@@ -680,6 +697,11 @@ button {
   justify-content: space-between;
   gap: 18px;
   border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  transition: background-color 120ms var(--md-sys-motion-easing-standard);
+}
+
+.row:hover {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) 3%, transparent);
 }
 
 .row:last-child {
@@ -1204,6 +1226,14 @@ button {
   width: 100%;
   font-size: 12.5px;
   color: var(--md-sys-color-on-surface-variant);
+  font-family: var(--md-sys-typescale-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.5;
+  padding: 10px 12px;
+  border-radius: var(--md-sys-shape-corner-medium);
+  background: var(--md-sys-color-surface-container-high);
+  border: 1px solid var(--md-sys-color-outline-variant);
 }
 
 .action-result:empty {
@@ -1212,10 +1242,12 @@ button {
 
 .action-result[data-tone="ok"] {
   color: var(--md-sys-color-success);
+  border-color: color-mix(in srgb, var(--md-sys-color-success) 35%, transparent);
 }
 
 .action-result[data-tone="bad"] {
   color: var(--md-sys-color-error);
+  border-color: color-mix(in srgb, var(--md-sys-color-error) 35%, transparent);
 }
 
 .json-state {

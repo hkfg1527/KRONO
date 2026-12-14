@@ -1,6 +1,41 @@
 package com.example.myapplication.agent
 
 import com.example.myapplication.R
+import com.example.myapplication.agent.remote.ConsoleJson
+
+/** 解析并读取提示词预设清单（JSON 数组，含 id / name / prompt）。 */
+internal object PromptPresetPolicy {
+    fun listPresets(presetsJson: String): List<Pair<String, String>> {
+        val raw = presetsJson.trim()
+        if (raw.isEmpty() || raw == "[]") return emptyList()
+        val parsed = ConsoleJson.parseObject("{\"items\":$raw}") ?: return emptyList()
+        val items = parsed["items"] as? List<*> ?: return emptyList()
+        val out = mutableListOf<Pair<String, String>>()
+        for (entry in items) {
+            val map = entry as? Map<*, *> ?: continue
+            val id = (map["id"] as? String)?.trim().orEmpty()
+            val name = (map["name"] as? String)?.trim().orEmpty().ifEmpty { id }
+            if (id.isNotEmpty()) out += id to name
+        }
+        return out
+    }
+
+    fun resolveActivePrompt(presetsJson: String, activePresetId: String): String {
+        val targetId = activePresetId.trim()
+        val raw = presetsJson.trim()
+        if (targetId.isEmpty() || raw.isEmpty() || raw == "[]") return ""
+        val parsed = ConsoleJson.parseObject("{\"items\":$raw}") ?: return ""
+        val items = parsed["items"] as? List<*> ?: return ""
+        for (entry in items) {
+            val map = entry as? Map<*, *> ?: continue
+            val id = (map["id"] as? String)?.trim().orEmpty()
+            if (id == targetId) {
+                return (map["prompt"] as? String)?.trim().orEmpty()
+            }
+        }
+        return ""
+    }
+}
 
 /**
  * 执行型 agent 系统提示词的装配器。
@@ -50,12 +85,16 @@ internal fun memoryPromptRevision(
     enabled: Boolean,
     notes: String,
     replyStyle: String = ReplyStyle.DEFAULT_STORAGE,
-    customSystemPrompt: String = ""
+    customSystemPrompt: String = "",
+    structuredNotes: String = "",
+    activePreset: String = ""
 ): String = buildString {
     append(if (enabled) "memory=on" else "memory=off")
     append('\n').append(notes)
+    append('\n').append(structuredNotes)
     append('\n').append(replyStyle)
     append('\n').append(customSystemPrompt.trim())
+    append('\n').append(activePreset)
 }
 
 /**

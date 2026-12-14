@@ -191,7 +191,19 @@
     <string name="settings_section_mcp">MCP</string>
     <string name="settings_section_generation">生成</string>
     <string name="settings_section_context">上下文</string>
-    <string name="settings_section_tools">工具</string>
+    <string name="settings_section_tools">工具与安全</string>
+    <string name="settings_review_level">安全审查等级</string>
+    <string name="settings_review_always_hint">当前全部确认。切到风险确认后按等级审查。</string>
+    <string name="settings_review_never_hint">当前跳过普通审批。请先改为风险确认。</string>
+    <string name="settings_review_hint">标准放行低风险，专家也放行未标高危的操作。</string>
+    <string name="settings_review_strict">严格 · 逐次确认</string>
+    <string name="settings_review_standard">标准 · 低风险放行</string>
+    <string name="settings_review_expert">专家 · 减少确认</string>
+    <string name="settings_review_policy">工具审批策略</string>
+    <string name="settings_review_policy_hint">普通工具按此策略审查，特权操作另行审批。</string>
+    <string name="settings_review_always">全部确认</string>
+    <string name="settings_review_risk">风险确认</string>
+    <string name="settings_review_never">已关闭普通审批</string>
     <string name="settings_section_voice">语音</string>
     <string name="settings_section_appearance">外观与触感</string>
     <string name="settings_section_memory">记忆与提示词</string>
@@ -210,7 +222,7 @@
     <string name="settings_row_temperature">温度</string>
     <string name="settings_row_top_p">Top P</string>
     <string name="settings_row_max_output">最大输出</string>
-    <string name="settings_row_reasoning_effort">推理努力</string>
+    <string name="settings_row_reasoning_effort">思考强度</string>
     <string name="settings_row_reply_style">回答风格</string>
     <string name="settings_row_default_thinking">默认思考</string>
     <string name="settings_row_thought_chain">显示思维链</string>
@@ -328,6 +340,11 @@
     <string name="settings_row_fetch_models">拉取模型列表</string>
     <string name="settings_summary_fetch_models">从当前接口拉取可用模型</string>
     <string name="settings_row_model_config">模型能力与参数</string>
+    <string name="settings_row_model_alias">当前模型别名</string>
+    <string name="settings_summary_model_alias">仅改显示名称，留空恢复模型 ID</string>
+    <string name="settings_row_model_effort_value">自定义思考等级</string>
+    <string name="settings_summary_model_effort_value">当前模型专用，如 max、ultra_max。需开启思考，留空恢复预设</string>
+    <string name="settings_text_error_model_value">最多 48 个字符。等级请用英文、数字、空格、点、横线或下划线</string>
     <string name="settings_summary_model_config">单模型能力开关与采样覆盖</string>
     <string name="settings_row_font_scale">字号缩放</string>
     <string name="settings_summary_font_scale">整体缩放手表界面字号</string>
@@ -388,4 +405,127 @@
     <!-- 重看新手引导：引导页原本只在首启渲染，没有这条入口就再也看不到 -->
     <string name="settings_row_replay_onboarding">重看新手引导</string>
     <string name="settings_summary_replay_onboarding">再走一遍首启引导；连接与密钥设置不受影响</string>
+    <string name="settings_row_auto_expand_thought">自动展开思考</string>
+    <string name="settings_summary_auto_expand_thought">收到模型的首段思考摘要时展开</string>
+    <string name="settings_row_fold_thought">思考结束后收起</string>
+    <string name="settings_summary_fold_thought">只收起自动展开的摘要，保留手动展开的内容</string>
+    <string name="settings_row_follow_reply">跟随回复</string>
+    <string name="settings_summary_follow_reply">跟随新回复，翻看历史时暂停</string>
+    <string name="settings_row_bar_hide_seconds">底栏收起延时</string>
+    <string name="settings_summary_bar_hide_seconds">从滚动变淡开始计时，点按可恢复</string>
+    <string name="settings_model_reset_global">跟随全局（%1$s）</string>
+    <string name="settings_model_error_wifi_only">当前开启了仅 Wi-Fi 请求</string>
+
+    <!-- Phase 3: 手表端专业设置项 -->
+    <string name="settings_unit_ms">%1$s ms</string>
+    <string name="settings_unit_dp">%1$s dp</string>
+    <string name="settings_unit_chars">%1$s 字</string>
+    <string name="settings_text_error_proxy">需以 http://、https://、socks5:// 开头或留空</string>
+    <string name="settings_text_error_headers">请输入 JSON 对象或每行 "Header: value"</string>
+
+    <string name="settings_row_model_protocol">模型协议</string>
+    <string name="settings_summary_model_protocol">当前模型使用的请求与流式解析协议</string>
+    <string name="settings_protocol_openai">OpenAI Chat</string>
+    <string name="settings_protocol_responses">OpenAI Responses</string>
+    <string name="settings_protocol_anthropic">Anthropic Messages</string>
+    <string name="settings_protocol_gemini">Google Gemini</string>
+    <string name="settings_protocol_azure">Azure OpenAI</string>
+
+    <string name="settings_row_retry_backoff">重试退避</string>
+    <string name="settings_summary_retry_backoff">请求失败或限流后第一次重试前的等待时间</string>
+    <string name="settings_row_proxy_url">网络代理</string>
+    <string name="settings_summary_proxy_url">支持 http:// 或 socks5://；留空则直连</string>
+    <string name="settings_row_custom_headers">自定义请求头</string>
+    <string name="settings_summary_custom_headers">随每次模型请求附加的鉴权或路由头</string>
+    <string name="settings_row_net_diag">网络自检</string>
+    <string name="settings_summary_net_diag">立即检测 DNS、TCP、TLS 与接口响应</string>
+    <string name="settings_row_net_diag_timeout">探测超时</string>
+    <string name="settings_summary_net_diag_timeout">网络自检单项探测的最大等待时长</string>
+    <string name="settings_net_diag_running">正在自检…</string>
+    <string name="settings_net_diag_ok">全部 %1$d 项正常</string>
+    <string name="settings_net_diag_issues">%2$d 项中 %1$d 项异常</string>
+    <string name="settings_net_diag_failed">自检失败</string>
+
+    <string name="settings_row_mcp_max_pages">MCP 工具分页</string>
+    <string name="settings_summary_mcp_max_pages">每次拉取远端工具清单的最大翻页数</string>
+    <string name="settings_row_mcp_headers">MCP 请求头</string>
+    <string name="settings_summary_mcp_headers">随 MCP 初始化和调用发送的鉴权头</string>
+    <string name="settings_row_mcp_disabled_tools">禁用 MCP 工具</string>
+    <string name="settings_summary_mcp_disabled_tools">输入逗号分隔的工具名或 JSON 数组</string>
+
+    <string name="settings_row_provider_search">供应商搜索</string>
+    <string name="settings_summary_provider_search">由模型服务商直接执行联网检索</string>
+    <string name="settings_row_image_detail">识图清晰度</string>
+    <string name="settings_summary_image_detail">多模态识图请求的图像解析精度</string>
+    <string name="settings_image_detail_auto">自动</string>
+    <string name="settings_image_detail_low">省流</string>
+    <string name="settings_image_detail_high">高清</string>
+    <string name="settings_row_stream_interval">流式合帧</string>
+    <string name="settings_summary_stream_interval">流式吐字刷新 UI 的最小合并间隔</string>
+    <string name="settings_row_stream_chars">突发字数阈值</string>
+    <string name="settings_summary_stream_chars">单包超出该字数时跳过逐字动画</string>
+
+    <string name="settings_row_context_window">上下文窗口</string>
+    <string name="settings_summary_context_window">全局 Token 上限，决定自动压缩触发点</string>
+    <string name="settings_row_keep_last_turns">保留近期轮数</string>
+    <string name="settings_summary_keep_last_turns">执行摘要或裁剪时保留的尾部完整轮数</string>
+    <string name="settings_row_compact_strategy">压缩策略</string>
+    <string name="settings_summary_compact_strategy">超限后生成 AI 摘要或直接裁剪早期轮次</string>
+    <string name="settings_compact_summary">AI 摘要</string>
+    <string name="settings_compact_trim">裁剪旧历史</string>
+    <string name="settings_row_summary_model">摘要模型</string>
+    <string name="settings_summary_summary_model">留空时使用当前主模型生成上下文摘要</string>
+
+    <string name="settings_row_sandbox_level">沙箱等级</string>
+    <string name="settings_summary_sandbox_level">限制 Shell 工具允许触碰的系统边界</string>
+    <string name="settings_sandbox_readonly">只读</string>
+    <string name="settings_sandbox_workspace">工作区</string>
+    <string name="settings_sandbox_full">全权限</string>
+    <string name="settings_row_tool_matrix_density">点阵密度工具</string>
+    <string name="settings_row_tool_power_mode">省电模式工具</string>
+    <string name="settings_row_parallel_tools">并行工具调用</string>
+    <string name="settings_summary_parallel_tools">允许模型在单轮内同时调用多个工具</string>
+    <string name="settings_row_max_agent_steps">单轮最大步数</string>
+    <string name="settings_summary_max_agent_steps">连续调用工具的最大轮数上限</string>
+    <string name="settings_row_idle_spin_stop">空转熔断步数</string>
+    <string name="settings_summary_idle_spin_stop">连续重复相同工具调用达此次数时停止</string>
+    <string name="settings_row_tool_result_chars">工具返回上限</string>
+    <string name="settings_summary_tool_result_chars">单次工具输出塞入上下文的最大字符数</string>
+    <string name="settings_row_shell_timeout">命令超时</string>
+    <string name="settings_summary_shell_timeout">特权 Shell 命令的默认执行超时</string>
+    <string name="settings_row_allow_threshold">滑块放行阈值</string>
+    <string name="settings_summary_allow_threshold">审批滑块拖过该比例后触发放行</string>
+    <string name="settings_row_subagent_enabled">启用子代理</string>
+    <string name="settings_summary_subagent_enabled">在专家模式下允许派发独立子任务</string>
+    <string name="settings_row_subagent_max_depth">子代理深度</string>
+    <string name="settings_summary_subagent_max_depth">0 为禁止下派，1 为允许一层嵌套</string>
+    <string name="settings_row_subagent_spin">子代理空转上限</string>
+    <string name="settings_summary_subagent_spin">子代理独立循环的重复调用熔断次数</string>
+
+    <string name="settings_row_asr_provider">语音引擎</string>
+    <string name="settings_summary_asr_provider">系统语音识别或百度短语音引擎</string>
+    <string name="settings_asr_system">系统引擎</string>
+    <string name="settings_asr_baidu">百度语音</string>
+    <string name="settings_row_asr_live">实时字幕</string>
+    <string name="settings_summary_asr_live">录音同时流式显示识别结果</string>
+    <string name="settings_row_baidu_ak">百度 API Key</string>
+    <string name="settings_summary_baidu_ak">仅保存在手表本地的百度语音凭据</string>
+    <string name="settings_row_baidu_sk">百度 Secret Key</string>
+    <string name="settings_summary_baidu_sk">仅保存在手表本地的百度语音密钥</string>
+
+    <string name="settings_row_matrix_spacing">点阵间距</string>
+    <string name="settings_summary_matrix_spacing">聊天背景体素点阵的格点密度</string>
+    <string name="settings_row_gesture_long_press">长按手势</string>
+    <string name="settings_row_gesture_double_tap">双击手势</string>
+    <string name="settings_row_side_key_short">侧键短按</string>
+    <string name="settings_row_side_key_long">侧键长按</string>
+    <string name="settings_summary_hardware_action">在聊天界面触发的快捷动作</string>
+    <string name="settings_gesture_none">无动作</string>
+    <string name="settings_gesture_stop">停止回答</string>
+    <string name="settings_gesture_switch_model">切换模型</string>
+    <string name="settings_gesture_forget_shell">忘掉命令清单</string>
+
+    <string name="settings_row_prompt_preset">提示词预设</string>
+    <string name="settings_summary_prompt_preset">附加到系统提示词中的角色模板</string>
+    <string name="settings_prompt_preset_none">不使用预设</string>
 </resources>

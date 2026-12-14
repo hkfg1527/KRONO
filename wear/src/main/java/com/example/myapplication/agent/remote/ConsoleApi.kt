@@ -180,6 +180,17 @@ class ConsoleApi(
                 for (secret in ConsoleSecrets.KEYS) {
                     if (containsKey(secret)) this[secret] = ConsoleSecrets.mask(this[secret] as? String)
                 }
+                if (containsKey("mcpHeadersJson")) {
+                    val rawHeaders = this["mcpHeadersJson"] as? String
+                    if (rawHeaders != null) this["mcpHeadersJson"] = ConsoleSecrets.maskHeadersJson(rawHeaders)
+                }
+                if (containsKey("customHeaders")) {
+                    val rawHeaders = this["customHeaders"] as? String
+                    if (rawHeaders != null) this["customHeaders"] = ConsoleSecrets.maskHeadersJson(rawHeaders)
+                }
+                if (containsKey("providerProfiles")) {
+                    this["providerProfiles"] = ConsoleSecrets.maskProviderProfiles(this["providerProfiles"])
+                }
             }
         val out = LinkedHashMap<String, Any?>()
         for (field in ConsoleFields.ALL) out[field.key] = live[field.key]
@@ -223,7 +234,22 @@ class ConsoleApi(
             }
             when (val coerced = ConsoleFields.coerce(field, value)) {
                 is ConsoleValue.Valid -> {
-                    val candidate = coerced.value
+                    val candidate = when (field.key) {
+                        "mcpHeadersJson" -> ConsoleSecrets.restoreHeadersJson(
+                            coerced.value,
+                            live["mcpHeadersJson"] as? String
+                        )
+                        "customHeaders" -> ConsoleSecrets.restoreHeadersJson(
+                            coerced.value,
+                            live["customHeaders"] as? String
+                        )
+                        "providerProfiles" -> if (coerced.value is List<*>) {
+                            ConsoleSecrets.restoreProviderProfiles(coerced.value, live["providerProfiles"])
+                        } else {
+                            coerced.value
+                        }
+                        else -> coerced.value
+                    }
                     // 网页把状态接口给的掩码原样回传时，那不是新密钥而是回写事故：保留旧值，绝不落库
                     if (candidate is String &&
                         ConsoleSecrets.isSecret(field.key) &&
@@ -408,6 +434,7 @@ class ConsoleApi(
             "connection-test",
             "compact-now",
             "reset-settings",
+            "net-diag",
         )
 
         val STATIC_RESOURCES: Map<String, String> = linkedMapOf(

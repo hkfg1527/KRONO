@@ -21,6 +21,32 @@ import org.junit.Test
  *   且子代理请求确实走 buildSubAgentRequestBody —— 这一段是 JSON 装配，JVM 里不可断言。
  */
 class RequestReasoningEffortParityTest {
+    @Test
+    fun consoleOverridesSurviveWatchSaveAndReachRequestsWithoutRenamingModel() {
+        for (level in listOf("max", "ultra_max", "Ultra Max")) {
+            val prefs = preferences("custom-model")
+            val book = ModelConfigCodec.decode("""{"custom-model":{"displayName":"主力","supportsThinking":true,"customReasoningEffort":"$level","temperatureOverride":0}}""")
+            prefs.modelConfigsJson = ModelConfigCodec.encode(book)
+            assertEquals(book, ModelConfigCodec.decode(ModelConfigCodec.forConsole(prefs.modelConfigsJson)))
+            assertEquals(level, requestReasoningEffort(prefs))
+            val config = ModelConfigCodec.decode(prefs.modelConfigsJson).findById("custom-model")
+            assertEquals("主力", config?.displayName)
+            assertEquals(0.0, config?.temperatureOverride)
+            assertEquals("custom-model", prefs.modelName)
+            prefs.defaultThinkingEnabled = false
+            assertNull(requestReasoningEffort(prefs))
+        }
+    }
+
+    @Test
+    fun explicitModelThinkingDisableWinsAndInvalidCustomValueFallsBack() {
+        val prefs = preferences("gpt-5")
+        prefs.modelConfigsJson = """{"gpt-5":{"supportsThinking":false,"customReasoningEffort":"max"}}"""
+        assertNull(requestReasoningEffort(prefs))
+        prefs.modelConfigsJson = """{"gpt-5":{"supportsThinking":true,"customReasoningEffort":"!","reasoningEffortOverride":"LOW"}}"""
+        assertEquals("low", requestReasoningEffort(prefs))
+    }
+
 
     private fun preferences(
         model: String,

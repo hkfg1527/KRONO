@@ -13,12 +13,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.rotary.onPreRotaryScrollEvent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -27,7 +32,7 @@ import com.example.myapplication.R
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnState
 import androidx.wear.compose.foundation.rotary.RotaryScrollableDefaults
-import androidx.wear.compose.foundation.rotary.rotaryScrollable
+
 import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
@@ -46,6 +51,7 @@ import com.example.myapplication.presentation.ui.chat.CapsuleExpansion
 import com.example.myapplication.presentation.ui.chat.CapsuleKeys
 import com.example.myapplication.presentation.ui.components.Tone
 import com.example.myapplication.presentation.ui.components.WearBanner
+import com.example.myapplication.presentation.ui.scroll.LocalRotaryGain
 import com.example.myapplication.presentation.ui.theme.Wear
 
 /** 连续列表：同说话者相邻两条的相接缝。
@@ -61,24 +67,11 @@ internal fun itemKeyOf(item: RenderableConversationItem): String = when (item) {
     is RenderableConversationItem.AssistantTurn -> item.key
 }
 
-/**
- * 「这次追加要不要跟到底」的唯一判据（纯逻辑，无 Compose 依赖，JVM 单测直接覆盖）。
- *
- * ## 为什么不是原来的逐帧追焦
- * 逐帧阅读镜头（[ScrollFollow] 时代）每帧重算目标并和用户抢方向，已被 Ui60FpsMotionAuditTest
- * 钉死为"必须移除"。这里只回答一次问题：**那一次追加**要不要把最新一条挪进可视区；
- * 动作本身是一次索引请求，没有循环、没有速度曲线。
- *
- * ## 为什么不能读"现在是否贴底"
- * 新条目刚追加时它落在视口外，"当前贴底"当场变 false —— 判据把自己掐死（先有鸡还是先有蛋）。
- * docs/SESSION-2026-12-08-315.md §3.2 记的三次真机实验都绕不过这一点，所以这里读的是
- * [atBottomBeforeAppend]：追加**之前**的贴底状态。
- *
- * ## 为什么失败提示必须算成条目
- * 失败提示是 ConversationListScaffold 末尾那块独立 item{}，不在 items 里 ——
- * 任何只盯 items.size 的触发器根本不会响。[listItemCount] 就是为这条存在。
- */
+/** 索引变化负责追加，已在屏内的回答按实测行高跟随。 */
 internal object ConversationFollowPolicy {
+    fun tailDelta(bottom: Int, safeEnd: Int, paused: Boolean): Int =
+        if (paused) 0 else (bottom - safeEnd).coerceAtLeast(0)
+
 
     /** 列表项总数：items 之外，失败提示也占一个 item。 */
     fun listItemCount(itemCount: Int, errorBannerVisible: Boolean): Int =
@@ -120,6 +113,7 @@ internal fun ConversationList(
     isApprovalFocus: Boolean,
     listBlurEffect: BlurEffect,
     errorMessage: String?,
+    anchorPrompt: String? = null,
     isStreamingBurst: Boolean,
     approvalVisualState: ApprovalVisualState,
     expandedCapsules: Set<String>,
@@ -158,6 +152,7 @@ internal fun ConversationList(
         isApprovalFocus = isApprovalFocus,
         listBlurEffect = listBlurEffect,
         errorMessage = errorMessage,
+        anchorPrompt = anchorPrompt,
         compactMode = compactMode,
         entrancePendingKeys = entrancePendingKeys,
         emptyStateGuidance = emptyStateGuidance,
@@ -304,6 +299,7 @@ internal fun ConversationListScaffold(
     isApprovalFocus: Boolean,
     listBlurEffect: BlurEffect,
     errorMessage: String?,
+    anchorPrompt: String? = null,
     compactMode: Boolean = false,
     entrancePendingKeys: Set<String> = emptySet(),
     emptyStateGuidance: EmptyStateGuidance = EmptyStateGuidance.Hidden,
@@ -327,6 +323,17 @@ internal fun ConversationListScaffold(
         emptyStateGuidance != EmptyStateGuidance.Hidden && emptyStateLiftPx > 0f
     val transformationSpec = rememberTransformationSpec()
 
+    // 短回答留足下方空间，让提问能抵达时钟下方。正文增高时先消耗留白。
+    val promptHeight = remember(anchorPrompt) { mutableIntStateOf(0) }
+    val replyHeight = remember(anchorPrompt) { mutableIntStateOf(0) }
+    val inset = Wear.Size.TopContentInset + Wear.Space.Sm
+    val room = rememberScreenMetrics().heightDp.dp - inset - GroupSeamDp -
+        with(density) { (promptHeight.intValue + replyHeight.intValue).toDp() }
+    val bottom = if (anchorPrompt != null && promptHeight.intValue > 0 && errorMessage.isNullOrBlank())
+        maxOf(Wear.Size.ListCenterReach, room) else Wear.Size.ListCenterReach
+
+    val rotaryGain = LocalRotaryGain.current.coerceIn(0.5f, 3.0f)
+
     TransformingLazyColumn(
         state = listState,
         userScrollEnabled = userScrollEnabled,
@@ -342,10 +349,19 @@ internal fun ConversationListScaffold(
             start = horizontalPaddingDp + 2.dp,
             top = Wear.Size.TopContentInset + Wear.Space.Sm,
             end = horizontalPaddingDp + 2.dp,
-            bottom = Wear.Size.ListCenterReach
+            bottom = bottom
         ),
         modifier = modifier
             .fillMaxSize()
+            .onPreRotaryScrollEvent { event ->
+                if (userScrollEnabled && kotlin.math.abs(rotaryGain - 1f) > 0.01f) {
+                    listState.dispatchRawDelta(event.verticalScrollPixels * rotaryGain)
+                    true
+                } else {
+                    false
+                }
+            }
+            .focusRequester(focusRequester)
             // 审批沉浸：整列正文退到 35% 并轻度模糊（只糊列表图层，点阵画布保持清晰）
             .graphicsLayer {
                 alpha = listAlpha
@@ -371,6 +387,12 @@ internal fun ConversationListScaffold(
                 modifier = Modifier
                     .fillMaxWidth()
                     .transformedHeight(this, transformationSpec)
+                    .then(when {
+                        itemKey == anchorPrompt -> Modifier.onSizeChanged { promptHeight.intValue = it.height }
+                        anchorPrompt != null && index == items.lastIndex ->
+                            Modifier.onSizeChanged { replyHeight.intValue = it.height }
+                        else -> Modifier
+                    })
             ) {
                 AnimatedMessageCard(
                     key = itemKey,

@@ -24,7 +24,7 @@ data class ModelEntry(
 )
 
 /** 拉取失败分类：只区分能把用户指向不同动作的几种。 */
-enum class ModelFetchFailure { DNS, TIMEOUT, UNAUTHORIZED, NON_JSON, HTTP, UNKNOWN }
+enum class ModelFetchFailure { DNS, TIMEOUT, UNAUTHORIZED, NON_JSON, HTTP, WIFI_ONLY, UNKNOWN }
 
 /**
  * 模型清单的纯逻辑：合并远端与内置默认、来源标记、当前模型命中判定、失败文案映射。
@@ -75,6 +75,7 @@ object ModelCatalog {
         ModelFetchFailure.UNAUTHORIZED -> R.string.settings_model_error_unauthorized
         ModelFetchFailure.NON_JSON -> R.string.settings_model_error_non_json
         ModelFetchFailure.HTTP -> R.string.settings_model_error_http
+        ModelFetchFailure.WIFI_ONLY -> R.string.settings_model_error_wifi_only
         ModelFetchFailure.UNKNOWN -> R.string.settings_model_error_unknown
     }
 

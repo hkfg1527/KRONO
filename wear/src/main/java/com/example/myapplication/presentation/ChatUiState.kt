@@ -72,6 +72,13 @@ data class ChatUiState(
      * 列表滚动回收、重组、切到设置页再返回都不会把用户点开的胶囊折回去。
      */
     val expandedCapsules: Set<String> = emptySet(),
+    /** 只在本轮用户消息实际到达后设置，供镜头定位。 */
+    val replyPromptId: String? = null,
+    /** 仅供卡片占位，不写入会话或请求。 */
+    val pendingThought: ConversationBlock.Thought? = null,
+    val pendingThoughtTouched: Boolean = false,
+    /** 只允许自动收起仍由系统控制的那一粒。 */
+    val autoFoldKey: String? = null,
     /**
      * 简洁模式：只收紧正文行高与块间距（几何映射见 [ChatBodyGeometry.of]）。值来自设置项 compactMode，
      * 本层只保证这个事实只有一个来源，换算交给纯函数、渲染交给列表读取。

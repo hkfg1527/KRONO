@@ -23,7 +23,13 @@ data class AgentDisplayPreferences(
     /** 播报队列语义：打断或排队。 */
     val ttsQueueMode: TtsQueueMode = TtsQueueMode.INTERRUPT,
     /** 多模态识图入口开关。 */
-    val visionEnabled: Boolean = AgentPreferences.DEFAULT_VISION_ENABLED
+    val visionEnabled: Boolean = AgentPreferences.DEFAULT_VISION_ENABLED,
+    val showThoughtChain: Boolean = true,
+    val autoExpandThought: Boolean = true,
+    val foldThought: Boolean = true,
+    val sessionRetentionDays: Int = 0,
+    val ttsInterruptMode: com.example.myapplication.presentation.ui.settings.TtsInterruptMode =
+        com.example.myapplication.presentation.ui.settings.TtsInterruptMode.QUEUE,
 )
 
 /**

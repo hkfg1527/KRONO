@@ -136,7 +136,13 @@ class SessionDrawerUnifiedLanguageTest {
 
     @Test
     fun rightSwipeUsesWearDismiss() {
-        assertTrue(drawerCode().contains("SwipeToDismissBox(onDismissed = onBack)"))
+        val code = drawerCode()
+        val host = Regex("SwipeToDismissBox\\(\\s*onDismissed = onBack,").findAll(code).single()
+        assertTrue("切换页面不能重建右滑宿主", host.range.first < code.indexOf("key(page, quickPageOpen)"))
+        assertTrue("根层必须露出聊天内容", code.contains("backgroundScrimColor = if (atRoot) Color.Transparent"))
+        assertTrue("月牙键独占底栏空间", code.contains("pinEdgeButton = true"))
+        assertTrue("抽屉关闭当帧移除拦截层", code.indexOf("if (!isOpen) return") in 0 until code.indexOf("SessionDrawerModalHost("))
+        assertTrue("系统返回和月牙键共用同一层级判断", code.contains("BackHandler(onBack = onBack)"))
     }
 
     @Test

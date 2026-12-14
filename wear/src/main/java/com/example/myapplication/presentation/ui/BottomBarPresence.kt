@@ -8,14 +8,11 @@ enum class BarPresence { Expanded, Collapsed }
  *
  * @property presence 展开 / 收起。变淡仍是 [BarPresence.Expanded]——变淡只是换个不透明度，
  *   点击热区、布局位置一个像素都不动。
- * @property alpha 目标不透明度，由 reducer 依据 presence 与 [scrolledMs] 算出。界面只读它、
- *   不再自己比阈值：300ms / 3000ms 这两条口径在整个工程里只有这一份真相。
- * @property scrolledMs 本轮**累计**滚动时长（毫秒）。累的是相邻两次滚动事件的时间差，不是墙钟。
- *   停顿不超过 [PresencePolicy.idleResetMs] 时原样保留，超过才清零。
- * @property lastScrollAtMs 最后一次被观测到的滚动时刻，用来算下一次的时间差。初值 [Long.MIN_VALUE]
- *   表示"还没观测过"——首次滚动只记录时刻，不凭空累计，否则从哨兵值直接跳到某个大时间戳会瞬间收起。
- * @property userTookOver 用户本轮已接管（轻触过小白条）。为真时不再自动收起、也不再累计，
- *   直到 [PresenceEvent.TurnStart] 清掉。
+ * @property alpha 目标不透明度，变淡期间点击位置不变。
+ * @property scrolledMs 从本次首次滚动至最近采样的跨度，允许表冠断续滚动。
+ * @property lastScrollAtMs 最近一次滚动采样，用于过滤重复与倒序事件。
+ * @property fadedAtMs 开始变淡的单调时刻。停手和再次滑动都不会改写它。
+ * @property userTookOver 刚轻触展开，直到下一次实际滚动前不允许空闲自动收起。
  * @property turnStartedAtMs 本轮开始时刻。目前仅记录；它是"新对话开始后用户没滚也自动收起"的挂载点
  *   （见 [PresenceEvent.AutoCollapse]）。
  */
@@ -24,6 +21,7 @@ data class PresenceState(
     val alpha: Float = 1f,
     val scrolledMs: Long = 0L,
     val lastScrollAtMs: Long = Long.MIN_VALUE,
+    val fadedAtMs: Long? = null,
     val userTookOver: Boolean = false,
     val turnStartedAtMs: Long = Long.MIN_VALUE,
 )
@@ -36,7 +34,7 @@ sealed interface PresenceEvent {
     /** 滚动了一格。表冠一格几十毫秒，相邻两格的间隔就是这里的 atMs 差。 */
     data class Scroll(val atMs: Long) : PresenceEvent
 
-    /** 空闲探测：宿主每隔一会儿投递一次，用来判断"停顿有没有超过 idleResetMs"。 */
+    /** 变淡后的定时唤醒。即使用户已松手，也在原定时刻收起。 */
     data class Idle(val atMs: Long) : PresenceEvent
 
     /** 新一轮开始（用户发消息 / 新回复开始流式）：清接管标记、清零累计、常亮、重新计时。 */
@@ -45,7 +43,7 @@ sealed interface PresenceEvent {
     /** 滚到最新消息处：收起态必须自动展开——收起不能是要额外操作才能退出的死状态。 */
     data class ReachedBottom(val atMs: Long) : PresenceEvent
 
-    /** 轻触收起后的小白条：展开并接管本轮。 */
+    /** 轻触主键、展开小白条或主动操作两翼。 */
     data class TapStrip(val atMs: Long) : PresenceEvent
 
     /** 强制态（执行中 / 审批 / 录音 / 弹窗 / 抽屉）：一律展开、alpha 1.0、不累计、不改接管标记。 */
@@ -65,17 +63,17 @@ sealed interface PresenceEvent {
 }
 
 /**
- * 让位节奏（毫秒）。默认值就是产品口径：0.3s 变淡、累计 3s 收起、停顿 2s 清零。
+ * 默认一滑即淡，按变淡时刻计时，3s 后收起。
  *
- * @property fadeAfterMs 累计滚到这么久开始变淡。
- * @property collapseAfterMs 累计滚到这么久收起成小白条。
- * @property idleResetMs 停顿**超过**这么久才清零累计（正好等于不算超过）。
- * @property fadeAlpha 变淡时的不透明度，用之前夹到 [0,1]（超范围的值不能当合法的 alpha 用）。
+ * @property fadeAfterMs 可选的滚动预热时长，默认无。
+ * @property collapseAfterMs 从首次变淡到收起的时长。
+ * @property idleResetMs 仅当配置了预热时长且尚未变淡，停顿超过此值才取消预热。
+ * @property fadeAlpha 变淡时的不透明度，限制在 [0,1]。
  */
 data class PresencePolicy(
-    val fadeAfterMs: Long = 300L,
+    val fadeAfterMs: Long = 0L,
     val collapseAfterMs: Long = 3000L,
-    val idleResetMs: Long = 2000L,
+    val idleResetMs: Long = 240L,
     val fadeAlpha: Float = 0.55f,
 )
 
@@ -85,17 +83,8 @@ data class PresencePolicy(
  * 三段式：常亮（1.0）→ 变淡（[PresencePolicy.fadeAlpha]，仍可点）→ 收起成小白条（[BarPresence.Collapsed]，
  * 不淡、alpha 回到 1.0）。
  *
- * 三个口径决定了它必须长成这样：
- *
- * 1. **累计而不是连续计时。** 真人转表冠是一格一格断续的：一格几十毫秒，换格之间常有一两百毫秒的空隙。
- *    按"连续滚动时长"计时，手指一停就归零，3 秒阈值永远攒不到，等于死代码。所以这里把每次滚动 tick 的
- *    时间差（`atMs - lastScrollAtMs`）累加进 [PresenceState.scrolledMs]，只有停顿**超过**
- *    [PresencePolicy.idleResetMs]（默认 2000ms）才清零——2000ms 远大于换格间隙，又远小于
- *    "用户已经不打算再滚了"的尺度。
- * 2. **收起不是死状态。** 滚到最新消息处、轻触小白条、新回合、强制态都会展开它，并且**清零累计**——
- *    否则强制态一结束，旧累计还在，弹窗一关就立刻再收起，用户会看到"关掉弹窗底栏就没了"。
- * 3. **用户接管压过一切自动行为。** 轻触小白条 = "这一轮我要看着底栏"，之后滚多久都不收、也不累计，
- *    直到 [PresenceEvent.TurnStart] 清掉标记。
+ * 变淡之后按首次变淡时间计时，后续移动和停顿均不重置。
+ * 到底、强制态和新回合清除上一段计时。手动展开只保护到下一次滚动。
  *
  * 纯函数：同样的 `(state, event, policy)` 必得同样的结果；没有定时器、没有协程、没有 Compose 依赖，
  * 因此可以在纯 JVM 单测里把每个阈值钉到毫秒。
@@ -116,9 +105,9 @@ object BottomBarPresence {
         is PresenceEvent.Scroll -> onScroll(state, event.atMs, policy)
         is PresenceEvent.Idle -> onIdle(state, event.atMs, policy)
         is PresenceEvent.TurnStart -> onTurnStart(state, event.atMs)
-        is PresenceEvent.ReachedBottom -> expand(state, event.atMs)
-        is PresenceEvent.TapStrip -> expand(state, event.atMs).copy(userTookOver = true)
-        is PresenceEvent.Forced -> expand(state, event.atMs)
+        is PresenceEvent.ReachedBottom -> expand(state)
+        is PresenceEvent.TapStrip -> expand(state).copy(userTookOver = true)
+        is PresenceEvent.Forced -> expand(state)
         is PresenceEvent.AutoCollapse -> onAutoCollapse(state, event.atMs)
     }
 
@@ -127,58 +116,41 @@ object BottomBarPresence {
         // 时间戳乱序或重复（事件重放、多指、时钟回拨）：整条事件当作没发生。
         // 只前移观测点会让累计凭空多出一大段，只累计不改观测点又会让下一次重复计算——两头都会闪 alpha。
         if (last != NO_OBSERVATION && atMs <= last) return state
-        // 接管期间不攒进度：这是用户"这一轮我要看着底栏"的明确意图。
-        // 观测点照常前移，停顿判定才不会拿旧时刻做差。
-        if (state.userTookOver) return state.copy(lastScrollAtMs = atMs)
         // 首次观测只记录时刻：从哨兵值直接减 atMs 会溢出，且"刚挂上监听"不该算作用户滚过。
         val deltaMs = if (last == NO_OBSERVATION) 0L else atMs - last
-        val scrolledMs = saturatingAdd(state.scrolledMs, deltaMs)
-        // 收起是个粘住的结论：已经收起了，再滚也不会自己弹开（展开只认显式事件：到底/轻触/新回合/强制态）。
-        // 但累计照旧往上记——它是"本轮到底滚了多久"的账本，收起不该把历史抹掉，
-        // 而需要归零的时刻（展开、新一轮）都会显式清零，所以它不会失控增长。
-        val collapsed = state.presence == BarPresence.Collapsed || scrolledMs >= policy.collapseAfterMs
+        val scrolledMs = if (state.fadedAtMs == null && deltaMs > policy.idleResetMs) 0L
+            else saturatingAdd(state.scrolledMs, deltaMs)
+        val fadedAtMs = state.fadedAtMs ?: atMs.takeIf { scrolledMs >= policy.fadeAfterMs }
+        val collapsed = state.presence == BarPresence.Collapsed ||
+            (fadedAtMs != null && atMs - fadedAtMs >= policy.collapseAfterMs)
         return state.copy(
             presence = if (collapsed) BarPresence.Collapsed else BarPresence.Expanded,
             alpha = alphaFor(collapsed, scrolledMs, policy),
+            userTookOver = false,
             scrolledMs = scrolledMs,
             lastScrollAtMs = atMs,
+            fadedAtMs = if (collapsed) null else fadedAtMs,
         )
     }
 
     private fun onIdle(state: PresenceState, atMs: Long, policy: PresencePolicy): PresenceState {
         val last = state.lastScrollAtMs
-        // 没有可清的累计（从没滚过 / 已经清零）：严格空操作，连观测时刻都不记。
-        // 否则"空闲探测"会把 lastScrollAtMs 改成无意义的值，状态幂等性就没了。
-        if (last == NO_OBSERVATION || state.scrolledMs == 0L) return state
-        // 乱序时间戳：宁可少清一次，也不许算出负间隔把累计搞坏。
-        if (atMs <= last) return state
-        return if (atMs - last > policy.idleResetMs) {
-            // 停顿超过 2s = 这一轮滚动结束。分成两种情况：
-            //  · 已经变过淡（累计越过 fadeAfterMs）：用户滚过、看得到变淡，之后一直没碰 —— 按主人
-            //    2026-12-12 的口径收成小白条。只靠"累计滚满 3 秒"太难触发，实际几乎撞不到。
-            //  · 没变过淡（只蹭了一下）：用户根本看不出变化，不该突然把底栏收走，只恢复常亮。
-            // 已收起的小白条不受影响：它是被"收起"这个既定结论钉住的，不靠清零来展开（展开只认显式事件）。
-            // 用户接管过时 scrolledMs 恒为 0，上面那条早退已经拦住了，不会走到这里。
-            val shouldCollapse = state.scrolledMs >= policy.fadeAfterMs
-            state.copy(
-                presence = if (shouldCollapse) BarPresence.Collapsed else state.presence,
-                alpha = FULL_ALPHA,
-                scrolledMs = 0L,
-                lastScrollAtMs = atMs,
-            )
-        } else {
-            // 只是换格间隙：观测点前移、累计原样保留。停顿本身绝不进累计，否则手指一停就自己攒满 3 秒。
-            state.copy(lastScrollAtMs = atMs)
+        if (last == NO_OBSERVATION || atMs < last || state.userTookOver) return state
+        val started = state.fadedAtMs
+        if (started != null) {
+            if (atMs - started < policy.collapseAfterMs) return state
+            return expand(state).copy(presence = BarPresence.Collapsed)
         }
+        if (atMs - last <= policy.idleResetMs) return state
+        return state.copy(alpha = FULL_ALPHA, scrolledMs = 0L, lastScrollAtMs = NO_OBSERVATION)
     }
 
     private fun onTurnStart(state: PresenceState, atMs: Long): PresenceState = state.copy(
         presence = BarPresence.Expanded,
         alpha = FULL_ALPHA,
         scrolledMs = 0L,
-        // 这里必须是硬赋值而不是 maxOf：新一轮是权威时刻，从它重新计时。
-        // 若沿用上一轮的观测点，新一轮的第 10ms 滚动会一下子补上"两个回合之间"的空档，直接越过阈值收起。
-        lastScrollAtMs = atMs,
+        lastScrollAtMs = NO_OBSERVATION,
+        fadedAtMs = null,
         userTookOver = false,
         turnStartedAtMs = atMs,
     )
@@ -188,13 +160,14 @@ object BottomBarPresence {
      *
      * 不动 [PresenceState.userTookOver]：要不要改接管标记由各事件自己决定
      * （轻触是接管、强制态不碰），避免"关个弹窗就把用户的接管意图吃掉了"。
-     * 观测点只前移不后退，乱序的展开事件不会让后续滚动多算一大段。
+     * 复位后第一笔滚动重新计时，避免把阅读或录音时长计入滚动。
      */
-    private fun expand(state: PresenceState, atMs: Long): PresenceState = state.copy(
+    private fun expand(state: PresenceState): PresenceState = state.copy(
         presence = BarPresence.Expanded,
         alpha = FULL_ALPHA,
         scrolledMs = 0L,
-        lastScrollAtMs = maxOf(state.lastScrollAtMs, atMs),
+        lastScrollAtMs = NO_OBSERVATION,
+        fadedAtMs = null,
     )
 
     /** 扩展点：新对话后无人滚动的自动收起。用户已接管时让路。 */
@@ -207,6 +180,7 @@ object BottomBarPresence {
                 alpha = FULL_ALPHA,
                 scrolledMs = 0L,
                 lastScrollAtMs = maxOf(state.lastScrollAtMs, atMs),
+                fadedAtMs = null,
             )
         }
 

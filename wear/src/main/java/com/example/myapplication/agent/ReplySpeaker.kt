@@ -3,6 +3,9 @@ package com.example.myapplication.agent
 import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.util.Log
+import com.example.myapplication.presentation.ui.settings.TtsInterruptMode
+import com.example.myapplication.presentation.ui.settings.TtsSpeechDecision
+import com.example.myapplication.presentation.ui.settings.decide
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -18,11 +21,13 @@ open class ReplySpeaker(private val context: Context) {
         val text: String,
         val speechRate: Float,
         val volume: Float,
-        val queueMode: TtsQueueMode
+        val queueMode: TtsQueueMode,
+        val interruptMode: TtsInterruptMode,
     )
 
     @Volatile
     private var engine: TextToSpeech? = null
+    private val engineLock = Any()
 
     /**
      * 就绪标志：主线程的 TTS 初始化回调写，IO 线程的 [speak] 读。
@@ -47,17 +52,20 @@ open class ReplySpeaker(private val context: Context) {
         text: String,
         speechRate: Float = AgentPreferences.DEFAULT_TTS_SPEECH_RATE,
         volume: Float = AgentPreferences.DEFAULT_TTS_VOLUME,
-        queueMode: TtsQueueMode = TtsQueueMode.INTERRUPT
+        queueMode: TtsQueueMode = TtsQueueMode.INTERRUPT,
+        interruptMode: TtsInterruptMode = TtsInterruptMode.QUEUE,
     ) {
         if (text.isBlank()) return
         try {
-            val tts = ensureEngine()
-            if (!ready.get()) {
-                pendingUtterance = PendingUtterance(text, speechRate, volume, queueMode)
-                Log.i(TAG, "TTS 正在冷启动，暂存待就绪后播报")
-                return
+            synchronized(engineLock) {
+                val tts = ensureEngineLocked()
+                if (!ready.get()) {
+                    pendingUtterance = PendingUtterance(text, speechRate, volume, queueMode, interruptMode)
+                    Log.i(TAG, "TTS 正在冷启动，暂存待就绪后播报")
+                    return
+                }
+                dispatchToEngine(tts, text, speechRate, volume, queueMode, interruptMode)
             }
-            dispatchToEngine(tts, text, speechRate, volume, queueMode)
         } catch (t: Throwable) {
             Log.w(TAG, "播报失败，忽略：" + t.javaClass.simpleName)
         }
@@ -68,14 +76,42 @@ open class ReplySpeaker(private val context: Context) {
         text: String,
         speechRate: Float,
         volume: Float,
-        queueMode: TtsQueueMode
+        queueMode: TtsQueueMode,
+        interruptMode: TtsInterruptMode,
     ) {
+        val chunks = splitSentences(text)
+        if (chunks.isEmpty()) return
         tts.setSpeechRate(speechRateFor(speechRate))
-        utteranceSeq++
         val params = android.os.Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volumeFor(volume))
         }
-        tts.speak(text, queueMode.queueConstant, params, "reply-" + utteranceSeq)
+        val engineSpeaking = runCatching { tts.isSpeaking }.getOrDefault(false)
+        var hasQueued = false
+        for (chunk in chunks) {
+            val androidQueueMode = if (!hasQueued) {
+                if (engineSpeaking && interruptMode == TtsInterruptMode.RESTART) {
+                    TextToSpeech.QUEUE_FLUSH
+                } else {
+                    queueMode.queueConstant
+                }
+            } else {
+                when (interruptMode.decide(hasPending = true, incoming = chunk)) {
+                    TtsSpeechDecision.PLAY_NOW -> TextToSpeech.QUEUE_FLUSH
+                    TtsSpeechDecision.QUEUE -> TextToSpeech.QUEUE_ADD
+                    TtsSpeechDecision.DROP -> continue
+                }
+            }
+            utteranceSeq++
+            tts.speak(chunk, androidQueueMode, params, "reply-" + utteranceSeq)
+            hasQueued = true
+        }
+    }
+
+    private fun splitSentences(text: String): List<String> {
+        val parts = SENTENCE_SPLIT_REGEX.split(text.trim())
+        return parts.map { it.trim() }.filter { it.isNotBlank() }.ifEmpty {
+            listOf(text.trim()).filter { it.isNotBlank() }
+        }
     }
 
     /**
@@ -94,49 +130,57 @@ open class ReplySpeaker(private val context: Context) {
     }
 
     fun release() {
-        try {
-            pendingUtterance = null
-            engine?.stop()
-            engine?.shutdown()
-        } catch (_: Throwable) {
-        } finally {
-            engine = null
-            ready.set(false)
+        synchronized(engineLock) {
+            try {
+                pendingUtterance = null
+                engine?.stop()
+                engine?.shutdown()
+            } catch (_: Throwable) {
+            } finally {
+                engine = null
+                ready.set(false)
+            }
         }
     }
 
-    private fun ensureEngine(): TextToSpeech {
+    private fun ensureEngineLocked(): TextToSpeech {
         engine?.let { return it }
+        var createdRef: TextToSpeech? = null
         val created = TextToSpeech(context) { status ->
-            ready.set(status == TextToSpeech.SUCCESS)
-            if (ready.get()) {
-                val activeEngine = engine
-                // 语言包缺失不致命：合成时会退化为引擎默认语言，失败也只记日志
-                runCatching { activeEngine?.language = Locale.getDefault() }
-                val queued = pendingUtterance
-                pendingUtterance = null
-                if (queued != null && activeEngine != null) {
-                    runCatching {
-                        dispatchToEngine(
-                            activeEngine,
-                            queued.text,
-                            queued.speechRate,
-                            queued.volume,
-                            queued.queueMode
-                        )
+            synchronized(engineLock) {
+                ready.set(status == TextToSpeech.SUCCESS)
+                val activeEngine = engine ?: createdRef
+                if (ready.get()) {
+                    // 语言包缺失不致命：合成时会退化为引擎默认语言，失败也只记日志
+                    runCatching { activeEngine?.language = Locale.getDefault() }
+                    val queued = pendingUtterance
+                    pendingUtterance = null
+                    if (queued != null && activeEngine != null) {
+                        runCatching {
+                            dispatchToEngine(
+                                activeEngine,
+                                queued.text,
+                                queued.speechRate,
+                                queued.volume,
+                                queued.queueMode,
+                                queued.interruptMode,
+                            )
+                        }
                     }
+                } else {
+                    pendingUtterance = null
+                    Log.i(TAG, "本机没有可用的 TTS 引擎")
                 }
-            } else {
-                pendingUtterance = null
-                Log.i(TAG, "本机没有可用的 TTS 引擎")
             }
         }
+        createdRef = created
         engine = created
         return created
     }
 
     companion object {
         private const val TAG = "ReplySpeaker"
+        private val SENTENCE_SPLIT_REGEX = Regex("(?<=[。！？!?\\n])|(?<=\\.)\\s+")
 
         /**
          * 合成前真正交给引擎的语速。

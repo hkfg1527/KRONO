@@ -10,6 +10,8 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.util.Log
 import com.example.myapplication.R
+import com.example.myapplication.agent.net.NetworkGate
+import com.example.myapplication.presentation.ui.settings.DiagnosticLogBuffer
 import com.example.myapplication.agent.contract.AgentMemory
 import com.example.myapplication.agent.contract.ConversationBlock
 import com.example.myapplication.agent.contract.RiskAssessment
@@ -34,6 +36,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 穿戴原生交错流 Agent 调度引擎
@@ -55,21 +58,43 @@ class AgentDispatcher(
     private val TAG = "AgentDispatcher"
     private val memory = AgentMemory(context)
 
+    private val historyLock = Any()
+    private val sessionGeneration = AtomicLong(0L)
+
     /**
      * 会话系统提示词的装配闸门：记忆集合变了才重装（见 [SessionSystemPrompt]）。
-     * 两个回调读的都是"现读"值，因此 remember_fact 一旦落盘，下一次 sync 就能看见新内容。
+     * 两个回调读的都是"现读"值，因此 remember_fact 与结构化条目写入后，下一次 sync 就能看见新内容。
      */
     private val sessionPrompt = SessionSystemPrompt(
         revision = {
+            val activePresetPrompt = PromptPresetPolicy.resolveActivePrompt(
+                preferences.promptPresetsJson,
+                preferences.activePromptPresetId
+            )
             memoryPromptRevision(
                 enabled = preferences.memoryEnabled,
                 notes = memory.longTermNotes,
                 replyStyle = preferences.replyStyle,
-                customSystemPrompt = preferences.customSystemPrompt
+                customSystemPrompt = preferences.customSystemPrompt,
+                structuredNotes = if (preferences.memoryEnabled) {
+                    memory.listEntries().joinToString("\n") { "${it.id}:${it.updatedAt}:${it.content}" }
+                } else {
+                    ""
+                },
+                activePreset = "${preferences.activePromptPresetId.trim()}:$activePresetPrompt"
             )
         },
         assemble = { composeSystemPrompt() }
     )
+
+    private inline fun <T> withHistoryLock(block: () -> T): T = synchronized(historyLock) { block() }
+
+    private inline fun mutateTurnHistory(turnGeneration: Long, block: () -> Unit): Boolean =
+        synchronized(historyLock) {
+            if (sessionGeneration.get() != turnGeneration) return@synchronized false
+            block()
+            true
+        }
 
     private val guardrail = SecurityGuardrail()
     private val conversationHistory = mutableListOf<ChatMessage>()
@@ -108,7 +133,7 @@ class AgentDispatcher(
         executeTool = { call -> executeSubAgentTool(call) },
         availableTools = { toolRegistry.getToolDefinitions() },
         isCancelled = { isCancelled },
-        idleSpinStopAfter = preferences.idleSpinStopAfter,
+        idleSpinStopAfter = preferences.subagentIdleSpinLimit,
         subagentMaxDepth = preferences.subagentMaxDepth
     )
 
@@ -201,13 +226,17 @@ class AgentDispatcher(
         customPrompt = styledCustomPrompt()
     )
 
-    /** 用户自定义提示词与回答风格并列；风格只约束表达，不覆盖用户自己的指令。 */
+    /** 用户自定义提示词、激活预设与回答风格并列；风格只约束表达，不覆盖用户与预设指令。 */
     private fun styledCustomPrompt(): String {
         val style = ReplyStylePolicy.instruction(
             context,
             ReplyStyle.fromStored(preferences.replyStyle)
         )
-        return listOf(preferences.customSystemPrompt.trim(), style.trim())
+        val preset = PromptPresetPolicy.resolveActivePrompt(
+            preferences.promptPresetsJson,
+            preferences.activePromptPresetId
+        )
+        return listOf(preferences.customSystemPrompt.trim(), preset.trim(), style.trim())
             .filter { it.isNotEmpty() }
             .joinToString("\n\n")
     }
@@ -217,8 +246,11 @@ class AgentDispatcher(
      * 同一会话内的轮间走 [syncSystemMessageWithMemory]，只在记忆集合变化时重装。
      */
     private fun initSystemMessage() {
-        conversationHistory.clear()
-        sessionPrompt.sync(conversationHistory, force = true)
+        withHistoryLock {
+            sessionGeneration.incrementAndGet()
+            conversationHistory.clear()
+            sessionPrompt.sync(conversationHistory, force = true)
+        }
     }
 
     /**
@@ -229,32 +261,35 @@ class AgentDispatcher(
      * [SessionSystemPrompt.sync] 直接返回 false，不做任何字符串拼装。
      */
     private fun syncSystemMessageWithMemory() {
-        if (sessionPrompt.sync(conversationHistory)) {
+        if (withHistoryLock { sessionPrompt.sync(conversationHistory) }) {
             Log.i(TAG, "长期记忆已变化，重建系统提示词")
         }
     }
 
     internal fun syncSystemPromptNowForTest() = syncSystemMessageWithMemory()
 
-    /** 清空长期记忆并按新会话重建系统头（与既有"清空即重置"的语义保持一致）。 */
+    /** 清空长期记忆（长笔记 + 结构化条目）并按新会话重建系统头。 */
     fun clearLongTermMemory() {
-        memory.longTermNotes = ""
+        memory.clearLongTermMemory()
         initSystemMessage()
     }
 
-    fun getMemoryFactCount(): Int = memory.facts().size
+    fun getMemoryFactCount(): Int = memory.facts().size + memory.listEntries().size
 
     fun getRegisteredTools(): List<ToolDefinition> = toolRegistry.getToolDefinitions()
 
-    fun getConversationHistory(): List<ChatMessage> = conversationHistory.toList()
+    fun getConversationHistory(): List<ChatMessage> = withHistoryLock { conversationHistory.toList() }
 
     fun loadConversationHistory(history: List<ChatMessage>) {
-        conversationHistory.clear()
-        if (history.isEmpty()) {
-            initSystemMessage()
-        } else {
-            conversationHistory.addAll(history)
-            sessionPrompt.invalidate()
+        withHistoryLock {
+            sessionGeneration.incrementAndGet()
+            conversationHistory.clear()
+            if (history.isEmpty()) {
+                sessionPrompt.sync(conversationHistory, force = true)
+            } else {
+                conversationHistory.addAll(history)
+                sessionPrompt.invalidate()
+            }
         }
     }
 
@@ -336,14 +371,18 @@ class AgentDispatcher(
             return@withContext
         }
 
-        val userTurnIndex = conversationHistory.size
-        val pendingUserMessage = ChatMessage(
-            role = AgentRole.USER,
-            content = prompt,
-            imageDataUrls = imageDataUrls,
-            imageCount = attachedCount
-        )
-        conversationHistory.add(pendingUserMessage)
+        val (turnGeneration, userTurnIndex, pendingUserMessage) = withHistoryLock {
+            val gen = sessionGeneration.get()
+            val idx = conversationHistory.size
+            val msg = ChatMessage(
+                role = AgentRole.USER,
+                content = prompt,
+                imageDataUrls = imageDataUrls,
+                imageCount = attachedCount
+            )
+            conversationHistory.add(msg)
+            Triple(gen, idx, msg)
+        }
 
         // 空闲时按下的手势只能在这里结算：整批 drain 清空队列，其中的终止被丢弃 ——
         // 此刻还没有任务可终止，拿上一次按键去打断刚起来的任务就是误伤；
@@ -352,6 +391,7 @@ class AgentDispatcher(
 
         executeInterleavedApiLoop(
             initialState = state,
+            turnGeneration = turnGeneration,
             userTurnIndex = userTurnIndex,
             pendingUserMessage = pendingUserMessage,
             onStateUpdate = onStateUpdate
@@ -371,6 +411,7 @@ class AgentDispatcher(
      */
     private suspend fun executeInterleavedApiLoop(
         initialState: AgentExecutionState,
+        turnGeneration: Long,
         userTurnIndex: Int,
         pendingUserMessage: ChatMessage,
         onStateUpdate: (AgentExecutionState) -> Unit
@@ -384,13 +425,15 @@ class AgentDispatcher(
         var spinNudgeSignature: String? = null
         val spinDetector = IdleSpinDetector(preferences.idleSpinStopAfter)
 
-        while (!isCancelled) {
+        while (!isCancelled && sessionGeneration.get() == turnGeneration) {
             val maxSteps = StepBudgetGate.clampMaxSteps(preferences.maxAgentSteps)
             if (StepBudgetGate.check(turn, maxSteps) == StepBudgetDecision.HALT) {
                 val haltText = StepBudgetGate.haltMessage(turn, maxSteps)
                 Log.w(TAG, haltText)
                 blocks.add(ConversationBlock.Text(id = UUID.randomUUID().toString(), content = haltText))
-                conversationHistory.add(ChatMessage(role = AgentRole.ASSISTANT, content = haltText))
+                mutateTurnHistory(turnGeneration) {
+                    conversationHistory.add(ChatMessage(role = AgentRole.ASSISTANT, content = haltText))
+                }
                 currentState = currentState.copy(
                     isThinking = false,
                     isExecutingTool = false,
@@ -416,16 +459,18 @@ class AgentDispatcher(
             )
 
             if (turnResult.isFailure) {
-                val trackedIdx = if (
-                    userTurnIndex in conversationHistory.indices &&
-                    conversationHistory[userTurnIndex] === pendingUserMessage
-                ) {
-                    userTurnIndex
-                } else {
-                    conversationHistory.lastIndexOf(pendingUserMessage)
-                }
-                if (trackedIdx >= 0) {
-                    rollbackUnsentUserTurn(conversationHistory, trackedIdx)
+                mutateTurnHistory(turnGeneration) {
+                    val trackedIdx = if (
+                        userTurnIndex in conversationHistory.indices &&
+                        conversationHistory[userTurnIndex] === pendingUserMessage
+                    ) {
+                        userTurnIndex
+                    } else {
+                        conversationHistory.lastIndexOf(pendingUserMessage)
+                    }
+                    if (trackedIdx >= 0) {
+                        rollbackUnsentUserTurn(conversationHistory, trackedIdx)
+                    }
                 }
 
                 val ex = turnResult.exceptionOrNull()
@@ -473,24 +518,26 @@ class AgentDispatcher(
                 }
 
                 // 将 assistant 的消息记录加入历史（保留 reasoningContent 与 token/finish 元数据）
-                conversationHistory.add(
-                    ChatMessage(
-                        role = AgentRole.ASSISTANT,
-                        content = if (content.isNotBlank()) content else null,
-                        toolCalls = currentCalls,
-                        reasoningContent = reasoningText,
-                        promptTokens = modelTurn.promptTokens,
-                        completionTokens = modelTurn.completionTokens,
-                        finishReason = modelTurn.finishReason
+                mutateTurnHistory(turnGeneration) {
+                    conversationHistory.add(
+                        ChatMessage(
+                            role = AgentRole.ASSISTANT,
+                            content = if (content.isNotBlank()) content else null,
+                            toolCalls = currentCalls,
+                            reasoningContent = reasoningText,
+                            promptTokens = modelTurn.promptTokens,
+                            completionTokens = modelTurn.completionTokens,
+                            finishReason = modelTurn.finishReason
+                        )
                     )
-                )
+                }
 
                 if (spin == IdleSpinDecision.STOP) {
                     Log.w(
                         TAG,
                         "空转收口：同一份调用连续重复 " + preferences.idleSpinStopAfter + " 次"
                     )
-                    handleCancelledTools(currentCalls)
+                    handleCancelledTools(currentCalls, turnGeneration)
                     val explainText = "同一调用已连续重复 ${preferences.idleSpinStopAfter} 次，已自动停止以避免空转。"
                     blocks.add(
                         ConversationBlock.Text(
@@ -498,7 +545,9 @@ class AgentDispatcher(
                             content = explainText
                         )
                     )
-                    conversationHistory.add(ChatMessage(role = AgentRole.ASSISTANT, content = explainText))
+                    mutateTurnHistory(turnGeneration) {
+                        conversationHistory.add(ChatMessage(role = AgentRole.ASSISTANT, content = explainText))
+                    }
                     currentState = currentState.copy(
                         isThinking = false,
                         isExecutingTool = false,
@@ -516,8 +565,8 @@ class AgentDispatcher(
                     // 否则按键只是把动作投进一个没人消费的队列（假开关）。先执行其余动作、再判终止，
                     // 理由见 GestureRuntime.applyDrained。
                     val gestures = gestureRuntime.applyDrained(GestureRequestQueue.drain())
-                    if (isCancelled || gestures.stopTurn) {
-                        handleCancelledTools(currentCalls)
+                    if (isCancelled || gestures.stopTurn || sessionGeneration.get() != turnGeneration) {
+                        handleCancelledTools(currentCalls, turnGeneration)
                         currentState = currentState.copy(
                             isThinking = false,
                             isExecutingTool = false,
@@ -553,9 +602,11 @@ class AgentDispatcher(
                             isExecuting = false
                         )
                         blocks.add(toolBlock)
-                        conversationHistory.add(
-                            ChatMessage(role = AgentRole.TOOL, content = blockedMsg, toolCallId = call.id, name = call.name)
-                        )
+                        mutateTurnHistory(turnGeneration) {
+                            conversationHistory.add(
+                                ChatMessage(role = AgentRole.TOOL, content = blockedMsg, toolCallId = call.id, name = call.name)
+                            )
+                        }
                         currentState = currentState.copy(conversationBlocks = blocks.toList())
                         onStateUpdate(currentState)
                         continue
@@ -578,9 +629,11 @@ class AgentDispatcher(
                             isExecuting = false
                         )
                         blocks.add(blockBlock)
-                        conversationHistory.add(
-                            ChatMessage(role = AgentRole.TOOL, content = sandboxBlock, toolCallId = call.id, name = call.name)
-                        )
+                        mutateTurnHistory(turnGeneration) {
+                            conversationHistory.add(
+                                ChatMessage(role = AgentRole.TOOL, content = sandboxBlock, toolCallId = call.id, name = call.name)
+                            )
+                        }
                         currentState = currentState.copy(conversationBlocks = blocks.toList())
                         onStateUpdate(currentState)
                         continue
@@ -597,9 +650,11 @@ class AgentDispatcher(
                             isExecuting = false
                         )
                         blocks.add(denyBlock)
-                        conversationHistory.add(
-                            ChatMessage(role = AgentRole.TOOL, content = denyMsg, toolCallId = call.id, name = call.name)
-                        )
+                        mutateTurnHistory(turnGeneration) {
+                            conversationHistory.add(
+                                ChatMessage(role = AgentRole.TOOL, content = denyMsg, toolCallId = call.id, name = call.name)
+                            )
+                        }
                         currentState = currentState.copy(conversationBlocks = blocks.toList())
                         onStateUpdate(currentState)
                         continue
@@ -698,8 +753,8 @@ class AgentDispatcher(
                         // 在 onCleared 里会把它置空 —— 于是 ViewModel 被回收的瞬间，
                         // 正在排队的审批点直接自动通过，含破坏性命令。安全闸门的默认值必须是"关"。
                         val allowed = onRequireConfirmation?.invoke(call.name, actionDesc, evaluatedRisk) ?: false
-                        if (isCancelled) {
-                            handleCancelledTools(currentCalls)
+                        if (isCancelled || sessionGeneration.get() != turnGeneration) {
+                            handleCancelledTools(currentCalls, turnGeneration)
                             currentState = currentState.copy(
                                 approvalVisualState = ApprovalVisualState.NONE,
                                 pendingRiskAssessment = null,
@@ -737,9 +792,11 @@ class AgentDispatcher(
                                 put("message", "主人已在手腕端拒绝执行此操作")
                             }.toString()
 
-                            conversationHistory.add(
-                                ChatMessage(role = AgentRole.TOOL, content = rejectJson, toolCallId = call.id, name = call.name)
-                            )
+                            mutateTurnHistory(turnGeneration) {
+                                conversationHistory.add(
+                                    ChatMessage(role = AgentRole.TOOL, content = rejectJson, toolCallId = call.id, name = call.name)
+                                )
+                            }
                             val toolBlock = ConversationBlock.ToolCall(
                                 id = UUID.randomUUID().toString(),
                                 toolName = call.name,
@@ -800,14 +857,16 @@ class AgentDispatcher(
                         )
                     }
 
-                    conversationHistory.add(
-                        ChatMessage(
-                            role = AgentRole.TOOL,
-                            content = result.output,
-                            toolCallId = result.toolCallId,
-                            name = result.toolName
+                    mutateTurnHistory(turnGeneration) {
+                        conversationHistory.add(
+                            ChatMessage(
+                                role = AgentRole.TOOL,
+                                content = result.output,
+                                toolCallId = result.toolCallId,
+                                name = result.toolName
+                            )
                         )
-                    )
+                    }
 
                     currentState = currentState.copy(
                         isExecutingTool = false,
@@ -818,27 +877,31 @@ class AgentDispatcher(
 
                 if (spin == IdleSpinDecision.NUDGE && spinNudgeSignature != currentSignature) {
                     spinNudgeSignature = currentSignature
-                    conversationHistory.add(
-                        ChatMessage(
-                            role = AgentRole.USER,
-                            content = AgentLoopPolicy.idleSpinText(
-                                currentCalls.first().name,
-                                AgentLoopPolicy.IDLE_SPIN_NUDGE_AFTER
+                    mutateTurnHistory(turnGeneration) {
+                        conversationHistory.add(
+                            ChatMessage(
+                                role = AgentRole.USER,
+                                content = AgentLoopPolicy.idleSpinText(
+                                    currentCalls.first().name,
+                                    AgentLoopPolicy.IDLE_SPIN_NUDGE_AFTER
+                                )
                             )
                         )
-                    )
+                    }
                 }
                 consecutiveToolTurns += 1
                 // 能量保护：连续 40 轮工具只提示一次，不做硬中断（主人要的是无上限，不是 5 轮）
                 if (AgentLoopPolicy.shouldInjectEnergyHint(consecutiveToolTurns, energyHintInjected)) {
                     energyHintInjected = true
                     Log.i(TAG, "连续工具轮 " + consecutiveToolTurns + "，注入一次收尾提示")
-                    conversationHistory.add(
-                        ChatMessage(
-                            role = AgentRole.USER,
-                            content = AgentLoopPolicy.energyHintText(consecutiveToolTurns)
+                    mutateTurnHistory(turnGeneration) {
+                        conversationHistory.add(
+                            ChatMessage(
+                                role = AgentRole.USER,
+                                content = AgentLoopPolicy.energyHintText(consecutiveToolTurns)
+                            )
                         )
-                    )
+                    }
                 }
 
                 // 进入下一轮，将工具结果喂给模型二次反思与自主决策
@@ -846,16 +909,18 @@ class AgentDispatcher(
             } else {
                 // 模型自主判定任务结束，无后续工具
                 Log.d(TAG, "第 $turn 轮：Agent 自主判定长任务完成收口")
-                conversationHistory.add(
-                    ChatMessage(
-                        role = AgentRole.ASSISTANT,
-                        content = content,
-                        reasoningContent = reasoningText,
-                        promptTokens = modelTurn.promptTokens,
-                        completionTokens = modelTurn.completionTokens,
-                        finishReason = modelTurn.finishReason
+                mutateTurnHistory(turnGeneration) {
+                    conversationHistory.add(
+                        ChatMessage(
+                            role = AgentRole.ASSISTANT,
+                            content = content,
+                            reasoningContent = reasoningText,
+                            promptTokens = modelTurn.promptTokens,
+                            completionTokens = modelTurn.completionTokens,
+                            finishReason = modelTurn.finishReason
+                        )
                     )
-                )
+                }
                 currentState = currentState.copy(
                     isThinking = false,
                     isExecutingTool = false,
@@ -954,21 +1019,23 @@ class AgentDispatcher(
      * 再补一条会让同一个 `tool_call_id` 出现两条 `tool` 消息 —— 严格供应商（OpenAI/Azure/DeepSeek/vLLM）
      * 直接 400，宽松一点的会让模型看到两份互相矛盾的结果。这里按 id 去重。
      */
-    private fun handleCancelledTools(pendingCalls: List<ToolCall>) {
-        val alreadyReplied = conversationHistory
-            .asSequence()
-            .filter { it.role == AgentRole.TOOL }
-            .mapNotNull { it.toolCallId }
-            .toHashSet()
-        for (call in pendingCalls) {
-            if (call.id in alreadyReplied) continue
-            val cancelJson = JSONObject().apply {
-                put("status", "cancelled")
-                put("message", "任务已被主人终止")
-            }.toString()
-            conversationHistory.add(
-                ChatMessage(role = AgentRole.TOOL, content = cancelJson, toolCallId = call.id, name = call.name)
-            )
+    private fun handleCancelledTools(pendingCalls: List<ToolCall>, turnGeneration: Long = sessionGeneration.get()) {
+        mutateTurnHistory(turnGeneration) {
+            val alreadyReplied = conversationHistory
+                .asSequence()
+                .filter { it.role == AgentRole.TOOL }
+                .mapNotNull { it.toolCallId }
+                .toHashSet()
+            for (call in pendingCalls) {
+                if (call.id in alreadyReplied) continue
+                val cancelJson = JSONObject().apply {
+                    put("status", "cancelled")
+                    put("message", "任务已被主人终止")
+                }.toString()
+                conversationHistory.add(
+                    ChatMessage(role = AgentRole.TOOL, content = cancelJson, toolCallId = call.id, name = call.name)
+                )
+            }
         }
     }
 
@@ -979,16 +1046,19 @@ class AgentDispatcher(
     private suspend fun applyAutoCompaction() {
         if (!preferences.autoCompressContext) return
         val maxTurns = preferences.maxContextTurns
+        val effectiveWindow = resolveEffectiveSettings().capabilities.contextWindowTokens
+            ?: preferences.contextWindowTokens
+        val snapshot = withHistoryLock { conversationHistory.toList() }
         val shouldByToken = ContextCompactor.shouldCompact(
-            history = conversationHistory,
+            history = snapshot,
             maxTurns = maxTurns,
             threshold = preferences.historyCompressThreshold,
             lastPromptTokens = lastPromptTokens,
-            contextWindowTokens = preferences.contextWindowTokens,
+            contextWindowTokens = effectiveWindow,
             manual = false
         )
         val shouldByCount = CompressPolicy.shouldCompress(
-            conversationHistory.size,
+            snapshot.size,
             maxTurns,
             preferences.historyCompressThreshold
         )
@@ -1002,9 +1072,12 @@ class AgentDispatcher(
     }
 
     private suspend fun compactHistoryInternal(manual: Boolean): Boolean {
-        val beforeSize = conversationHistory.size
-        val systemHead = conversationHistory.takeWhile { it.role == AgentRole.SYSTEM }
-        val dialog = conversationHistory.drop(systemHead.size).filter { it.role != AgentRole.SYSTEM }
+        val (compactionGen, historySnapshot) = withHistoryLock {
+            sessionGeneration.get() to conversationHistory.toList()
+        }
+        val beforeSize = historySnapshot.size
+        val systemHead = historySnapshot.takeWhile { it.role == AgentRole.SYSTEM }
+        val dialog = historySnapshot.drop(systemHead.size).filter { it.role != AgentRole.SYSTEM }
         if (dialog.size <= 2) return false
 
         val keepLastTurns = preferences.keepLastTurns
@@ -1030,16 +1103,16 @@ class AgentDispatcher(
             }
             val finalSummary = modelSummary ?: ContextCompactor.fallbackSummary(toCompact)
             if (finalSummary.isNotBlank()) {
-                ContextCompactor.applyCompactedSummary(conversationHistory, finalSummary, keepLastTurns)
+                ContextCompactor.applyCompactedSummary(historySnapshot, finalSummary, keepLastTurns)
             } else {
                 ContextCompactor.trimToMessages(
-                    history = conversationHistory,
+                    history = historySnapshot,
                     keepMessages = CompressPolicy.keepMessages(preferences.maxContextTurns)
                 )
             }
         } else {
             ContextCompactor.trimToMessages(
-                history = conversationHistory,
+                history = historySnapshot,
                 keepMessages = if (manual) {
                     (keepLastTurns * 2).coerceAtLeast(CompressPolicy.MinKeptMessages)
                 } else {
@@ -1049,18 +1122,26 @@ class AgentDispatcher(
         }
 
         if (compacted.size >= beforeSize) return false
-        Log.i(TAG, "上下文压缩（manual=$manual）：$beforeSize -> ${compacted.size} 条")
-        conversationHistory.clear()
-        conversationHistory.addAll(compacted)
-        lastPromptTokens = ContextCompactor.estimateTokens(conversationHistory)
-        return true
+        var applied = false
+        mutateTurnHistory(compactionGen) {
+            if (compacted.size < conversationHistory.size) {
+                Log.i(TAG, "上下文压缩（manual=$manual）：${conversationHistory.size} -> ${compacted.size} 条")
+                conversationHistory.clear()
+                conversationHistory.addAll(compacted)
+                lastPromptTokens = ContextCompactor.estimateTokens(conversationHistory)
+                applied = true
+            }
+        }
+        return applied
     }
 
     private fun sanitizeConversationHistory() {
         // 补缺失回执 + 丢孤儿回执：具体规则见 ConversationWindow（那边有纯逻辑单测）
-        val sanitized = ConversationWindow.sanitizeForRequest(conversationHistory)
-        conversationHistory.clear()
-        conversationHistory.addAll(sanitized)
+        withHistoryLock {
+            val sanitized = ConversationWindow.sanitizeForRequest(conversationHistory)
+            conversationHistory.clear()
+            conversationHistory.addAll(sanitized)
+        }
     }
 
     private data class ModelTurnResult(
@@ -1108,16 +1189,7 @@ class AgentDispatcher(
      *
      * 读不到网络状态时返回 true：宁可放过一次请求，也不要把"没有权限/服务缺失"误判成"不是 WiFi"。
      */
-    private fun hasWifiNetwork(): Boolean = try {
-        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val capabilities = manager?.getNetworkCapabilities(manager.activeNetwork)
-        capabilities == null || (
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            )
-    } catch (_: Exception) {
-        true
-    }
+    private fun hasWifiNetwork(): Boolean = NetworkGate.hasWifiNetwork(context)
 
     private suspend fun requestNarration(
         prompt: String,
@@ -1127,40 +1199,42 @@ class AgentDispatcher(
         if (preferences.wifiOnlyRequests && !hasWifiNetwork()) return@withContext null
         var conn: HttpURLConnection? = null
         try {
-            val endpoint = if (preferences.baseUrl.endsWith("/")) {
-                preferences.baseUrl + "chat/completions"
-            } else {
-                preferences.baseUrl + "/chat/completions"
-            }
-            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            val effective = resolveEffectiveSettings()
+            val modelId = modelOverride?.takeIf { it.isNotBlank() } ?: effective.modelId
+            val narrationMsg = listOf(ChatMessage(role = AgentRole.USER, content = prompt))
+            val spec = buildProtocolRequestSpec(
+                preferences = preferences,
+                history = narrationMsg,
+                toolDefinitions = emptyList(),
+                reasoningEffort = null,
+                supportsToolCall = false,
+                protocol = effective.protocol,
+                imageDetail = preferences.imageDetail,
+                effectiveSettings = effective.copy(
+                    modelId = modelId,
+                    temperature = 0.0,
+                    maxOutputTokens = 200
+                ),
+                forceStream = false
+            )
+            conn = NetworkGate.openConnection(URL(spec.endpoint), activeProxyUrl(preferences)).apply {
                 requestMethod = "POST"
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                spec.headers.forEach { (k, v) -> setRequestProperty(k, v) }
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("Authorization", "Bearer ${preferences.apiKey.trim()}")
                 connectTimeout = NARRATION_SOCKET_TIMEOUT_MS
                 readTimeout = NARRATION_SOCKET_TIMEOUT_MS
                 doOutput = true
             }
             registerConnection(conn)
-            val body = JSONObject().apply {
-                put("model", modelOverride?.takeIf { it.isNotBlank() } ?: requestModelName(preferences))
-                put("temperature", 0)
-                put("max_tokens", 200)
-                put("stream", false)
-                put("messages", JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("role", "user")
-                        put("content", prompt)
-                    })
-                })
+            OutputStreamWriter(conn.outputStream, "UTF-8").use {
+                it.write(mapToJsonObject(spec.body).toString())
             }
-            OutputStreamWriter(conn.outputStream, "UTF-8").use { it.write(body.toString()) }
             if (conn.responseCode !in 200..299) return@withContext null
             val payload = conn.inputStream.bufferedReader().use { it.readText() }
-            JSONObject(payload).optJSONArray("choices")
-                ?.optJSONObject(0)
-                ?.optJSONObject("message")
-                ?.optString("content")
+            val events = parseProtocolWholeBodyEvents(payload, effective.protocol)
+            events.filterIsInstance<StreamDelta.Content>()
+                .joinToString("") { it.text }
+                .takeIf { it.isNotBlank() }
         } catch (e: Exception) {
             Log.w(TAG, "AI 风险说明请求失败: ${e.javaClass.simpleName}")
             null
@@ -1190,25 +1264,29 @@ class AgentDispatcher(
             // 推理努力只在推理模型上发出去，且受 defaultThinkingEnabled 总闸约束；
             // 供应商不认这个字段时置空后重试一次（取值唯一来源见 requestReasoningEffort）
             var reasoningEffortValue: String? = requestReasoningEffort(preferences)
+            val historySnapshot = withHistoryLock { conversationHistory.toList() }
+            val apiKeys = candidateApiKeys(preferences)
+            var apiKeyIndex = 0
+            val proxyUrl = activeProxyUrl(preferences)
+
+            fun currentApiKey(): String = apiKeys.getOrNull(apiKeyIndex) ?: preferences.apiKey.trim()
 
             fun buildSpec(): ProtocolRequestSpec = buildProtocolRequestSpec(
                 preferences = preferences,
-                history = conversationHistory,
+                history = historySnapshot,
                 toolDefinitions = activeTools,
                 reasoningEffort = reasoningEffortValue,
                 supportsToolCall = effective.capabilities.supportsToolCall,
                 protocol = effective.protocol,
                 imageDetail = preferences.imageDetail,
-                effectiveSettings = effective
+                effectiveSettings = effective,
+                apiKeyOverride = currentApiKey()
             )
-
-            val initialSpec = buildSpec()
-            val url = URL(initialSpec.endpoint)
 
             fun buildRequestBody(): JSONObject = if (effective.protocol == ApiProtocol.OPENAI_CHAT) {
                 buildMainRequestBody(
                     preferences = preferences,
-                    history = conversationHistory,
+                    history = historySnapshot,
                     toolDefinitions = activeTools,
                     reasoningEffort = reasoningEffortValue,
                     supportsToolCall = effective.capabilities.supportsToolCall,
@@ -1218,19 +1296,28 @@ class AgentDispatcher(
                 mapToJsonObject(buildSpec().body)
             }
 
-            fun openConnection(): HttpURLConnection = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                initialSpec.headers.forEach { (k, v) -> setRequestProperty(k, v) }
-                setRequestProperty("Accept", if (preferences.streamMode) "text/event-stream" else "application/json")
-                connectTimeout = 15000
-                // 读超时跟着设置走：表上网络抖动比手机大，默认给到 40s
-                readTimeout = preferences.requestTimeoutSeconds * 1000
-                doOutput = true
+            fun openConnection(): HttpURLConnection {
+                val spec = buildSpec()
+                return NetworkGate.openConnection(URL(spec.endpoint), proxyUrl).apply {
+                    requestMethod = "POST"
+                    spec.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                    setRequestProperty("Accept", if (preferences.streamMode) "text/event-stream" else "application/json")
+                    if (preferences.streamMode) {
+                        // 避免代理合并事件或压缩器攒满一批数据再吐出首个 SSE 帧。
+                        useCaches = false
+                        setRequestProperty("Accept-Encoding", "identity")
+                        setRequestProperty("Cache-Control", "no-cache, no-transform")
+                    }
+                    connectTimeout = 15000
+                    // 读超时跟着设置走：表上网络抖动比手机大，默认给到 40s
+                    readTimeout = preferences.requestTimeoutSeconds * 1000
+                    doOutput = true
+                }
             }
 
             if (preferences.wifiOnlyRequests && !hasWifiNetwork()) {
                 return@withContext Result.failure(
-                    IllegalStateException("已开启「仅 WiFi 请求」：当前没有可用的 WiFi 网络")
+                    IllegalStateException(NetworkGate.WIFI_ONLY_ERROR)
                 )
             }
 
@@ -1261,6 +1348,7 @@ class AgentDispatcher(
                     if (retriesLeft > 0) {
                         val attempt = preferences.requestRetries - retriesLeft
                         retriesLeft--
+                        DiagnosticLogBuffer.record("W", TAG, "请求 IO 异常，重试 (${attempt + 1}): ${e.javaClass.simpleName}")
                         // 退避基数就是设置里的 retry_backoff_ms：旧写法在 `delayMs(...).takeIf { it > 0 }`
                         // 后面挂了一层 preferences 兜底，而 delayMs 永远返回 ≥1s，那截分支是死代码、
                         // 用户把退避调成 0 也没用。现在基数直接进策略。
@@ -1271,11 +1359,18 @@ class AgentDispatcher(
                         if (backoff > 0L) delay(backoff)
                         continue
                     }
+                    DiagnosticLogBuffer.record("E", TAG, "请求失败: ${e.javaClass.simpleName}: ${e.message}")
                     return@withContext Result.failure(e)
                 }
                 if (responseCode in 200..299) break
 
                 val errorBody = activeConn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                if (responseCode in setOf(401, 403, 429) && apiKeyIndex + 1 < apiKeys.size && retriesLeft > 0) {
+                    apiKeyIndex++
+                    retriesLeft--
+                    DiagnosticLogBuffer.record("W", TAG, "HTTP $responseCode 触发多 Key 轮换 (index=$apiKeyIndex)")
+                    continue
+                }
                 if (!droppedEffort && reasoningEffortValue != null &&
                     ReasoningEffortPolicy.isUnsupportedFieldError(responseCode, errorBody)
                 ) {
@@ -1288,6 +1383,7 @@ class AgentDispatcher(
                 if ((responseCode >= 500 || RetryBackoffPolicy.isRetryableStatus(responseCode)) && retriesLeft > 0) {
                     val attempt = preferences.requestRetries - retriesLeft
                     retriesLeft--
+                    DiagnosticLogBuffer.record("W", TAG, "HTTP $responseCode 退避重试")
                     val retryAfter = activeConn.getHeaderField("Retry-After")
                     val backoff = RetryBackoffPolicy.delayMs(
                         attempt = attempt,
@@ -1297,6 +1393,7 @@ class AgentDispatcher(
                     if (backoff > 0L) delay(backoff)
                     continue
                 }
+                DiagnosticLogBuffer.record("E", TAG, "HTTP $responseCode: ${errorBody.take(120)}")
                 return@withContext Result.failure(Exception("HTTP $responseCode: $errorBody"))
             }
 
@@ -1305,6 +1402,13 @@ class AgentDispatcher(
             // 思考胶囊的时间线：每个 reasoning 增量各自提交一次状态，起点固定在请求发出时刻
             val thoughtTimeline = ThoughtTimeline(requestStartedAtMs)
             val showReasoning = preferences.showThoughtChain
+
+            // 首个真实正文和胶囊终态须在同一份快照，后续正文不再启动思考计时。
+            fun finishThought(): Boolean {
+                if (!currentStateProvider().isThinking) return false
+                thoughtTimeline.finish(blocks, accumulator.reasoning, System.currentTimeMillis())
+                return true
+            }
 
             /**
              * 思考胶囊：第一次拿到思考增量时建块，之后**每个增量都改写同一粒胶囊并提交一次状态**。
@@ -1330,6 +1434,8 @@ class AgentDispatcher(
             /** 正文块：与思考胶囊同一套增量上屏节奏。 */
             fun publishContent() {
                 val content = accumulator.content
+                if (textBlockId == null && content.isBlank()) return
+                finishThought()
                 if (textBlockId == null) {
                     textBlockId = UUID.randomUUID().toString()
                     blocks.add(
@@ -1351,6 +1457,7 @@ class AgentDispatcher(
                 }
                 onStateUpdate(
                     currentStateProvider().copy(
+                        isThinking = false,
                         finalResponse = content,
                         conversationBlocks = blocks.toList()
                     )
@@ -1358,6 +1465,22 @@ class AgentDispatcher(
             }
 
             val thinkExtractor = ThinkTagExtractor()
+
+            // 工具、正常结束、读流失败和取消共用收尾。保留已显示的文本，不把部分响应记成完整回复。
+            fun finalizeStreamingVisuals() {
+                var changed = finishThought()
+                if (textBlockId != null) {
+                    val idx = blocks.indexOfFirst { it.id == textBlockId }
+                    val text = blocks.getOrNull(idx) as? ConversationBlock.Text
+                    if (text?.isStreaming == true) {
+                        blocks[idx] = text.copy(content = accumulator.content, isStreaming = false)
+                        changed = true
+                    }
+                }
+                if (changed) {
+                    onStateUpdate(currentStateProvider().copy(isThinking = false, conversationBlocks = blocks.toList()))
+                }
+            }
 
             fun dispatchAccumulatedEvents(rawEvents: List<StreamDelta>): Boolean {
                 var reachedDone = false
@@ -1370,25 +1493,46 @@ class AgentDispatcher(
                         is StreamDelta.Content -> {
                             processed.addAll(thinkExtractor.feed(event.text))
                         }
+                        is StreamDelta.Finish -> {
+                            // 未闭合的标签前缀（例如最后一个 "<"）也属于正文，先排空再摘光标。
+                            processed.addAll(thinkExtractor.flush())
+                            processed.add(event)
+                        }
                         else -> processed.add(event)
                     }
                 }
                 if (processed.isNotEmpty()) {
-                    accumulator.applyAll(processed)
                     processed.forEach { event ->
+                        // 同一条 data 行可同时包含摘要、正文和结束标记，按原顺序推进。
+                        accumulator.applyAll(listOf(event))
                         when (event) {
                             is StreamDelta.Reasoning -> publishReasoning()
                             is StreamDelta.Content -> publishContent()
-                            is StreamDelta.ToolCall, StreamDelta.Done, is StreamDelta.Finish, is StreamDelta.Usage -> Unit
+                            is StreamDelta.ToolCall -> if (finishThought()) {
+                                onStateUpdate(currentStateProvider().copy(isThinking = false, conversationBlocks = blocks.toList()))
+                            }
+                            is StreamDelta.Finish -> finalizeStreamingVisuals()
+                            StreamDelta.Done, is StreamDelta.Usage -> Unit
                         }
                     }
                 }
                 return reachedDone
             }
 
+            fun flushThinkTail() {
+                val flushed = thinkExtractor.flush()
+                if (flushed.isNotEmpty()) {
+                    accumulator.applyAll(flushed)
+                    if (flushed.any { it is StreamDelta.Reasoning }) publishReasoning()
+                    if (flushed.any { it is StreamDelta.Content }) publishContent()
+                }
+            }
+
             if (preferences.streamMode) {
                 // 真正的 SSE 实时流式读取 (零 delay 字节到达即刻上屏)
                 val reader = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8"))
+                val ndjson = conn.contentType?.substringBefore(';')?.trim()?.lowercase() in
+                    setOf("application/x-ndjson", "application/ndjson", "application/jsonl")
                 var line: String?
                 // 顺手留一份原始文本：网关忽略 Accept 直接回整段 JSON 时，靠它兜底
                 val rawForFallback = java.lang.StringBuilder()
@@ -1401,41 +1545,36 @@ class AgentDispatcher(
                         if (rawForFallback.length < FALLBACK_RAW_LIMIT) {
                             rawForFallback.append(rawLine).append('\n')
                         }
+                        // 兼容网关逐行裸发增量 JSON。逐行交给同一套解析器，避免一直等到 EOF。
+                        val eventLine = if (ndjson && currentLine.startsWith("{")) "data: $currentLine" else currentLine
                         val parsedEvents = if (effective.protocol == ApiProtocol.ANTHROPIC_MESSAGES) {
-                            ModelStreamParser.parseAnthropicLine(currentLine)
+                            ModelStreamParser.parseAnthropicLine(eventLine)
                         } else {
-                            ModelStreamParser.parseLine(currentLine)
+                            ModelStreamParser.parseLine(eventLine)
                         }
                         // 供应商的 [DONE] 是流结束标记：不等连接自然关闭，立刻去做收尾翻牌
                         if (dispatchAccumulatedEvents(parsedEvents)) break
                     }
-                } catch (e: IOException) {
+                } catch (e: Exception) {
+                    finalizeStreamingVisuals()
                     // 取消时是**我们主动 disconnect** 打断 readLine 的：这不是网络故障，
                     // 当成正常收尾（继续走下面的翻牌），否则用户点了取消却看到"网络通信异常"
-                    if (!isCancelled) throw e
+                    if (!isCancelled || e !is IOException) throw e
                 } finally {
                     runCatching { reader.close() }
                 }
                 if (!isCancelled) {
-                    val flushed = thinkExtractor.flush()
-                    if (flushed.isNotEmpty()) {
-                        accumulator.applyAll(flushed)
-                        if (flushed.any { it is StreamDelta.Reasoning }) publishReasoning()
-                        if (flushed.any { it is StreamDelta.Content }) publishContent()
-                    }
+                    flushThinkTail()
                 }
                 // 兜底：服务端回了 200 但根本没走 SSE（整段 JSON），此时所有行都不以 data: 开头，
                 // 累加器一个字都没收到 —— 不兜的话界面表现是"模型回了空消息"，而且没有任何错误提示。
-                if (!isCancelled && accumulator.content.isEmpty() && accumulator.reasoning.isEmpty()) {
-                    val fallbackEvents = parseWholeBodyEvents(rawForFallback.toString())
+                if (!isCancelled && accumulator.content.isEmpty() && accumulator.reasoning.isEmpty() &&
+                    accumulator.toolCalls().isEmpty()
+                ) {
+                    val fallbackEvents = parseProtocolWholeBodyEvents(rawForFallback.toString(), effective.protocol)
                     if (fallbackEvents.isNotEmpty()) {
                         dispatchAccumulatedEvents(fallbackEvents)
-                        val flushedFallback = thinkExtractor.flush()
-                        if (flushedFallback.isNotEmpty()) {
-                            accumulator.applyAll(flushedFallback)
-                            if (flushedFallback.any { it is StreamDelta.Reasoning }) publishReasoning()
-                            if (flushedFallback.any { it is StreamDelta.Content }) publishContent()
-                        }
+                        flushThinkTail()
                     }
                 }
             } else {
@@ -1470,32 +1609,38 @@ class AgentDispatcher(
                     )
                 }
 
-                val rootJson = JSONObject(sb.toString())
+                val rootJson by lazy { JSONObject(sb.toString()) }
                 when (effective.protocol) {
                     ApiProtocol.ANTHROPIC_MESSAGES -> {
                         val events = parseAnthropicWholeBody(rootJson)
                         if (events.isNotEmpty()) {
                             dispatchAccumulatedEvents(events)
-                            val flushed = thinkExtractor.flush()
-                            if (flushed.isNotEmpty()) accumulator.applyAll(flushed)
+                            flushThinkTail()
                         }
                     }
                     ApiProtocol.GEMINI_NATIVE -> {
-                        val events = parseGeminiWholeBody(rootJson)
+                        val events = ModelStreamParser.geminiEvents(
+                            com.example.myapplication.agent.remote.ConsoleJson.parseObject(sb.toString()).orEmpty()
+                        )
                         if (events.isNotEmpty()) {
                             dispatchAccumulatedEvents(events)
-                            val flushed = thinkExtractor.flush()
-                            if (flushed.isNotEmpty()) accumulator.applyAll(flushed)
+                            flushThinkTail()
                         }
                     }
-                    ApiProtocol.OPENAI_CHAT, ApiProtocol.OPENAI_RESPONSES, ApiProtocol.AZURE_OPENAI -> {
+                    ApiProtocol.OPENAI_RESPONSES -> {
+                        val events = parseResponsesWholeBody(rootJson)
+                        if (events.isNotEmpty()) {
+                            dispatchAccumulatedEvents(events)
+                            flushThinkTail()
+                        }
+                    }
+                    ApiProtocol.OPENAI_CHAT, ApiProtocol.AZURE_OPENAI -> {
                         val firstChoice = rootJson.optJSONArray("choices")?.optJSONObject(0)
                         val message = firstChoice?.optJSONObject("message")
                         if (message != null) {
                             val events = ModelStreamParser.messageEvents(message)
                             dispatchAccumulatedEvents(events)
-                            val flushed = thinkExtractor.flush()
-                            if (flushed.isNotEmpty()) accumulator.applyAll(flushed)
+                            flushThinkTail()
                             val finishReason = firstChoice.optString("finish_reason").takeIf { it.isNotBlank() }
                             if (finishReason != null) accumulator.applyAll(listOf(StreamDelta.Finish(finishReason)))
                             val usageObj = rootJson.optJSONObject("usage")
@@ -1521,33 +1666,6 @@ class AgentDispatcher(
                             conversationBlocks = blocks.toList()
                         )
                     )
-                }
-            }
-
-            // 收尾：思考胶囊从"思考中"翻到"思考完成 · Ns"；正文块摘掉流式光标。
-            // 取消也必须走这条路 —— 之前取消分支在收尾之前就 return，用户点了停止，
-            // 胶囊还挂着"思考中 · Ns"继续走秒、正文还带流式光标，看起来就是"停不下来"。
-            // 已经上屏的半截内容保留（用户看见过的字不该凭空消失），只是脱离流式态。
-            fun finalizeStreamingVisuals() {
-                val finishedAtMs = System.currentTimeMillis()
-                if (thoughtTimeline.finish(blocks, accumulator.reasoning, finishedAtMs)) {
-                    Log.d(
-                        TAG,
-                        "思考收尾: 共 ${thoughtTimeline.incrementCount} 块增量, 耗时 " +
-                            "${thoughtTimeline.durationMs(finishedAtMs)}ms"
-                    )
-                    onStateUpdate(currentStateProvider().copy(conversationBlocks = blocks.toList()))
-                }
-                if (textBlockId != null) {
-                    val idx = blocks.indexOfFirst { it.id == textBlockId }
-                    if (idx != -1) {
-                        blocks[idx] = ConversationBlock.Text(
-                            id = textBlockId!!,
-                            content = accumulator.content,
-                            isStreaming = false
-                        )
-                        onStateUpdate(currentStateProvider().copy(conversationBlocks = blocks.toList()))
-                    }
                 }
             }
 
@@ -1663,26 +1781,66 @@ class AgentDispatcher(
         }
         var conn: HttpURLConnection? = null
         try {
-            val endpoint = if (preferences.baseUrl.endsWith("/")) {
-                preferences.baseUrl + "chat/completions"
-            } else {
-                preferences.baseUrl + "/chat/completions"
-            }
+            val effective = resolveEffectiveSettings()
             var retriesLeft = preferences.requestRetries
-            val body = buildSubAgentRequestBody(preferences, history, tools)
-            if (!resolveEffectiveSettings().capabilities.supportsToolCall) {
-                body.remove("tools")
-                body.remove("tool_choice")
+            val usesLegacySubAgentBody =
+                effective.protocol == ApiProtocol.OPENAI_CHAT || effective.protocol == ApiProtocol.AZURE_OPENAI
+            val endpoint: String
+            val requestHeaders: Map<String, String>
+            val requestPayload: JSONObject
+            if (usesLegacySubAgentBody) {
+                endpoint = if (preferences.baseUrl.endsWith("/")) {
+                    preferences.baseUrl + "chat/completions"
+                } else {
+                    preferences.baseUrl + "/chat/completions"
+                }
+                requestHeaders = mergedCustomHeaders(
+                    preferences,
+                    mapOf(
+                        "Content-Type" to "application/json; charset=utf-8",
+                        "Accept" to "application/json",
+                        "Authorization" to "Bearer " + preferences.apiKey.trim()
+                    )
+                )
+                val body = buildSubAgentRequestBody(preferences, history, tools)
+                body.apply {
+                    put("model", effective.modelId)
+                    put("temperature", effective.temperature)
+                    put("max_tokens", effective.maxOutputTokens)
+                    put("top_p", effective.topP)
+                    if (!preferences.parallelToolCalls && has("tools")) {
+                        put("parallel_tool_calls", false)
+                    }
+                    if (!effective.capabilities.supportsToolCall) {
+                        remove("tools")
+                        remove("tool_choice")
+                        remove("parallel_tool_calls")
+                    }
+                }
+                requestPayload = body
+            } else {
+                val spec = buildProtocolRequestSpec(
+                    preferences = preferences,
+                    history = history,
+                    toolDefinitions = tools,
+                    reasoningEffort = requestReasoningEffort(preferences),
+                    supportsToolCall = effective.capabilities.supportsToolCall,
+                    protocol = effective.protocol,
+                    imageDetail = preferences.imageDetail,
+                    effectiveSettings = effective,
+                    forceStream = false
+                )
+                endpoint = spec.endpoint
+                requestHeaders = spec.headers + ("Accept" to "application/json")
+                requestPayload = mapToJsonObject(spec.body)
             }
             while (true) {
                 if (isCancelled) throw CancellationException("cancelled")
                 unregisterConnection(conn)
                 runCatching { conn?.disconnect() }
-                val activeConn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                val activeConn = NetworkGate.openConnection(URL(endpoint), activeProxyUrl(preferences)).apply {
                     requestMethod = "POST"
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                    setRequestProperty("Accept", "application/json")
-                    setRequestProperty("Authorization", "Bearer " + preferences.apiKey.trim())
+                    requestHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
                     connectTimeout = SUB_AGENT_CONNECT_TIMEOUT_MS
                     readTimeout = preferences.subagentReadTimeoutMs.toInt()
                     doOutput = true
@@ -1690,7 +1848,7 @@ class AgentDispatcher(
                 conn = activeConn
                 registerConnection(activeConn)
                 val responseCode = try {
-                    OutputStreamWriter(activeConn.outputStream, "UTF-8").use { it.write(body.toString()) }
+                    OutputStreamWriter(activeConn.outputStream, "UTF-8").use { it.write(requestPayload.toString()) }
                     activeConn.responseCode
                 } catch (e: IOException) {
                     if (isCancelled) throw CancellationException("cancelled")
@@ -1746,15 +1904,20 @@ class AgentDispatcher(
                 throw IOException("子代理响应体超过 " + (MAX_RESPONSE_CHARS / 1024) + "K 字符")
             }
             val payload = sb.toString()
-            val message = JSONObject(payload)
-                .optJSONArray("choices")
-                ?.optJSONObject(0)
-                ?.optJSONObject("message")
-                ?: throw IllegalStateException("响应缺少 choices[0].message")
+            val events = if (usesLegacySubAgentBody) {
+                val message = JSONObject(payload)
+                    .optJSONArray("choices")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("message")
+                    ?: throw IllegalStateException("响应缺少 choices[0].message")
+                ModelStreamParser.messageEvents(message)
+            } else {
+                parseProtocolWholeBodyEvents(payload, effective.protocol)
+            }
 
             // 复用主链路的同一套解析器与累加器：非流式回包的分片拼装规则不需要第二份实现
             val accumulator = StreamAccumulator()
-            accumulator.applyAll(ModelStreamParser.messageEvents(message))
+            accumulator.applyAll(events)
             SubAgentTurn(
                 content = accumulator.content,
                 reasoning = accumulator.reasoning,
@@ -1778,7 +1941,7 @@ class AgentDispatcher(
             sections = sections,
             memoryHeader = "",
             telemetryBlock = buildDynamicTelemetryBlock(),
-            customPrompt = preferences.customSystemPrompt
+            customPrompt = styledCustomPrompt()
         )
         val subAgentRules = runCatching {
             context.getString(R.string.agent_subagent_system_prompt)
@@ -1795,14 +1958,22 @@ class AgentDispatcher(
         private const val SUB_AGENT_CONNECT_TIMEOUT_MS = 15000
         private const val SUB_AGENT_READ_TIMEOUT_MS = 60000
 
-        suspend fun fetchRemoteModels(baseUrl: String, apiKey: String): Pair<Long, List<String>> = withContext(Dispatchers.IO) {
+        suspend fun fetchRemoteModels(
+            baseUrl: String,
+            apiKey: String,
+            context: Context? = null,
+            wifiOnly: Boolean = false,
+            proxyUrl: String = "",
+            customHeadersJson: String = "",
+        ): Pair<Long, List<String>> = withContext(Dispatchers.IO) {
+            if (wifiOnly && !NetworkGate.hasWifiNetwork(context)) return@withContext -1L to emptyList()
             val startTime = System.currentTimeMillis()
             val urlStr = modelsUrl(baseUrl)
             if (urlStr.isEmpty()) return@withContext -1L to emptyList()
             var conn: HttpURLConnection? = null
             try {
                 val url = URL(urlStr)
-                conn = url.openConnection() as HttpURLConnection
+                conn = NetworkGate.openConnection(url, proxyUrl)
                 conn.requestMethod = "GET"
                 conn.connectTimeout = 8000
                 conn.readTimeout = 8000
@@ -1810,6 +1981,9 @@ class AgentDispatcher(
                     conn.setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
                 }
                 conn.setRequestProperty("Content-Type", "application/json")
+                NetworkGate.parseHeadersJson(customHeadersJson).forEach { (k, v) ->
+                    conn.setRequestProperty(k, v)
+                }
 
                 val code = conn.responseCode
                 val latency = System.currentTimeMillis() - startTime
@@ -1871,19 +2045,103 @@ class AgentDispatcher(
  *
  * @return 解析出的事件；不是合法 JSON / 没有 choices 时返回空表，调用方据此保持原样。
  */
-internal fun parseWholeBodyEvents(raw: String): List<StreamDelta> {
+internal fun parseWholeBodyEvents(raw: String): List<StreamDelta> =
+    parseProtocolWholeBodyEvents(raw, ApiProtocol.OPENAI_CHAT)
+
+internal fun parseProtocolWholeBodyEvents(raw: String, protocol: ApiProtocol): List<StreamDelta> {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return emptyList()
     return try {
-        val message = JSONObject(trimmed)
-            .optJSONArray("choices")
-            ?.optJSONObject(0)
-            ?.optJSONObject("message")
-            ?: return emptyList()
-        ModelStreamParser.messageEvents(message)
+        when (protocol) {
+            ApiProtocol.ANTHROPIC_MESSAGES -> parseAnthropicWholeBody(JSONObject(trimmed))
+            ApiProtocol.GEMINI_NATIVE -> ModelStreamParser.geminiEvents(
+                com.example.myapplication.agent.remote.ConsoleJson.parseObject(trimmed).orEmpty()
+            )
+            ApiProtocol.OPENAI_RESPONSES -> parseResponsesWholeBody(JSONObject(trimmed))
+            ApiProtocol.OPENAI_CHAT, ApiProtocol.AZURE_OPENAI -> {
+                val message = JSONObject(trimmed)
+                    .optJSONArray("choices")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("message")
+                    ?: return emptyList()
+                ModelStreamParser.messageEvents(message)
+            }
+        }
     } catch (_: Throwable) {
         emptyList()
     }
+}
+
+private fun parseResponsesWholeBody(root: JSONObject): List<StreamDelta> {
+    val events = mutableListOf<StreamDelta>()
+    val outputArr = root.optJSONArray("output")
+    if (outputArr != null) {
+        for (i in 0 until outputArr.length()) {
+            val item = outputArr.optJSONObject(i) ?: continue
+            when (item.optString("type")) {
+                "reasoning" -> {
+                    val summaryArr = item.optJSONArray("summary")
+                    if (summaryArr != null) {
+                        for (j in 0 until summaryArr.length()) {
+                            val part = summaryArr.optJSONObject(j) ?: continue
+                            part.optString("text").takeIf { it.isNotEmpty() }?.let {
+                                events += StreamDelta.Reasoning(it)
+                            }
+                        }
+                    }
+                    val contentArr = item.optJSONArray("content")
+                    if (contentArr != null) {
+                        for (j in 0 until contentArr.length()) {
+                            val part = contentArr.optJSONObject(j) ?: continue
+                            part.optString("text").takeIf { it.isNotEmpty() }?.let {
+                                events += StreamDelta.Reasoning(it)
+                            }
+                        }
+                    }
+                }
+                "function_call" -> {
+                    val callId = item.optString("call_id").ifBlank { item.optString("id") }.ifBlank { null }
+                    val name = item.optString("name")
+                    val arguments = item.optString("arguments", "{}")
+                    if (name.isNotBlank()) {
+                        events += StreamDelta.ToolCall(
+                            index = i,
+                            id = callId,
+                            nameDelta = name,
+                            argumentsDelta = arguments
+                        )
+                    }
+                }
+                "message" -> {
+                    val contentArr = item.optJSONArray("content")
+                    if (contentArr != null) {
+                        for (j in 0 until contentArr.length()) {
+                            val part = contentArr.optJSONObject(j) ?: continue
+                            val partType = part.optString("type")
+                            if (partType == "output_text" || partType == "text" || partType.isEmpty()) {
+                                part.optString("text").takeIf { it.isNotEmpty() }?.let {
+                                    events += StreamDelta.Content(it)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (events.none { it is StreamDelta.Content }) {
+        root.optString("output_text").takeIf { it.isNotEmpty() }?.let {
+            events += StreamDelta.Content(it)
+        }
+    }
+    root.optString("status").takeIf { it.isNotBlank() }?.let { events += StreamDelta.Finish(it) }
+    root.optJSONObject("usage")?.let { usage ->
+        val inputTokens = usage.optInt("input_tokens", 0)
+        val outputTokens = usage.optInt("output_tokens", 0)
+        val totalTokens = usage.optInt("total_tokens", inputTokens + outputTokens)
+        events += StreamDelta.Usage(inputTokens, outputTokens, totalTokens)
+    }
+    return events
 }
 
 /**
@@ -1901,12 +2159,16 @@ internal fun requestModelName(preferences: AgentPreferences): String = preferenc
  * 两道约束：defaultThinkingEnabled 总闸 + 模型是否认识这个字段。
  * 两个请求体都只从这里取值，任何一处漏掉都会让那条链路按供应商默认档跑。
  */
-internal fun requestReasoningEffort(preferences: AgentPreferences): String? =
-    ThinkingPolicy.reasoningEffortBody(
-        enabled = preferences.defaultThinkingEnabled,
-        modelName = preferences.modelName,
-        effort = ReasoningEffort.fromStored(preferences.reasoningEffort)
-    )
+internal fun requestReasoningEffort(preferences: AgentPreferences): String? {
+    if (!preferences.defaultThinkingEnabled) return null
+    val id = preferences.modelName
+    val config = ModelConfigCodec.decode(preferences.modelConfigsJson).findById(id)
+    if (config?.supportsThinking == false) return null
+    if (config?.protocol == ApiProtocol.ANTHROPIC_MESSAGES || config?.protocol == ApiProtocol.GEMINI_NATIVE) return null
+    config?.customReasoningEffort?.let { return it }
+    val effort = config?.reasoningEffortOverride ?: ReasoningEffort.fromStored(preferences.reasoningEffort)
+    return if (config?.supportsThinking == true) effort.apiValue else ReasoningEffortPolicy.bodyValue(id, effort)
+}
 
 /**
  * 主循环请求体：系统头排最前、对话按 maxContextTurns 在请求侧裁剪、工具清单每轮现读。
@@ -1940,7 +2202,7 @@ internal fun buildMainRequestBody(
             thinkingBudgetTokens = effectiveSettings.capabilities.thinkingBudgetTokens
         )
         thinkingPayload.forEach { (k, v) ->
-            if (k != "stub_unexpected") put(k, valueToJson(v))
+            if (k != "reasoning_effort" && k != "stub_unexpected") put(k, valueToJson(v))
         }
     }
     val msgs = JSONArray()
@@ -2005,41 +2267,6 @@ private fun parseAnthropicWholeBody(root: JSONObject): List<StreamDelta> {
     return events
 }
 
-private fun parseGeminiWholeBody(root: JSONObject): List<StreamDelta> {
-    val events = mutableListOf<StreamDelta>()
-    val candidate = root.optJSONArray("candidates")?.optJSONObject(0)
-    val parts = candidate?.optJSONObject("content")?.optJSONArray("parts")
-    if (parts != null) {
-        for (i in 0 until parts.length()) {
-            val part = parts.optJSONObject(i) ?: continue
-            val isThought = part.optBoolean("thought", false)
-            val text = part.optString("text")
-            if (text.isNotEmpty()) {
-                events += if (isThought) StreamDelta.Reasoning(text) else StreamDelta.Content(text)
-            }
-            val fnCall = part.optJSONObject("functionCall")
-            if (fnCall != null) {
-                val name = fnCall.optString("name")
-                val args = fnCall.optJSONObject("args")?.toString() ?: "{}"
-                if (name.isNotBlank()) {
-                    events += StreamDelta.ToolCall(
-                        index = i,
-                        id = "gemini_${i}_${name}",
-                        nameDelta = name,
-                        argumentsDelta = args
-                    )
-                }
-            }
-        }
-    }
-    candidate?.optString("finishReason")?.takeIf { it.isNotBlank() }?.let { events += StreamDelta.Finish(it) }
-    root.optJSONObject("usageMetadata")?.let { usage ->
-        val prompt = usage.optInt("promptTokenCount", 0)
-        val completion = usage.optInt("candidatesTokenCount", 0)
-        events += StreamDelta.Usage(prompt, completion, usage.optInt("totalTokenCount", prompt + completion))
-    }
-    return events
-}
 
 internal data class ProtocolRequestSpec(
     val protocol: ApiProtocol,
@@ -2089,6 +2316,34 @@ internal fun rollbackUnsentUserTurn(
 /**
  * 纯 Kotlin 请求体装配规范（供 OpenAI Chat / Anthropic Messages / Gemini Native 复用与单测断言）。
  */
+internal fun candidateApiKeys(preferences: AgentPreferences): List<String> {
+    val primary = preferences.apiKey.trim()
+    val profileKeys = preferences.providerProfiles().active()?.apiKeys.orEmpty()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+    return buildList {
+        if (primary.isNotEmpty()) add(primary)
+        profileKeys.forEach { if (it !in this) add(it) }
+    }
+}
+
+internal fun activeProxyUrl(preferences: AgentPreferences): String {
+    val profileProxy = preferences.providerProfiles().active()?.proxyUrl?.trim().orEmpty()
+    return profileProxy.ifBlank { preferences.proxyUrl.trim() }
+}
+
+internal fun mergedCustomHeaders(
+    preferences: AgentPreferences,
+    baseHeaders: Map<String, String> = emptyMap(),
+): Map<String, String> {
+    val out = LinkedHashMap<String, String>(baseHeaders.size + 4)
+    out.putAll(baseHeaders)
+    out.putAll(NetworkGate.parseHeadersJson(preferences.customHeadersJson))
+    val profileHeaders = preferences.providerProfiles().active()?.customHeadersJson
+    out.putAll(NetworkGate.parseHeadersJson(profileHeaders))
+    return out
+}
+
 internal fun buildProtocolRequestSpec(
     preferences: AgentPreferences,
     history: List<ChatMessage>,
@@ -2097,8 +2352,12 @@ internal fun buildProtocolRequestSpec(
     supportsToolCall: Boolean = true,
     protocol: ApiProtocol = ApiProtocol.OPENAI_CHAT,
     imageDetail: String = "auto",
-    effectiveSettings: EffectiveModelSettings? = null
+    effectiveSettings: EffectiveModelSettings? = null,
+    forceStream: Boolean? = null,
+    apiKeyOverride: String? = null
 ): ProtocolRequestSpec {
+    val streamFlag = forceStream ?: preferences.streamMode
+    val resolvedApiKey = apiKeyOverride?.trim()?.ifEmpty { null } ?: preferences.apiKey.trim()
     val base = preferences.baseUrl.trim().trimEnd('/')
     val modelName = effectiveSettings?.modelId ?: requestModelName(preferences)
     val temperature = effectiveSettings?.temperature ?: preferences.temperature.toDouble()
@@ -2141,10 +2400,13 @@ internal fun buildProtocolRequestSpec(
                 base.endsWith("/v1") -> "$base/messages"
                 else -> "$base/v1/messages"
             }
-            val headers = mapOf(
-                "Content-Type" to "application/json; charset=utf-8",
-                "x-api-key" to preferences.apiKey.trim(),
-                "anthropic-version" to "2023-06-01"
+            val headers = mergedCustomHeaders(
+                preferences,
+                mapOf(
+                    "Content-Type" to "application/json; charset=utf-8",
+                    "x-api-key" to resolvedApiKey,
+                    "anthropic-version" to "2023-06-01"
+                )
             )
             val anthropicMsgs = dialogMsgs.map { msg ->
                 when (msg.role) {
@@ -2211,7 +2473,7 @@ internal fun buildProtocolRequestSpec(
                 "top_p" to topP,
                 "messages" to anthropicMsgs
             )
-            if (preferences.streamMode) body["stream"] = true
+            if (streamFlag) body["stream"] = true
             if (!systemMsg?.content.isNullOrBlank()) {
                 body["system"] = systemMsg!!.content
             }
@@ -2229,15 +2491,18 @@ internal fun buildProtocolRequestSpec(
         }
 
         ApiProtocol.GEMINI_NATIVE -> {
-            val action = if (preferences.streamMode) "streamGenerateContent?alt=sse" else "generateContent"
+            val action = if (streamFlag) "streamGenerateContent?alt=sse" else "generateContent"
             val endpoint = if (base.contains(":generateContent") || base.contains(":streamGenerateContent")) {
                 base
             } else {
                 "$base/models/$modelName:$action"
             }
-            val headers = mapOf(
-                "Content-Type" to "application/json; charset=utf-8",
-                "x-goog-api-key" to preferences.apiKey.trim()
+            val headers = mergedCustomHeaders(
+                preferences,
+                mapOf(
+                    "Content-Type" to "application/json; charset=utf-8",
+                    "x-goog-api-key" to resolvedApiKey
+                )
             )
             val contents = dialogMsgs.map { msg ->
                 when (msg.role) {
@@ -2319,16 +2584,111 @@ internal fun buildProtocolRequestSpec(
             ProtocolRequestSpec(protocol, endpoint, headers, body)
         }
 
-        ApiProtocol.OPENAI_CHAT, ApiProtocol.OPENAI_RESPONSES, ApiProtocol.AZURE_OPENAI -> {
+        ApiProtocol.OPENAI_RESPONSES -> {
             val endpoint = when {
-                protocol == ApiProtocol.OPENAI_RESPONSES && base.endsWith("/responses") -> base
-                protocol == ApiProtocol.OPENAI_RESPONSES -> "$base/responses"
+                base.endsWith("/responses") -> base
+                else -> "$base/responses"
+            }
+            val headers = mergedCustomHeaders(
+                preferences,
+                mapOf(
+                    "Content-Type" to "application/json; charset=utf-8",
+                    "Authorization" to "Bearer $resolvedApiKey"
+                )
+            )
+            val normalizedDetail = ImageAttachmentProcessor.imageDetailValue(imageDetail)
+            val inputItems = mutableListOf<Map<String, Any?>>()
+            dialogMsgs.forEach { msg ->
+                when (msg.role) {
+                    AgentRole.USER -> {
+                        if (msg.imageDataUrls.isNotEmpty()) {
+                            val parts = mutableListOf<Map<String, Any?>>()
+                            if (!msg.content.isNullOrBlank()) {
+                                parts += mapOf("type" to "input_text", "text" to msg.content)
+                            }
+                            msg.imageDataUrls.forEach { url ->
+                                parts += mapOf(
+                                    "type" to "input_image",
+                                    "image_url" to url,
+                                    "detail" to normalizedDetail
+                                )
+                            }
+                            inputItems += mapOf("type" to "message", "role" to "user", "content" to parts)
+                        } else {
+                            inputItems += mapOf("type" to "message", "role" to "user", "content" to msg.content.orEmpty())
+                        }
+                    }
+                    AgentRole.ASSISTANT -> {
+                        if (!msg.content.isNullOrBlank()) {
+                            inputItems += mapOf(
+                                "type" to "message",
+                                "role" to "assistant",
+                                "content" to listOf(mapOf("type" to "output_text", "text" to msg.content))
+                            )
+                        }
+                        msg.toolCalls.orEmpty().forEach { call ->
+                            inputItems += mapOf(
+                                "type" to "function_call",
+                                "call_id" to call.id,
+                                "name" to call.name,
+                                "arguments" to call.arguments
+                            )
+                        }
+                    }
+                    AgentRole.TOOL -> {
+                        inputItems += mapOf(
+                            "type" to "function_call_output",
+                            "call_id" to msg.toolCallId.orEmpty(),
+                            "output" to msg.content.orEmpty()
+                        )
+                    }
+                    AgentRole.SYSTEM -> Unit
+                }
+            }
+
+            val body = linkedMapOf<String, Any?>(
+                "model" to modelName,
+                "temperature" to temperature,
+                "top_p" to topP,
+                "max_output_tokens" to maxTokens,
+                "input" to inputItems
+            )
+            if (!systemMsg?.content.isNullOrBlank()) {
+                body["instructions"] = systemMsg!!.content
+            }
+            if (streamFlag) body["stream"] = true
+            reasoningEffort?.let { body["reasoning"] = mapOf("effort" to it) }
+            thinkingExtras.forEach { (k, v) ->
+                if (k != "reasoning_effort" && k != "stub_unexpected") body[k] = v
+            }
+            if (effectiveTools.isNotEmpty()) {
+                body["tools"] = effectiveTools.map { tool ->
+                    mapOf(
+                        "type" to "function",
+                        "name" to tool.name,
+                        "description" to tool.description,
+                        "parameters" to jsonObjectToMap(tool.parametersSchema)
+                    )
+                }
+                body["tool_choice"] = "auto"
+                if (!preferences.parallelToolCalls) {
+                    body["parallel_tool_calls"] = false
+                }
+            }
+            ProtocolRequestSpec(protocol, endpoint, headers, body)
+        }
+
+        ApiProtocol.OPENAI_CHAT, ApiProtocol.AZURE_OPENAI -> {
+            val endpoint = when {
                 base.endsWith("/chat/completions") -> base
                 else -> "$base/chat/completions"
             }
-            val headers = mapOf(
-                "Content-Type" to "application/json; charset=utf-8",
-                "Authorization" to "Bearer ${preferences.apiKey.trim()}"
+            val headers = mergedCustomHeaders(
+                preferences,
+                mapOf(
+                    "Content-Type" to "application/json; charset=utf-8",
+                    "Authorization" to "Bearer $resolvedApiKey"
+                )
             )
             val normalizedDetail = ImageAttachmentProcessor.imageDetailValue(imageDetail)
             val msgs = mutableListOf<Map<String, Any?>>()
@@ -2342,9 +2702,9 @@ internal fun buildProtocolRequestSpec(
                 "top_p" to topP,
                 "messages" to msgs
             )
-            if (preferences.streamMode) body["stream"] = true
+            if (streamFlag) body["stream"] = true
             reasoningEffort?.let { body["reasoning_effort"] = it }
-            thinkingExtras.forEach { (k, v) -> if (k != "stub_unexpected") body[k] = v }
+            thinkingExtras.forEach { (k, v) -> if (k != "reasoning_effort" && k != "stub_unexpected") body[k] = v }
             if (effectiveTools.isNotEmpty()) {
                 body["tools"] = effectiveTools.map { it.toOpenAiMap() }
                 body["tool_choice"] = "auto"

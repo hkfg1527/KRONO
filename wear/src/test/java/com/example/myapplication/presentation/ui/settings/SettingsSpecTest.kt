@@ -20,6 +20,14 @@ import org.junit.Test
  */
 class SettingsSpecTest {
 
+    @Test fun exposesChatReadingControlsInBothStyles() {
+        val expected = setOf("AUTO_EXPAND_THOUGHT", "FOLD_THOUGHT", "FOLLOW_REPLY", "BAR_HIDE_SECONDS")
+        for (style in SettingsStyle.entries) {
+            val names = buildSettingsSections(values(style = style)).allItems().map { it.key.name }
+            assertEquals(expected, names.intersect(expected))
+        }
+    }
+
     private fun values(
         apiKeySet: Boolean = true,
         mcpEnabled: Boolean = true,
@@ -97,24 +105,40 @@ class SettingsSpecTest {
         val keys = buildSettingsSections(values()).allItems().map { it.key }
         val expected = listOf(
             SettingsKey.PROVIDER_PROFILE, SettingsKey.BASE_URL, SettingsKey.API_KEY, SettingsKey.MODEL,
+            SettingsKey.MODEL_ALIAS, SettingsKey.MODEL_EFFORT_VALUE, SettingsKey.MODEL_PROTOCOL,
             SettingsKey.FETCH_MODELS, SettingsKey.MODEL_CONFIG, SettingsKey.TIMEOUT,
-            SettingsKey.REQUEST_RETRIES, SettingsKey.WIFI_ONLY, SettingsKey.CONSOLE,
-            SettingsKey.MCP_ENABLED, SettingsKey.MCP_ENDPOINT,
+            SettingsKey.REQUEST_RETRIES, SettingsKey.WIFI_ONLY, SettingsKey.RETRY_BACKOFF_MS,
+            SettingsKey.PROXY_URL, SettingsKey.CUSTOM_HEADERS, SettingsKey.NET_DIAG,
+            SettingsKey.NET_DIAG_TIMEOUT_MS, SettingsKey.CONSOLE,
+            SettingsKey.MCP_ENABLED, SettingsKey.MCP_ENDPOINT, SettingsKey.MCP_MAX_TOOL_PAGES,
+            SettingsKey.MCP_HEADERS, SettingsKey.MCP_DISABLED_TOOLS,
             SettingsKey.TEMPERATURE, SettingsKey.TOP_P, SettingsKey.MAX_OUTPUT,
             SettingsKey.REASONING_EFFORT, SettingsKey.REPLY_STYLE, SettingsKey.DEFAULT_THINKING,
-            SettingsKey.THOUGHT_CHAIN, SettingsKey.VISION_ENABLED,
-            SettingsKey.CONTEXT_TURNS, SettingsKey.STREAM, SettingsKey.AUTO_COMPRESS,
-            SettingsKey.COMPRESS_THRESHOLD, SettingsKey.SESSION_RETENTION_DAYS,
+            SettingsKey.THOUGHT_CHAIN, SettingsKey.AUTO_EXPAND_THOUGHT, SettingsKey.FOLD_THOUGHT, SettingsKey.VISION_ENABLED,
+            SettingsKey.PROVIDER_SEARCH, SettingsKey.IMAGE_DETAIL, SettingsKey.STREAM_EMIT_INTERVAL_MS,
+            SettingsKey.STREAM_EMIT_CHARS,
+            SettingsKey.CONTEXT_TURNS, SettingsKey.STREAM, SettingsKey.FOLLOW_REPLY, SettingsKey.AUTO_COMPRESS,
+            SettingsKey.COMPRESS_THRESHOLD, SettingsKey.CONTEXT_WINDOW_TOKENS, SettingsKey.KEEP_LAST_TURNS,
+            SettingsKey.COMPACT_STRATEGY, SettingsKey.SUMMARY_MODEL, SettingsKey.SESSION_RETENTION_DAYS,
+            SettingsKey.SECURITY_MODE, SettingsKey.APPROVAL_POLICY, SettingsKey.SANDBOX_LEVEL,
             SettingsKey.TOOL_DEVICE_STATUS, SettingsKey.TOOL_VIBRATE, SettingsKey.TOOL_WEATHER,
             SettingsKey.TOOL_WEB_SEARCH, SettingsKey.TOOL_CLOCK, SettingsKey.TOOL_CALENDAR,
+            SettingsKey.TOOL_MATRIX_DENSITY, SettingsKey.TOOL_POWER_MODE,
+            SettingsKey.PARALLEL_TOOL_CALLS, SettingsKey.MAX_AGENT_STEPS, SettingsKey.IDLE_SPIN_STOP_AFTER,
+            SettingsKey.TOOL_RESULT_MAX_CHARS, SettingsKey.SHELL_TIMEOUT_SECONDS, SettingsKey.APPROVAL_ALLOW_THRESHOLD,
+            SettingsKey.SUBAGENT_ENABLED, SettingsKey.SUBAGENT_MAX_DEPTH, SettingsKey.SUBAGENT_IDLE_SPIN_LIMIT,
             SettingsKey.DIAG_EXPORT,
-            SettingsKey.ASR, SettingsKey.AUTO_SPEAK, SettingsKey.TTS_RATE, SettingsKey.TTS_VOLUME,
+            SettingsKey.ASR, SettingsKey.ASR_PROVIDER, SettingsKey.ASR_LIVE_TRANSCRIPT,
+            SettingsKey.BAIDU_API_KEY, SettingsKey.BAIDU_SECRET_KEY,
+            SettingsKey.AUTO_SPEAK, SettingsKey.TTS_RATE, SettingsKey.TTS_VOLUME,
             SettingsKey.TTS_QUEUE, SettingsKey.TTS_INTERRUPT,
             SettingsKey.STYLE, SettingsKey.FONT_SCALE, SettingsKey.ACCENT_PRESET,
-            SettingsKey.ROTARY_GAIN, SettingsKey.HAPTICS,
+            SettingsKey.MATRIX_SPACING_DP, SettingsKey.ROTARY_GAIN, SettingsKey.HAPTICS,
             SettingsKey.HAPTIC_STRENGTH, SettingsKey.ANIMATIONS, SettingsKey.COMPACT,
-            SettingsKey.CLOCK_FORMAT, SettingsKey.ONBOARDING_REPLAY,
-            SettingsKey.MEMORY_ENABLED, SettingsKey.MEMORY_MANAGE, SettingsKey.SYSTEM_PROMPT,
+            SettingsKey.BAR_HIDE_SECONDS, SettingsKey.CLOCK_FORMAT,
+            SettingsKey.GESTURE_LONG_PRESS, SettingsKey.GESTURE_DOUBLE_TAP,
+            SettingsKey.SIDE_KEY_SHORT, SettingsKey.SIDE_KEY_LONG, SettingsKey.ONBOARDING_REPLAY,
+            SettingsKey.MEMORY_ENABLED, SettingsKey.MEMORY_MANAGE, SettingsKey.ACTIVE_PROMPT_PRESET, SettingsKey.SYSTEM_PROMPT,
         )
         assertEquals("条目必须与交接文档 §7 一致，且不重不漏", expected, keys)
         assertEquals("枚举里的每个键都必须出现在页面上", SettingsKey.entries.size, keys.size)
@@ -373,7 +397,11 @@ class SettingsSpecTest {
         assertEquals(SettingsSectionId.MEMORY, sections.sectionOfKey(SettingsKey.SYSTEM_PROMPT)?.id)
         assertEquals(SettingsSectionId.CONNECTION, sections.sectionOfKey(SettingsKey.API_KEY)?.id)
         assertEquals(SettingsKey.STYLE, sections.itemOf(SettingsKey.STYLE)?.key)
-        assertEquals(51, sections.allItems().size)
+        assertEquals(SettingsSectionId.GENERATION, sections.sectionOfKey(SettingsKey.AUTO_EXPAND_THOUGHT)?.id)
+        assertEquals(SettingsSectionId.GENERATION, sections.sectionOfKey(SettingsKey.FOLD_THOUGHT)?.id)
+        assertEquals(SettingsSectionId.CONTEXT, sections.sectionOfKey(SettingsKey.FOLLOW_REPLY)?.id)
+        assertEquals(SettingsSectionId.APPEARANCE, sections.sectionOfKey(SettingsKey.BAR_HIDE_SECONDS)?.id)
+        assertEquals(98, sections.allItems().size)
     }
 
     @Test

@@ -19,6 +19,7 @@ import com.example.myapplication.agent.ChatSession
 import com.example.myapplication.agent.remote.ConsoleChatInbox
 import com.example.myapplication.agent.remote.PhoneDraftPacket
 import com.example.myapplication.agent.session.SessionStore
+import com.example.myapplication.presentation.ui.settings.shouldKeep
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collectLatest
@@ -30,9 +31,13 @@ import com.example.myapplication.presentation.ui.BottomBarMode
 import com.example.myapplication.presentation.ui.BottomBlockMode
 import com.example.myapplication.presentation.ui.StreamingThrottleState
 import com.example.myapplication.presentation.ui.chat.CapsuleExpansion
+import com.example.myapplication.presentation.ui.chat.CapsuleKeys
+import com.example.myapplication.agent.ThoughtDuration
 import com.example.myapplication.presentation.ui.chat.StreamingTail
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -42,8 +47,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 /** 审批等待上限：放下手表 / 人走开之后不许把整轮永久挂死（超时按拒绝处理）。 */
@@ -64,6 +71,8 @@ class ChatViewModel(
         application.filesDir?.let { SessionStore(File(it, "sessions.txt")) },
     /** 测试注入用：默认走 viewModelScope。 */
     scope: CoroutineScope? = null,
+    /** 文件落盘调度器：生产默认切到 Dispatchers.IO，测试传入 TestScope 时保持同步测试调度。 */
+    private val ioDispatcher: CoroutineDispatcher = if (scope != null) Dispatchers.Unconfined else Dispatchers.IO,
     /** 流式节流的时间基准：默认 uptimeMillis，单测注入假时钟。 */
     private val uptimeMs: () -> Long = { SystemClock.uptimeMillis() },
     private val noticeVisibleMs: Long = NOTICE_VISIBLE_MS,
@@ -77,6 +86,16 @@ class ChatViewModel(
     private val workScope: CoroutineScope = scope ?: viewModelScope
 
     private val throttle = StreamingThrottleState()
+    private var turnDisplay = gateway.displayPreferences()
+    private var trailingJob: Job? = null
+    private var trailingUpdate: (() -> Unit)? = null
+
+    @Synchronized
+    private fun discardTrailingUpdate() {
+        trailingJob?.cancel()
+        trailingJob = null
+        trailingUpdate = null
+    }
     private val _uiState = MutableStateFlow(
         ChatUiState.initial(gateway.displayPreferences().compactMode)
     )
@@ -86,8 +105,8 @@ class ChatViewModel(
 
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
-    /** 审批挂起项的续体：放行/拒绝/停止/返回键都通过它交回结论。 */
-    private var pendingContinuation: CancellableContinuation<Boolean>? = null
+    /** 审批挂起项的续体：放行/拒绝/停止/返回键都通过它交回结论，AtomicReference 防止跨线程重复恢复。 */
+    private val pendingContinuation = AtomicReference<CancellableContinuation<Boolean>?>(null)
     private var executionJob: Job? = null
     private var executionEpoch: Long = 0L
     private var cancelledEpoch: Long = -1L
@@ -161,20 +180,73 @@ class ChatViewModel(
         observePhoneDraftInbox()
     }
 
-    /** 启动时恢复上次会话；历史同时灌回引擎，于是模型接着上文说，而不是从零开始。 */
-    private fun restoreSessions() {
-        val snapshot = sessionStore?.load() ?: return
+    /** 启动时恢复上次会话；按保留天数清理已过期且非当前活跃的旧会话，历史同时灌回引擎。 */
+    private fun restoreSessions(nowMs: Long = System.currentTimeMillis()) {
+        val store = sessionStore ?: return
+        val snapshot = store.load() ?: return
         val active = snapshot.sessions.firstOrNull { it.id == snapshot.activeSessionId }
             ?: snapshot.sessions.firstOrNull()
             ?: return
+        val retentionDays = gateway.displayPreferences().sessionRetentionDays
+        val retained = snapshot.sessions.filter { session ->
+            session.id == active.id || shouldKeep(session.createdAt, nowMs, retentionDays)
+        }
+        val finalSessions = if (retained.size < snapshot.sessions.size) {
+            if (store.save(retained, active.id).isSuccess) retained else snapshot.sessions
+        } else {
+            snapshot.sessions
+        }
         _uiState.update { state ->
             state.copy(
-                sessions = snapshot.sessions,
+                sessions = finalSessions,
                 activeSessionId = active.id,
                 agentState = state.agentState.copy(conversationBlocks = active.conversationBlocks)
             )
         }
         gateway.loadSession(active.history)
+    }
+
+    /** 异步剪枝过期非活跃会话：磁盘写入在 [ioDispatcher] 执行，避免阻塞主线程。 */
+    suspend fun pruneExpiredSessionsAsync(nowMs: Long = System.currentTimeMillis()) {
+        val store = sessionStore ?: return
+        val retentionDays = gateway.displayPreferences().sessionRetentionDays
+        if (retentionDays <= 0) return
+        val current = _uiState.value
+        val activeId = current.activeSessionId
+        val retained = current.sessions.filter { session ->
+            session.id == activeId || shouldKeep(session.createdAt, nowMs, retentionDays)
+        }
+        if (retained.size >= current.sessions.size) return
+        val saved = withContext(ioDispatcher) { store.save(retained, activeId).isSuccess }
+        if (saved) {
+            _uiState.update { state ->
+                val keptIds = retained.mapTo(HashSet()) { it.id }
+                state.copy(
+                    sessions = state.sessions.filter { it.id == state.activeSessionId || it.id in keptIds }
+                )
+            }
+        }
+    }
+
+    /** 根据当前保留天数清理过期非活跃会话；先成功写盘再更新界面态，防止写失败丢数据。 */
+    fun pruneExpiredSessions(nowMs: Long = System.currentTimeMillis()) {
+        val store = sessionStore ?: return
+        val retentionDays = gateway.displayPreferences().sessionRetentionDays
+        if (retentionDays <= 0) return
+        val current = _uiState.value
+        val activeId = current.activeSessionId
+        val retained = current.sessions.filter { session ->
+            session.id == activeId || shouldKeep(session.createdAt, nowMs, retentionDays)
+        }
+        if (retained.size >= current.sessions.size) return
+        if (store.save(retained, activeId).isSuccess) {
+            _uiState.update { state ->
+                val keptIds = retained.mapTo(HashSet()) { it.id }
+                state.copy(
+                    sessions = state.sessions.filter { it.id == state.activeSessionId || it.id in keptIds }
+                )
+            }
+        }
     }
 
     /** 会话一变就落盘；流式回答期间变更密集，用 collectLatest + delay 合并成一次写。 */
@@ -198,12 +270,14 @@ class ChatViewModel(
      * 手表上不弹窗、不 Toast，这个标记由聊天页渲染成一行说明。
      */
     private suspend fun saveSessions(store: SessionStore, sessions: List<ChatSession>, activeId: String) {
-        if (store.save(sessions, activeId).isSuccess) {
+        val firstAttemptOk = withContext(ioDispatcher) { store.save(sessions, activeId).isSuccess }
+        if (firstAttemptOk) {
             markSessionSaveFailed(false)
             return
         }
         delay(SESSION_SAVE_RETRY_MS)
-        markSessionSaveFailed(store.save(sessions, activeId).isFailure)
+        val retryFailed = withContext(ioDispatcher) { store.save(sessions, activeId).isFailure }
+        markSessionSaveFailed(retryFailed)
     }
 
     /** 只在值真的翻转时发新快照：写盘是高频路径，别为每一份相同的状态再推一次。 */
@@ -214,14 +288,18 @@ class ChatViewModel(
     }
 
     override fun onCleared() {
+        cancelledEpoch = executionEpoch
+        discardTrailingUpdate()
         gateway.onRequireConfirmation = null
         gateway.onReasoningEffortIgnored = null
+        gateway.stop()
+        executionJob?.cancel()
         replySpeaker?.release()
         replySpeaker = null
         noticeJob?.cancel()
         compactJob?.cancel()
         inboxJob?.cancel()
-        pendingContinuation = null
+        pendingContinuation.getAndSet(null)?.let { if (it.isActive) it.resume(false) }
     }
 
     // ======================== 发送与执行 ========================
@@ -242,16 +320,21 @@ class ChatViewModel(
         }
 
         _uiState.update {
-            it.copy(isExecuting = true, isThinkingActive = true, isTaskCompleted = false)
+            it.copy(
+                isExecuting = true, isThinkingActive = true, isTaskCompleted = false,
+                replyPromptId = null, isStreamingBurst = false
+            )
         }
 
         // 合帧窗口来自设置项 stream_emit_interval_ms：每轮开场重读一次，
         // 于是设置页调完不必杀进程，下一轮就按新窗口合帧
-        throttle.updateInterval(gateway.displayPreferences().streamEmitIntervalMs.toLong())
-        throttle.updateCharsPerEmitThreshold(gateway.displayPreferences().streamEmitChars)
+        turnDisplay = gateway.displayPreferences()
+        throttle.updateInterval(turnDisplay.streamEmitIntervalMs.toLong())
+        throttle.updateCharsPerEmitThreshold(turnDisplay.streamEmitChars)
         // 新一轮从空基线起算：首帧立即可见，突发判定不看上一轮的残留文本
+        discardTrailingUpdate()
         throttle.reset()
-        _uiState.update { it.copy(isStreamingBurst = false) }
+
 
         val previousJob = executionJob
         val myEpoch = ++executionEpoch
@@ -264,6 +347,65 @@ class ChatViewModel(
         return true
     }
 
+    // 取消使 dispatcher 的最终回调过期，不能再等它把思考计时停下来。
+    private fun List<ConversationBlock>.freezeStream(): List<ConversationBlock> {
+        if (none { (it is ConversationBlock.Thought && it.isStreaming) ||
+                (it is ConversationBlock.Text && it.isStreaming) }) return this
+        val now = System.currentTimeMillis()
+        return map { block ->
+            when {
+                block is ConversationBlock.Thought && block.isStreaming ->
+                    block.copy(isStreaming = false, durationMs = ThoughtDuration.between(block.startedAtMs, now))
+                block is ConversationBlock.Text && block.isStreaming -> block.copy(isStreaming = false)
+                else -> block
+            }
+        }
+    }
+
+    private fun ChatUiState.freezeActiveStream(): ChatUiState {
+        val frozen = blocks.freezeStream()
+        return withThought(null, null).copy(
+            agentState = agentState.copy(conversationBlocks = frozen, isThinking = false),
+            sessions = if (frozen === blocks) sessions else sessions.map {
+                if (it.id == activeSessionId) it.copy(conversationBlocks = frozen) else it
+            }
+        )
+    }
+
+    /** 等待、真实摘要、正文共用一张卡。点过的胶囊始终以用户选择为准。 */
+    private fun ChatUiState.withThought(
+        waitingFor: String?,
+        live: ConversationBlock.Thought?
+    ): ChatUiState {
+        val liveKey = live?.let(CapsuleKeys::of)
+        val pending = waitingFor?.let { id ->
+            pendingThought ?: ConversationBlock.Thought(
+                id = "waiting:$id", reasoning = "", isStreaming = true, startedAtMs = System.currentTimeMillis()
+            )
+        }
+        val oldKey = pendingThought?.let(CapsuleKeys::of)
+        var expanded = expandedCapsules
+        var foldKey = autoFoldKey
+        if (oldKey != null && pending == null) expanded = expanded - oldKey
+        if (foldKey != null && liveKey != foldKey) {
+            expanded = expanded - foldKey
+            foldKey = null
+        }
+        if (liveKey != null && live.id != blocks.lastOrNull()?.id) {
+            if (oldKey != null && pendingThoughtTouched) {
+                if (oldKey in expandedCapsules) expanded = expanded + liveKey
+            } else if (turnDisplay.autoExpandThought) {
+                expanded = expanded + liveKey
+                if (turnDisplay.foldThought) foldKey = liveKey
+            }
+        }
+        if (expanded === expandedCapsules && pending === pendingThought && foldKey == autoFoldKey) return this
+        return copy(
+            expandedCapsules = expanded, autoFoldKey = foldKey,
+            pendingThought = pending, pendingThoughtTouched = pending != null && pendingThoughtTouched
+        )
+    }
+
     /** 停止：取消引擎执行 + 拒绝挂起审批 + 放开审批闩锁。 */
     fun stopAgent() {
         // 决策锁：塌缩动画期间"放行"已经生效，停止键不允许再把它改写成拒绝
@@ -273,10 +415,9 @@ class ChatViewModel(
         // 停止键必须立刻闭麦：正文停了、声音还在念上一段，用户会以为没停下来
         replySpeaker?.stop()
         cancelExecutionJob()
-        pendingContinuation?.resume(false)
-        pendingContinuation = null
+        pendingContinuation.getAndSet(null)?.let { if (it.isActive) it.resume(false) }
         _uiState.update {
-            it.copy(
+            it.freezeActiveStream().copy(
                 // 挂起项必须跟停止一起清：底栏强制展开、浮层文案与滑块风险都读它，
                 // 留着等于"按了停止，审批还在等一个永远不会来的结论"。
                 pendingApproval = null,
@@ -303,6 +444,7 @@ class ChatViewModel(
      * 不能同步 join：这两个方法都在 UI 线程上被直接调用，阻塞会把界面卡死。
      */
     private fun cancelExecutionJob() {
+        discardTrailingUpdate()
         val job = executionJob ?: return
         job.cancel()
         workScope.launch { job.cancelAndJoin() }
@@ -321,37 +463,74 @@ class ChatViewModel(
      * 流式回调的唯一落点：逐 token 提交等于每来一个字就重排整列正文，只按节拍提交；
      * 终态（一轮结束 / 报错）强制落地，绝不能被节流窗口挡掉。
      */
-    private fun onAgentStateUpdate(newState: AgentExecutionState, updatedTitle: String, epoch: Long) {
+    @Synchronized
+    private fun onAgentStateUpdate(
+        newState: AgentExecutionState, updatedTitle: String, epoch: Long, flush: Boolean = false
+    ) {
         // 取消之后一律不落地。cancel() 只是给 job 打标记，send() 收尾时的那次回调要等调度器
         // 把取消处理完才回来 —— 它晚于取消到达，join 也拦不住（回调在 job 结束之前执行）。
         // 所以取消的那一刻就让这一轮的 epoch 作废，旧轮回调在入口被丢弃：
         // 停止后的正文、标题、完成标记不再被旧一轮改写。
-        if (epoch != executionEpoch || epoch == cancelledEpoch) return
+        if (epoch != executionEpoch || epoch == cancelledEpoch || !_uiState.value.isExecuting) return
+        val blocks = if (newState.isFinished) newState.conversationBlocks.freezeStream()
+            else newState.conversationBlocks
+        val previousBlock = _uiState.value.blocks.lastOrNull()
+        val last = blocks.lastOrNull()
+        val prompt = (last as? ConversationBlock.Text)?.takeIf { it.isUser }
+        val waitingFor = prompt?.id?.takeIf {
+            turnDisplay.showThoughtChain && newState.isThinking && !newState.isFinished &&
+                !newState.isExecutingTool && newState.errorMessage.isNullOrBlank()
+        }
+        val live = (last as? ConversationBlock.Thought)?.takeIf { it.isStreaming }
+        // 只合并同一段正在增长的文字。换块、光标停止、工具状态和终态都立即可见。
+        val sameStream = (live != null && previousBlock is ConversationBlock.Thought &&
+            previousBlock.isStreaming && live.id == previousBlock.id) ||
+            (last is ConversationBlock.Text && last.isStreaming && previousBlock is ConversationBlock.Text &&
+                previousBlock.isStreaming && last.id == previousBlock.id)
+        val now = uptimeMs()
+        val tail = StreamingTail.of(blocks)
         val emitNow = throttle.accept(
-            newText = StreamingTail.of(newState.conversationBlocks),
-            nowMs = uptimeMs(),
-            force = newState.isFinished
+            newText = tail,
+            nowMs = now,
+            force = flush || newState.isFinished || !sameStream || tail.isEmpty()
         )
-
-        _uiState.update { current ->
-            current.copy(
-                isThinkingActive = current.isExecuting && !newState.isFinished &&
-                    (newState.isThinking || newState.isExecutingTool)
-            )
+        // 一扇合帧窗口只设一次截止时间。网络停顿时也要显示该窗口的最后一包。
+        if (emitNow) {
+            discardTrailingUpdate()
+        } else {
+            trailingUpdate = { onAgentStateUpdate(newState, updatedTitle, epoch, flush = true) }
+            if (trailingJob == null) {
+                val waitMs = (throttle.currentIntervalMs - (now - throttle.lastEmitMs)).coerceAtLeast(1L)
+                trailingJob = workScope.launch {
+                    delay(waitMs)
+                    synchronized(this@ChatViewModel) {
+                        if (trailingJob !== coroutineContext[Job]) return@synchronized
+                        val deliver = trailingUpdate
+                        trailingJob = null
+                        trailingUpdate = null
+                        deliver?.invoke()
+                    }
+                }
+            }
         }
 
         if (emitNow) {
-            val history = gateway.snapshotHistory()
+            val history = if (sameStream && !newState.isFinished) null else gateway.snapshotHistory()
             _uiState.update { current ->
-                current.copy(
+                if (epoch != executionEpoch || epoch == cancelledEpoch || !current.isExecuting) return@update current
+                current.withThought(waitingFor, live).copy(
+                    replyPromptId = prompt?.id ?: current.replyPromptId,
+                    isThinkingActive = !newState.isFinished && (newState.isExecutingTool ||
+                        (newState.isThinking && !(last is ConversationBlock.Text && !last.isUser))),
                     isStreamingBurst = throttle.isBurst,
-                    agentState = newState,
+                    agentState = if (blocks === newState.conversationBlocks) newState
+                        else newState.copy(conversationBlocks = blocks),
                     sessions = current.sessions.map { session ->
                         if (session.id == current.activeSessionId) {
                             session.copy(
                                 title = updatedTitle,
-                                conversationBlocks = newState.conversationBlocks,
-                                history = history
+                                conversationBlocks = blocks,
+                                history = history ?: session.history
                             )
                         } else {
                             session
@@ -386,7 +565,13 @@ class ChatViewModel(
         val display = gateway.displayPreferences()
         val text = ReplySpeech.spokenText(display.autoSpeakReplies, blocks) ?: return
         val speaker = replySpeaker ?: ReplySpeaker(getApplication<Application>()).also { replySpeaker = it }
-        speaker.speak(text, display.ttsSpeechRate, display.ttsVolume, display.ttsQueueMode)
+        speaker.speak(
+            text = text,
+            speechRate = display.ttsSpeechRate,
+            volume = display.ttsVolume,
+            queueMode = display.ttsQueueMode,
+            interruptMode = display.ttsInterruptMode,
+        )
     }
 
     // ======================== 胶囊展开态 ========================
@@ -396,7 +581,13 @@ class ChatViewModel(
      * 键与 block id 一对一，因此增量的重写不会把展开态冲掉。
      */
     fun toggleCapsule(key: String) {
-        _uiState.update { it.copy(expandedCapsules = CapsuleExpansion.toggle(it.expandedCapsules, key)) }
+        _uiState.update {
+            it.copy(
+                expandedCapsules = CapsuleExpansion.toggle(it.expandedCapsules, key),
+                autoFoldKey = it.autoFoldKey?.takeUnless { auto -> auto == key },
+                pendingThoughtTouched = it.pendingThoughtTouched || it.pendingThought?.let(CapsuleKeys::of) == key
+            )
+        }
     }
 
     // ======================== 审批 ========================
@@ -409,8 +600,7 @@ class ChatViewModel(
      * `triggerAgent` 都在入口静默 return false，输入框的文本还会被清掉，现场毫无线索。
      */
     private suspend fun awaitApprovalDecision(toolName: String, risk: RiskAssessment): Boolean {
-        val stale = pendingContinuation
-        pendingContinuation = null
+        val stale = pendingContinuation.getAndSet(null)
         stale?.let { if (it.isActive) it.resume(false) }
 
         _uiState.update {
@@ -426,10 +616,10 @@ class ChatViewModel(
             )
         }
         suspend fun awaitDecision(): Boolean = suspendCancellableCoroutine { continuation ->
-            pendingContinuation = continuation
+            val previous = pendingContinuation.getAndSet(continuation)
+            previous?.let { if (it.isActive) it.resume(false) }
             continuation.invokeOnCancellation {
-                if (pendingContinuation === continuation) {
-                    pendingContinuation = null
+                if (pendingContinuation.compareAndSet(continuation, null)) {
                     _uiState.update {
                         it.copy(
                             isApprovalCollapsing = false,
@@ -447,7 +637,7 @@ class ChatViewModel(
         }
         if (decision == null) {
             // 超时 = 拒绝：先把挂起态收干净，再把"没人应答"说出来，界面不许停在审批态
-            pendingContinuation = null
+            pendingContinuation.getAndSet(null)
             _uiState.update {
                 it.copy(
                     pendingApproval = null,
@@ -463,17 +653,16 @@ class ChatViewModel(
 
     /** 放行：先播塌缩动画，动画走完才把结论交回 Agent。 */
     fun approvePending() {
-        if (pendingContinuation == null || _uiState.value.isApprovalCollapsing) return
+        val approved = pendingContinuation.get() ?: return
+        if (_uiState.value.isApprovalCollapsing) return
         // 钉住这一次点击对应的那一份续体。塌缩动画（[approvalCollapseMs]）走完前，这期间审批可能
-        // 已经超时（按拒绝交回）、被停止，或者引擎已经就地发起了下一条审批；收尾时若还去读字段，
-        // 这个"放行"就会悄悄交给下一条工具调用 —— 主人没点过的那条命令被自动批准。
-        val approved = pendingContinuation
+        // 已经超时（按拒绝交回）、被停止，或者引擎已经就地发起了下一条审批；收尾时通过 compareAndSet 原子抢占，
+        // 绝不重复恢复或误交下一条工具调用。
         _uiState.update { it.copy(isApprovalCollapsing = true) }
         workScope.launch {
             delay(approvalCollapseMs)
             // 已经不是当时那一条了：这次放行随超时/取消一起作废，不交回任何结论、不写任何状态
-            if (pendingContinuation !== approved) return@launch
-            pendingContinuation = null
+            if (!pendingContinuation.compareAndSet(approved, null)) return@launch
             _uiState.update {
                 it.copy(
                     isApprovalCollapsing = false,
@@ -481,7 +670,7 @@ class ChatViewModel(
                     pendingApproval = null
                 )
             }
-            if (approved != null && approved.isActive) {
+            if (approved.isActive) {
                 approved.resume(true)
             }
         }
@@ -494,7 +683,7 @@ class ChatViewModel(
      */
     fun approvePendingAndRemember() {
         val pending = _uiState.value.pendingApproval
-        if (pendingContinuation == null || _uiState.value.isApprovalCollapsing) return
+        if (pendingContinuation.get() == null || _uiState.value.isApprovalCollapsing) return
         // 键就取 [ApprovalRememberPolicy] 的那一个：写进 allowlist 的字符串与 AgentDispatcher
         // 下次命中判定读的字符串同源，中间不再有第二套归一化。
         val key = ApprovalRememberPolicy.keyOf(pending?.risk)
@@ -512,10 +701,9 @@ class ChatViewModel(
         // （危险命令被真正拒绝，与用户刚才的操作相反）。锁用已有的塌缩状态，不新增字段。
         if (_uiState.value.isApprovalCollapsing) return
         // 与放行同一条顺序：先摘状态与续体再交回结论，否则引擎就地发起的下一次审批会被这里抹掉。
-        val answered = pendingContinuation
-        pendingContinuation = null
+        val answered = pendingContinuation.getAndSet(null)
         _uiState.update { it.copy(bottomBlockMode = BottomBlockMode.IDLE, pendingApproval = null) }
-        answered?.resume(false)
+        answered?.let { if (it.isActive) it.resume(false) }
     }
 
     /** 审批滑块进度：0=拒绝，1=放行，由底栏回调驱动点阵着色。 */
@@ -528,13 +716,14 @@ class ChatViewModel(
     private fun abortActiveExecutionForSessionSwitch() {
         val st = _uiState.value
         if (st.isExecuting || st.pendingApproval != null || executionJob?.isActive == true) {
+            cancelledEpoch = executionEpoch
             executionEpoch += 1
             gateway.stop()
+            replySpeaker?.stop()
             cancelExecutionJob()
-            pendingContinuation?.resume(false)
-            pendingContinuation = null
+            pendingContinuation.getAndSet(null)?.let { if (it.isActive) it.resume(false) }
             _uiState.update {
-                it.copy(
+                it.freezeActiveStream().copy(
                     pendingApproval = null,
                     // 同上：审批作废时塌缩闩锁必须一起放开
                     isApprovalCollapsing = false,
@@ -554,6 +743,7 @@ class ChatViewModel(
         _uiState.update {
             it.copy(
                 activeSessionId = id,
+                replyPromptId = null,
                 agentState = it.agentState.copy(
                     conversationBlocks = target.conversationBlocks,
                     isFinished = true,
@@ -581,6 +771,7 @@ class ChatViewModel(
             it.copy(
                 sessions = listOf(newSession) + it.sessions,
                 activeSessionId = newSession.id,
+                replyPromptId = null,
                 agentState = AgentExecutionState(
                     prompt = "新对话就绪",
                     conversationBlocks = newSession.conversationBlocks,
@@ -629,32 +820,45 @@ class ChatViewModel(
             return
         }
         compactJob = workScope.launch {
-            try {
-                val compacted = gateway.compactNow()
-                if (compacted) {
-                    val compactedHistory = gateway.snapshotHistory()
-                    _uiState.update { current ->
-                        current.copy(
-                            sessions = current.sessions.map { session ->
-                                if (session.id == current.activeSessionId) {
-                                    session.copy(history = compactedHistory)
-                                } else {
-                                    session
-                                }
-                            }
-                        )
-                    }
-                    showNotice(R.string.ui_compact_success, isError = false)
-                } else {
-                    showNotice(R.string.ui_compact_skipped, isError = false)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                val reason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
-                showNotice(R.string.ui_compact_failed, isError = true, args = listOf(reason))
-            }
+            performCompactNow()
         }
+    }
+
+    /** 供网页控制台同步调用的上下文压缩入口：复用同一忙碌保护与状态更新逻辑。 */
+    suspend fun compactNowForConsole(): Boolean {
+        if (_uiState.value.isExecuting || compactJob?.isActive == true) {
+            showNotice(R.string.ui_compact_busy, isError = false)
+            return false
+        }
+        return performCompactNow()
+    }
+
+    private suspend fun performCompactNow(): Boolean = try {
+        val compacted = gateway.compactNow()
+        if (compacted) {
+            val compactedHistory = gateway.snapshotHistory()
+            _uiState.update { current ->
+                current.copy(
+                    sessions = current.sessions.map { session ->
+                        if (session.id == current.activeSessionId) {
+                            session.copy(history = compactedHistory)
+                        } else {
+                            session
+                        }
+                    }
+                )
+            }
+            showNotice(R.string.ui_compact_success, isError = false)
+        } else {
+            showNotice(R.string.ui_compact_skipped, isError = false)
+        }
+        compacted
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        val reason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+        showNotice(R.string.ui_compact_failed, isError = true, args = listOf(reason))
+        false
     }
 
     private fun observePhoneDraftInbox() {
@@ -693,6 +897,10 @@ class ChatViewModel(
 
     /** 提交草稿：屏幕按钮与输入法 Action 键共用同一条路径。 */
     fun submitDraft() {
+        if (_uiState.value.isExecuting) {
+            showNotice(R.string.ui_send_busy, isError = false)
+            return
+        }
         val afterSubmit = _uiState.value.draft.reduce(TextInputEvent.Submit)
         _uiState.update { it.copy(draft = afterSubmit) }
         afterSubmit.lastSent?.let { triggerAgent(it, afterSubmit.lastSentImages) }

@@ -30,6 +30,54 @@ class SettingsModelAndMemoryFlowTest {
     private lateinit var context: Context
     private lateinit var store: SettingsStore
 
+    @Test fun readingOptionsPersistAndFoldOnlyAppliesToAutoExpansion() {
+        val original = store.snapshot()
+        assertTrue(original.followReply && original.autoExpandThought && original.foldThought)
+        assertEquals(3, original.barHideSeconds)
+        store.applyToggle(SettingsKey.AUTO_EXPAND_THOUGHT, false)
+        store.applyToggle(SettingsKey.FOLLOW_REPLY, false)
+        store.applyNumber(SettingsKey.BAR_HIDE_SECONDS, 5f)
+        val updated = store.snapshot()
+        assertFalse(updated.autoExpandThought)
+        assertFalse(updated.followReply)
+        assertFalse(buildSettingsSections(updated).itemOf(SettingsKey.FOLD_THOUGHT)!!.enabled)
+        assertEquals(5_000L, AgentPreferences(context).bottomBarAutoHideMs)
+        store.applyNumber(SettingsKey.BAR_HIDE_SECONDS, 10f)
+        assertEquals(8, store.snapshot().barHideSeconds)
+        store.applyToggle(SettingsKey.AUTO_EXPAND_THOUGHT, true)
+        store.applyToggle(SettingsKey.FOLD_THOUGHT, false)
+        assertFalse(store.snapshot().foldThought)
+    }
+
+    @Test
+    fun replayKeepsTheFirstViewingCredit() {
+        val prefs = AgentPreferences(context)
+        assertFalse(prefs.hasWatchedIntro)
+        prefs.hasCompletedOnboarding = true
+        assertTrue(store.replayOnboarding())
+        assertFalse(prefs.hasCompletedOnboarding)
+        assertTrue(AgentPreferences(context).hasWatchedIntro)
+    }
+
+    @Test
+    fun reviewChoicesPersistWithoutChangingTheSandbox() {
+        val prefs = AgentPreferences(context)
+        val sandbox = prefs.sandboxLevel
+        val tools = buildSettingsSections(store.snapshot()).first { it.id == SettingsSectionId.TOOLS }
+        val modes = tools.items.firstOrNull { it.key.name == "SECURITY_MODE" }
+        assertNotNull(modes)
+        val choice = modes!!.control as SettingControl.Choice
+        assertEquals(listOf("NOVICE", "STANDARD", "EXPERT"), choice.options.map { it.value })
+        for (mode in listOf("EXPERT", "NOVICE", "invalid")) {
+            store.applyChoice(modes.key, mode)
+            assertEquals(if (mode == "invalid") "NOVICE" else mode, AgentPreferences(context).securityMode.name)
+        }
+        val policy = tools.items.first { it.key.name == "APPROVAL_POLICY" }
+        store.applyChoice(policy.key, "ALWAYS")
+        assertEquals("ALWAYS", prefs.toolApprovalPolicy.name)
+        assertEquals(sandbox, prefs.sandboxLevel)
+    }
+
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext<Application>()

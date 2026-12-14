@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.lifecycle.lifecycleScope
 import android.view.WindowManager
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -13,6 +14,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
+import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import com.example.myapplication.presentation.RotaryBus
@@ -297,28 +299,12 @@ class MainActivity : ComponentActivity() {
     // create() 是单例工厂，重复调用安全；start()/stop() 幂等，端口被占会自动回退 8081/8082。
     private val consoleServer by lazy { ConsoleServer.create(applicationContext) }
     private val toolRegistry by lazy {
-        AgentToolRegistry(applicationContext).apply {
+        val appContext = applicationContext
+        AgentToolRegistry(appContext).apply {
             // 闹钟/倒计时要把 intent 交给系统时钟应用：startActivity 必须在主线程，
-            // 而工具体在 IO 线程，用一个 2 秒上限的 latch 把真实的 ActivityNotFound/Security 原文带回去，
-            // 超时就报超时 —— 不谎报成功。
-            onLaunchIntent = { intent -> launchFromMainThread(intent) }
+            // 通过 WeakReference<ComponentActivity> + ApplicationContext 兜底，避免配置重建后 toolRegistry 泄漏旧 Activity。
+            onLaunchIntent = { intent -> IntentLaunchBridge.launch(appContext, intent) }
         }
-    }
-
-    /** 把 intent 交给系统界面；返回 null = 已派发，非 null = 失败原因原文。 */
-    private fun launchFromMainThread(intent: Intent): String? {
-        val latch = CountDownLatch(1)
-        var failure: String? = null
-        Handler(Looper.getMainLooper()).post {
-            failure = try {
-                startActivity(intent)
-                null
-            } catch (e: Exception) {
-                e.javaClass.simpleName + ": " + (e.localizedMessage ?: "启动失败")
-            }
-            latch.countDown()
-        }
-        return if (latch.await(2, TimeUnit.SECONDS)) failure else "main thread timeout"
     }
     // 按键判据的持有者：按下计时与"已投递"标记只活在这里，语义见 GestureKeyResolver 的三条不变量。
     private val gestureKeyResolver = GestureKeyResolver()
@@ -380,6 +366,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        IntentLaunchBridge.attach(this)
         window.decorView.setBackgroundColor(android.graphics.Color.BLACK)
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
         // Keep-screen-on only while the app is actually working: an always-on screen plus a
@@ -493,6 +480,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        IntentLaunchBridge.detach(this)
         // 待结算的双击窗口跟着 Activity 一起作废，不留给已经没人收的 Handler
         gestureWindowHandler.removeCallbacksAndMessages(null)
         // 不在这里 stop：前台服务自理，用户从设置页关闭开关时才停
@@ -517,6 +505,43 @@ class MainActivity : ComponentActivity() {
         if (!prompt.isNullOrBlank()) {
             // 每次 intent 递增序号：同文本的新 intent 也能再触发，重组则不会重复触发
             externalPromptState.value = ExternalPrompt(seq = ++externalPromptSeq, text = prompt)
+        }
+    }
+
+    private object IntentLaunchBridge {
+        @Volatile
+        private var hostActivityRef: WeakReference<ComponentActivity> = WeakReference(null)
+        private val mainHandler = Handler(Looper.getMainLooper())
+
+        fun attach(activity: ComponentActivity) {
+            hostActivityRef = WeakReference(activity)
+        }
+
+        fun detach(activity: ComponentActivity) {
+            if (hostActivityRef.get() === activity) {
+                hostActivityRef = WeakReference(null)
+            }
+        }
+
+        fun launch(appContext: Context, intent: Intent): String? {
+            val latch = CountDownLatch(1)
+            var failure: String? = null
+            mainHandler.post {
+                failure = try {
+                    val host = hostActivityRef.get()?.takeUnless { it.isFinishing || it.isDestroyed }
+                    if (host != null) {
+                        host.startActivity(intent)
+                    } else {
+                        val fallbackIntent = Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        appContext.startActivity(fallbackIntent)
+                    }
+                    null
+                } catch (e: Exception) {
+                    e.javaClass.simpleName + ": " + (e.localizedMessage ?: "启动失败")
+                }
+                latch.countDown()
+            }
+            return if (latch.await(2, TimeUnit.SECONDS)) failure else "main thread timeout"
         }
     }
 }

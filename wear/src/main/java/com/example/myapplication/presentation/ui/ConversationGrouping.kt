@@ -79,7 +79,8 @@ data class ToolVisualMeta(
 object ConversationGrouping {
     fun groupBlocks(
         blocks: List<ConversationBlock>,
-        activeUserPrompts: Set<String> = emptySet()
+        activeUserPrompts: Set<String> = emptySet(),
+        pendingThought: ConversationBlock.Thought? = null
     ): List<RenderableConversationItem> {
         if (blocks.isEmpty()) return emptyList()
 
@@ -88,7 +89,9 @@ object ConversationGrouping {
 
         fun flushAssistant() {
             if (currentAssistantBlocks.isNotEmpty()) {
-                val key = currentAssistantBlocks.first().id
+                // 同一个提问的等待、摘要、正文锚定同一条目，首包不替换整张卡。
+                val prompt = result.lastOrNull() as? RenderableConversationItem.UserPrompt
+                val key = prompt?.let { "reply:" + it.block.id } ?: currentAssistantBlocks.first().id
                 result.add(RenderableConversationItem.AssistantTurn(key, currentAssistantBlocks.toList()))
                 currentAssistantBlocks = mutableListOf()
             }
@@ -102,6 +105,10 @@ object ConversationGrouping {
             } else {
                 currentAssistantBlocks.add(block)
             }
+        }
+        if (pendingThought != null && currentAssistantBlocks.isEmpty() &&
+            result.lastOrNull() is RenderableConversationItem.UserPrompt) {
+            currentAssistantBlocks.add(pendingThought)
         }
         flushAssistant()
 

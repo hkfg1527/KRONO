@@ -191,7 +191,19 @@
     <string name="settings_section_mcp">MCP</string>
     <string name="settings_section_generation">Generation</string>
     <string name="settings_section_context">Context</string>
-    <string name="settings_section_tools">Tools</string>
+    <string name="settings_section_tools">Tools &amp; safety</string>
+    <string name="settings_review_level">Safety review</string>
+    <string name="settings_review_always_hint">Always ask overrides the review level.</string>
+    <string name="settings_review_never_hint">Normal review is off. Choose risk-based review first.</string>
+    <string name="settings_review_hint">Standard allows low risk. Expert also allows actions not flagged dangerous.</string>
+    <string name="settings_review_strict">Strict · Ask each time</string>
+    <string name="settings_review_standard">Standard · Low risk</string>
+    <string name="settings_review_expert">Expert · Fewer prompts</string>
+    <string name="settings_review_policy">Tool approvals</string>
+    <string name="settings_review_policy_hint">Privileged actions have separate checks.</string>
+    <string name="settings_review_always">Always ask</string>
+    <string name="settings_review_risk">Risk-based</string>
+    <string name="settings_review_never">Normal review off</string>
     <string name="settings_section_voice">Voice</string>
     <string name="settings_section_appearance">Look &amp; feel</string>
     <string name="settings_section_memory">Memory &amp; prompt</string>
@@ -337,6 +349,11 @@
     <string name="settings_row_fetch_models">Fetch models</string>
     <string name="settings_summary_fetch_models">Query /models from the current endpoint</string>
     <string name="settings_row_model_config">Model tuning</string>
+    <string name="settings_row_model_alias">Model nickname</string>
+    <string name="settings_summary_model_alias">Display only. Clear to show the API model ID.</string>
+    <string name="settings_row_model_effort_value">Custom effort</string>
+    <string name="settings_summary_model_effort_value">Current model only, e.g. max or ultra_max. Enable thinking. Clear to use presets.</string>
+    <string name="settings_text_error_model_value">Max 48 characters. For effort use letters, digits, spaces, dots, hyphens or underscores.</string>
     <string name="settings_summary_model_config">Per-model capabilities and sampling overrides</string>
     <string name="settings_row_font_scale">Font size</string>
     <string name="settings_summary_font_scale">Scale text across the watch UI</string>
@@ -398,4 +415,127 @@
     <!-- 重看新手引导：引导页原本只在首启渲染，没有这条入口就再也看不到 -->
     <string name="settings_row_replay_onboarding">Replay onboarding</string>
     <string name="settings_summary_replay_onboarding">Shows the first-run walkthrough again; connection and API settings are untouched</string>
+    <string name="settings_row_auto_expand_thought">Expand reasoning</string>
+    <string name="settings_summary_auto_expand_thought">Open when the first summary arrives</string>
+    <string name="settings_row_fold_thought">Fold when done</string>
+    <string name="settings_summary_fold_thought">Leave manually opened summaries expanded</string>
+    <string name="settings_row_follow_reply">Follow replies</string>
+    <string name="settings_summary_follow_reply">Pause while you read earlier messages</string>
+    <string name="settings_row_bar_hide_seconds">Hide bar after</string>
+    <string name="settings_summary_bar_hide_seconds">Starts when scrolling dims the bar. Tap to restore.</string>
+    <string name="settings_model_reset_global">Follow global (%1$s)</string>
+    <string name="settings_model_error_wifi_only">Wi-Fi is required by Settings</string>
+
+    <!-- Phase 3: Watch power-user settings -->
+    <string name="settings_unit_ms">%1$s ms</string>
+    <string name="settings_unit_dp">%1$s dp</string>
+    <string name="settings_unit_chars">%1$s ch</string>
+    <string name="settings_text_error_proxy">Must start with http://, https:// or socks5:// (or empty)</string>
+    <string name="settings_text_error_headers">Enter a JSON object or lines like Header: value</string>
+
+    <string name="settings_row_model_protocol">API protocol</string>
+    <string name="settings_summary_model_protocol">Wire format used for the active model</string>
+    <string name="settings_protocol_openai">OpenAI Chat</string>
+    <string name="settings_protocol_responses">OpenAI Responses</string>
+    <string name="settings_protocol_anthropic">Anthropic Messages</string>
+    <string name="settings_protocol_gemini">Google Gemini</string>
+    <string name="settings_protocol_azure">Azure OpenAI</string>
+
+    <string name="settings_row_retry_backoff">Retry backoff</string>
+    <string name="settings_summary_retry_backoff">Initial delay before retrying failed requests</string>
+    <string name="settings_row_proxy_url">Network proxy</string>
+    <string name="settings_summary_proxy_url">HTTP or SOCKS5 proxy URL; leave empty for direct</string>
+    <string name="settings_row_custom_headers">Custom headers</string>
+    <string name="settings_summary_custom_headers">Extra HTTP headers sent on every API call</string>
+    <string name="settings_row_net_diag">Network check</string>
+    <string name="settings_summary_net_diag">Run DNS, TCP, TLS and endpoint checks now</string>
+    <string name="settings_row_net_diag_timeout">Check timeout</string>
+    <string name="settings_summary_net_diag_timeout">Per-probe socket timeout during network check</string>
+    <string name="settings_net_diag_running">Running checks…</string>
+    <string name="settings_net_diag_ok">All %1$d checks OK</string>
+    <string name="settings_net_diag_issues">%1$d issue(s) of %2$d</string>
+    <string name="settings_net_diag_failed">Check failed</string>
+
+    <string name="settings_row_mcp_max_pages">MCP tool pages</string>
+    <string name="settings_summary_mcp_max_pages">Max pagination pages fetched per tools/list</string>
+    <string name="settings_row_mcp_headers">MCP headers</string>
+    <string name="settings_summary_mcp_headers">Custom auth or tenant headers for MCP requests</string>
+    <string name="settings_row_mcp_disabled_tools">Disabled MCP tools</string>
+    <string name="settings_summary_mcp_disabled_tools">Comma-separated or JSON list of MCP tool names</string>
+
+    <string name="settings_row_provider_search">Provider web search</string>
+    <string name="settings_summary_provider_search">Let the model vendor execute web search directly</string>
+    <string name="settings_row_image_detail">Image detail</string>
+    <string name="settings_summary_image_detail">Resolution tier for multimodal vision inputs</string>
+    <string name="settings_image_detail_auto">Auto</string>
+    <string name="settings_image_detail_low">Low</string>
+    <string name="settings_image_detail_high">High</string>
+    <string name="settings_row_stream_interval">Stream cadence</string>
+    <string name="settings_summary_stream_interval">UI coalescing interval while streaming</string>
+    <string name="settings_row_stream_chars">Burst threshold</string>
+    <string name="settings_summary_stream_chars">Char jump per packet treated as burst</string>
+
+    <string name="settings_row_context_window">Context window</string>
+    <string name="settings_summary_context_window">Token budget before auto-compaction triggers</string>
+    <string name="settings_row_keep_last_turns">Keep recent turns</string>
+    <string name="settings_summary_keep_last_turns">Tail turns always kept intact during compaction</string>
+    <string name="settings_row_compact_strategy">Compaction mode</string>
+    <string name="settings_summary_compact_strategy">Summarize old history or trim cleanly</string>
+    <string name="settings_compact_summary">AI summary</string>
+    <string name="settings_compact_trim">Trim oldest</string>
+    <string name="settings_row_summary_model">Summary model</string>
+    <string name="settings_summary_summary_model">Optional smaller model dedicated to compaction</string>
+
+    <string name="settings_row_sandbox_level">Sandbox level</string>
+    <string name="settings_summary_sandbox_level">File and system access cap for shell tools</string>
+    <string name="settings_sandbox_readonly">Read-only</string>
+    <string name="settings_sandbox_workspace">Workspace</string>
+    <string name="settings_sandbox_full">Full</string>
+    <string name="settings_row_tool_matrix_density">Matrix density tool</string>
+    <string name="settings_row_tool_power_mode">Power mode tool</string>
+    <string name="settings_row_parallel_tools">Parallel tool calls</string>
+    <string name="settings_summary_parallel_tools">Allow multiple tool invocations per model turn</string>
+    <string name="settings_row_max_agent_steps">Max steps per turn</string>
+    <string name="settings_summary_max_agent_steps">Hard cap on chained tool calls per prompt</string>
+    <string name="settings_row_idle_spin_stop">Idle spin breaker</string>
+    <string name="settings_summary_idle_spin_stop">Stop after repeated identical tool calls</string>
+    <string name="settings_row_tool_result_chars">Tool output cap</string>
+    <string name="settings_summary_tool_result_chars">Max characters returned per tool execution</string>
+    <string name="settings_row_shell_timeout">Shell timeout</string>
+    <string name="settings_summary_shell_timeout">Default timeout for privileged shell commands</string>
+    <string name="settings_row_allow_threshold">Approval threshold</string>
+    <string name="settings_summary_allow_threshold">Slide distance required to approve risky tools</string>
+    <string name="settings_row_subagent_enabled">Sub-agent</string>
+    <string name="settings_summary_subagent_enabled">Delegate isolated tasks in Expert mode</string>
+    <string name="settings_row_subagent_max_depth">Sub-agent depth</string>
+    <string name="settings_summary_subagent_max_depth">0 disables delegation; 1 allows one nested level</string>
+    <string name="settings_row_subagent_spin">Sub-agent spin cap</string>
+    <string name="settings_summary_subagent_spin">Repeated call limit inside sub-agent loops</string>
+
+    <string name="settings_row_asr_provider">ASR engine</string>
+    <string name="settings_summary_asr_provider">System recognizer or Baidu short-speech API</string>
+    <string name="settings_asr_system">System</string>
+    <string name="settings_asr_baidu">Baidu</string>
+    <string name="settings_row_asr_live">Live transcript</string>
+    <string name="settings_summary_asr_live">Stream partial voice words while listening</string>
+    <string name="settings_row_baidu_ak">Baidu API key</string>
+    <string name="settings_summary_baidu_ak">Stored only on watch for Baidu ASR</string>
+    <string name="settings_row_baidu_sk">Baidu secret key</string>
+    <string name="settings_summary_baidu_sk">Stored only on watch for Baidu ASR</string>
+
+    <string name="settings_row_matrix_spacing">Matrix spacing</string>
+    <string name="settings_summary_matrix_spacing">Voxel dot grid spacing on chat background</string>
+    <string name="settings_row_gesture_long_press">Long-press action</string>
+    <string name="settings_row_gesture_double_tap">Double-tap action</string>
+    <string name="settings_row_side_key_short">Side key short</string>
+    <string name="settings_row_side_key_long">Side key long</string>
+    <string name="settings_summary_hardware_action">Action triggered on chat screen shortcut</string>
+    <string name="settings_gesture_none">None</string>
+    <string name="settings_gesture_stop">Stop reply</string>
+    <string name="settings_gesture_switch_model">Next model</string>
+    <string name="settings_gesture_forget_shell">Forget shell list</string>
+
+    <string name="settings_row_prompt_preset">Prompt preset</string>
+    <string name="settings_summary_prompt_preset">Active role template appended to system prompt</string>
+    <string name="settings_prompt_preset_none">None (default)</string>
 </resources>

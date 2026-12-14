@@ -25,9 +25,11 @@ import androidx.compose.ui.platform.LocalContext
 import com.example.myapplication.agent.AgentPreferences
 import com.example.myapplication.agent.SettingsChangeBus
 import com.example.myapplication.agent.AgentToolRegistry
+import com.example.myapplication.agent.remote.ConsoleBridge
 import com.example.myapplication.presentation.ChatViewModel
 import com.example.myapplication.presentation.ExternalPrompt
 import com.example.myapplication.presentation.ui.OnboardingScreen
+import com.example.myapplication.presentation.ui.scroll.LocalRotaryGain
 import com.example.myapplication.presentation.ui.settings.LocalAnimationsEnabled
 import com.example.myapplication.presentation.ui.settings.SettingsHost
 import com.example.myapplication.presentation.ui.settings.SettingsSectionId
@@ -86,10 +88,18 @@ fun WearAgentApp(
         if (settingsRevision > 0L) {
             liveSpacingDp = preferences.matrixSpacingDp
             viewModel.syncCompactMode(preferences.compactMode)
+            viewModel.pruneExpiredSessionsAsync()
             // 「重看新手引导」把"已看过"置回 false 后必须跟着切屏：currentScreen 是 remember
             // 首启读一次的快照，不在这里改就得杀进程才看得到引导页。
             // 引导页自己收尾时会把它置回 true，那一跳不会再触发切屏。
             if (!preferences.hasCompletedOnboarding) currentScreen = AppScreen.ONBOARDING
+        }
+    }
+
+    DisposableEffect(viewModel) {
+        ConsoleBridge.onCompactNow = { viewModel.compactNowForConsole() }
+        onDispose {
+            ConsoleBridge.onCompactNow = null
         }
     }
 
@@ -106,12 +116,14 @@ fun WearAgentApp(
         }
     }
 
-    // 动画开关必须包住三个屏幕：之前只包 MAIN，设置页与引导页拿不到这个 local，
-    // 「关掉动效」在它们身上完全无效（设置页的逐行进场、引导页的粒子呼吸都照跑）。
+    // 动画开关与表冠增益必须包住三个屏幕：之前只包 MAIN，设置页与引导页拿不到这些 local。
     CompositionLocalProvider(
         LocalAnimationsEnabled provides remember(settingsRevision) {
             preferences.animationsEnabled
-        }
+        },
+        LocalRotaryGain provides remember(settingsRevision) {
+            preferences.rotaryScrollGain
+        },
     ) {
         WearMaterialTheme {
         Box(

@@ -403,8 +403,8 @@ class LongTermMemoryWriteTest {
                 .contains("initSystemMessage()")
         )
         assertTrue(
-            "条数统计必须与写入方共用同一条解析规则",
-            source.contains("fun getMemoryFactCount(): Int = memory.facts().size")
+            "条数统计必须与写入方共用同一条解析规则（同时计入结构化条目）",
+            source.contains("fun getMemoryFactCount(): Int = memory.facts().size + memory.listEntries().size")
         )
     }
 

@@ -94,4 +94,10 @@ class ConversationFollowPolicyTest {
         assertEquals(4, ConversationFollowPolicy.listItemCount(itemCount = 3, errorBannerVisible = true))
         assertEquals(1, ConversationFollowPolicy.listItemCount(itemCount = 0, errorBannerVisible = true))
     }
+
+    @Test fun cameraTracksOnlyOverflowAndYieldsToReader() {
+        assertEquals(0, ConversationFollowPolicy.tailDelta(200, 232, false))
+        assertEquals(38, ConversationFollowPolicy.tailDelta(270, 232, false))
+        assertEquals(0, ConversationFollowPolicy.tailDelta(270, 232, true))
+    }
 }

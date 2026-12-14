@@ -27,7 +27,7 @@ class BottomBarPresenceWiringGuardTest {
     @Test
     fun everyPresenceEventHasExactlyOneDispatchPoint() {
         assertEquals("滚动事件只许一处投递（用户滚动收集器）", 1, occurrences(chat, "PresenceEvent.Scroll("))
-        assertEquals("空闲探测只许一处投递（250ms 循环里那一处）", 1, occurrences(chat, "PresenceEvent.Idle("))
+        assertEquals("首次变淡后只许一处定时收起", 1, occurrences(chat, "PresenceEvent.Idle("))
         assertEquals("新一轮只许一处投递（activeTurnKey 的 LaunchedEffect）", 1, occurrences(chat, "PresenceEvent.TurnStart("))
         assertEquals("内容结尾可见只许一处投递（isContentEndVisible 收集器）", 1, occurrences(chat, "PresenceEvent.ReachedBottom("))
         assertEquals("轻触收起态小白条只许一处投递（onUserExpand 回调）", 1, occurrences(chat, "PresenceEvent.TapStrip("))
@@ -44,15 +44,15 @@ class BottomBarPresenceWiringGuardTest {
 
         val idleBody = enclosingBody(chat, "PresenceEvent.Idle(", "LaunchedEffect(")
         assertTrue(
-            "空闲探测必须是一个带 delay 的循环（一次性投递判不出'停顿超过 2s'）",
-            idleBody.contains("delay(") && idleBody.contains("while"),
+            "以首次变淡时间定时，点击或到底后 collectLatest 必须取消旧任务",
+            idleBody.contains("snapshotFlow { presence.value.fadedAtMs }") &&
+                idleBody.contains("collectLatest") && idleBody.contains("delay(") &&
+                idleBody.contains("collapseAfterMs"),
         )
-        assertTrue(
-            "空闲探测必须按状态里自己的 lastScrollAtMs + idleResetMs 算'到点没'再投 Idle：" +
-                "每 250ms 盲投一次，reducer 的短停顿分支会把观测点一路前移，" +
-                "2001ms 的停顿永远量不出来（alpha 会永久停在 55%、累计永不归零）",
-            idleBody.contains("lastScrollAtMs") && idleBody.contains("idleResetMs"),
-        )
+        assertFalse("不许恢复周期轮询或按最后滚动重排到期时间",
+            idleBody.contains("while") || idleBody.contains("lastScrollAtMs") || idleBody.contains("idleResetMs"))
+        assertTrue("返回设置须重读用户当前的自动收起延时",
+            chat.contains("SettingsChangeBus.revision") && chat.contains("preferences.bottomBarAutoHideMs"))
 
         val turnBody = enclosingBody(chat, "PresenceEvent.TurnStart(", "LaunchedEffect(")
         assertTrue("新一轮投递必须挂在 activeTurnKey 那个 LaunchedEffect 里", turnBody.contains("activeTurnKey"))
@@ -100,14 +100,24 @@ class BottomBarPresenceWiringGuardTest {
     }
 
     @Test
-    fun touchScrollingKeepsTickingInsteadOfCountingOnlyTheGestureStart() {
-        val scrollBody = enclosingBody(chat, "PresenceEvent.Scroll(", "LaunchedEffect(")
-        assertTrue(
-            "手指拖动期间 listState.isScrollInProgress 只翻转一次（按下那一帧），若只在翻转时投一次 Scroll，" +
-                "一次长按拖动累计恒为 0ms —— 变淡与 3 秒收起在手指上永远不触发（表冠一格一个事件，不受影响）。" +
-                "必须在滚动进行中按节拍续投。",
-            scrollBody.contains("delay(") && scrollBody.contains("while"),
-        )
+    fun aShortGestureStartsOneTimerAndTheMainKeyRestoresBrightnessAtPress() {
+        val scrolling = enclosingBody(chat, "PresenceEvent.Scroll(", "LaunchedEffect(")
+        assertTrue("单次手指或表冠手势即可触发，不得等到第二次滚动",
+            scrolling.contains("listState.isScrollInProgress") && scrolling.contains("listState.canScrollForward"))
+        assertFalse("定时器独立运行，不需要周期滚动采样续期",
+            scrolling.contains("delay(") || scrolling.contains("while ("))
+        assertTrue("主键尚未收起时的按下同样取消旧计时",
+            Regex("""onUserExpand\(\)\s+isOrbPressed = true""").containsMatchIn(block))
+    }
+
+    @Test
+    fun theTransparentPartOfTheBottomBarDoesNotInterceptTheList() {
+        assertTrue("外侧横滑必须在聊天页的父容器上观察，透明区域继续命中列表",
+            chat.contains(".observeBottomWingSwipe("))
+        assertFalse("底部不再整行拦截触摸", block.contains(".pointerInput(isBusy, mode, isSplitExpanded, isCollapsedNow)"))
+        val swipe = enclosingBody(block, "isHorizontalDrag = true", "pointerInput(")
+        assertTrue("仅限下方两翼范围", swipe.contains("IdleBlockHeight") && swipe.contains("Wear.Size.Orb"))
+        assertTrue("竖滑与点击不得被底栏外侧消费", swipe.contains("if (isHorizontalDrag) change.consume()"))
     }
 
     // ================= 2. AutoCollapse 本轮不接线 =================

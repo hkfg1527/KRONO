@@ -51,13 +51,20 @@ class BottomBarLiquidWiringGuardTest {
     @Test
     fun userGesturesGoThroughTheCollapseGate() {
         // 2026-12-12 口径变更：主键"下滑收起"整体删除（手势与回调一起删），
-        // 收起改由滚动累计（BottomBarPresence）与轮末闸（BottomBarCollapseGate）驱动。
+        // 收起只由连续滚动驱动，新回合首次滑动不能短路计时。
         // 这两条断言从"必须调用"翻成"必须不存在"——方向反了，但对"不许有下滑收起"
         // 这件事是更严的约束：多一处就红。
         assertFalse("主键下滑收起已删除：界面不许再走主动收起", chat.contains("BottomBarCollapseGate.onUserCollapse"))
         assertFalse("底栏块不许再有下滑收起回调", block.contains("onUserCollapse"))
-        assertTrue(chat.contains("BottomBarCollapseGate.onUserExpand"))
-        assertTrue(chat.contains("BottomBarCollapseGate.onUserScroll"))
+        assertTrue(chat.contains("dispatchPresence(PresenceEvent.TapStrip("))
+        assertFalse(chat.contains("BottomBarCollapseGate.onUserExpand"))
+        assertFalse(chat.contains("BottomBarCollapseGate.onUserScroll"))
+        assertTrue(chat.contains("dispatchPresence(PresenceEvent.Scroll("))
+        // 最后一条仍在视口内时，底部留白也可以滚动，主键必须立刻响应。
+        assertTrue(chat.contains("listState.canScrollForward && !forceExpandedNow"))
+        assertFalse(chat.contains("userScrolledAway && !forceExpandedNow"))
+        assertTrue(chat.contains("if (!canScrollForward)"))
+        assertTrue(chat.contains("!isContentEndVisible(listState, itemCountNow)"))
         assertTrue("小白条轻触必须调用主动展开", block.contains("onUserExpand()"))
     }
 

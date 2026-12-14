@@ -19,6 +19,15 @@ import kotlin.math.sqrt
  */
 internal object WingLiquidMotion {
 
+    // 只在双翼停稳、液桥完全透明时做一次预备动作。归白结束前回到原位。
+    fun retractPulse(progress: Float, phase: Float): Float {
+        if (progress < 1f - WingMotionGate.ProgressEpsilon) return 0f
+        return smoothstep(0f, 0.5f, phase) * (1f - smoothstep(0.5f, 1f - RetractMergeTone, phase))
+    }
+
+    const val RetractOutsetDp = 1.8f
+    const val RetractGrowth = 0.065f
+
     /** 落定后翼面描边淡入；飞行中翼面没有描边。 */
     fun surfaceAlpha(progress: Float, tone: Float = 1f): Float =
         smoothstep(0.94f, 1f, progress) * smoothstep(0.55f, 0.95f, tone)

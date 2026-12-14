@@ -123,11 +123,16 @@ class AgentRepository(
         autoSpeakReplies = preferences.autoSpeakReplies,
         asrLiveTranscript = preferences.asrLiveTranscript,
         streamEmitIntervalMs = preferences.streamEmitIntervalMs,
-            streamEmitChars = preferences.streamEmitChars,
+        streamEmitChars = preferences.streamEmitChars,
         ttsSpeechRate = preferences.ttsSpeechRate,
         ttsVolume = preferences.ttsVolume,
         ttsQueueMode = preferences.ttsQueueMode,
-        visionEnabled = preferences.visionEnabled
+        visionEnabled = preferences.visionEnabled,
+        showThoughtChain = preferences.showThoughtChain,
+        autoExpandThought = preferences.autoExpandThought,
+        foldThought = preferences.foldThought,
+        sessionRetentionDays = preferences.sessionRetentionDays,
+        ttsInterruptMode = preferences.ttsInterruptMode,
     )
 
     override fun registeredTools(): List<ToolDefinition> = dispatcher.getRegisteredTools()

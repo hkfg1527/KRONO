@@ -8,15 +8,23 @@ import com.example.myapplication.BuildConfig
 import com.example.myapplication.R
 import com.example.myapplication.agent.AgentPreferences
 import com.example.myapplication.agent.ApiProtocol
+import com.example.myapplication.agent.GestureAction
 import com.example.myapplication.agent.ModelCapabilityResolver
 import com.example.myapplication.agent.ModelConfig
 import com.example.myapplication.agent.ModelConfigCodec
+import com.example.myapplication.agent.PromptPresetPolicy
 import com.example.myapplication.agent.ReasoningEffort
 import com.example.myapplication.agent.ReplyStyle
+import com.example.myapplication.agent.SandboxLevel
 import com.example.myapplication.agent.SettingsChangeBus
 import com.example.myapplication.agent.TtsQueueMode
 import com.example.myapplication.agent.contract.AgentMemory
 import com.example.myapplication.agent.contract.MemoryEntry
+import com.example.myapplication.agent.net.DiagnosticSummaryFormatter
+import com.example.myapplication.agent.net.DiagnosticTimeouts
+import com.example.myapplication.agent.net.NetworkDiagnosisStore
+import com.example.myapplication.agent.net.NetworkDiagnostics
+import com.example.myapplication.agent.remote.ConsoleJson
 import com.example.myapplication.agent.remote.ConsoleServer
 import com.example.myapplication.agent.remote.ConsoleTokenStore
 import com.example.myapplication.appearance.SettingsStyle
@@ -53,12 +61,16 @@ class SettingsStore(context: Context) {
     @Volatile
     private var lastDiagStatus: String = ""
 
+    @Volatile
+    private var lastNetDiagStatus: String = ""
+
     /** 仓库 -> 快照。密钥只读"是否已设置"，**不读原文**。 */
     fun snapshot(): SettingsValues {
         val facts = consoleFacts()
         val profileBook = prefs.providerProfiles()
         val currentModelId = prefs.modelName
-        val modelConfig = ModelConfigCodec.decode(prefs.modelConfigsJson).findById(currentModelId)
+        val configs = ModelConfigCodec.decode(prefs.modelConfigsJson)
+        val modelConfig = configs.findById(currentModelId)
         val resolvedCaps = ModelCapabilityResolver.resolve(currentModelId, modelConfig)
         val effectiveEffort = modelConfig?.reasoningEffortOverride
             ?: ReasoningEffort.fromStored(prefs.reasoningEffort)
@@ -66,10 +78,26 @@ class SettingsStore(context: Context) {
         val fontScaleTier = FontScaleTier.nearest(appearanceStore.fontScale())
         val accentPreset = appearanceStore.accent()?.let { AccentPreset.of(it).name } ?: MONET_PRESET
         val memoryCount = AgentMemory(appContext).listEntries().size
+        val disabledMcpList = runCatching {
+            val raw = prefs.mcpDisabledToolsJson.trim()
+            if (raw.isEmpty() || raw == "[]") "" else {
+                val wrapped = ConsoleJson.parseObject("{\"items\":$raw}")
+                (wrapped?.get("items") as? List<*>)
+                    ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                    ?.joinToString(", ")
+                    .orEmpty()
+            }
+        }.getOrDefault("")
+        val presetOptions = PromptPresetPolicy.listPresets(prefs.promptPresetsJson).map { (id, name) ->
+            ChoiceOption(value = id, label = name)
+        }
         return SettingsValues(
             baseUrl = prefs.baseUrl,
             apiKeySet = prefs.apiKey.isNotEmpty(),
             modelName = currentModelId,
+            modelAliases = configs.configs.filter { it.displayName.isNotBlank() && it.displayName != it.id }
+                .associate { it.id.lowercase() to it.displayName },
+            modelEffortValue = modelConfig?.customReasoningEffort.orEmpty(),
             modelOptions = ModelCatalog
                 .entriesFromCache(prefs.cachedRemoteModels, prefs.modelCatalogFromRemote)
                 .map { it.id },
@@ -87,11 +115,17 @@ class SettingsStore(context: Context) {
             replyStyle = ReplyStyle.fromStored(prefs.replyStyle),
             defaultThinking = prefs.defaultThinkingEnabled,
             showThoughtChain = prefs.showThoughtChain,
+            autoExpandThought = prefs.autoExpandThought,
+            foldThought = prefs.foldThought,
+            followReply = prefs.followReply,
+            barHideSeconds = (prefs.bottomBarAutoHideMs / 1000f).roundToInt(),
             visionEnabled = prefs.visionEnabled,
             maxContextTurns = prefs.maxContextTurns,
             stream = prefs.streamMode,
             autoCompress = prefs.autoCompressContext,
             compressThreshold = prefs.historyCompressThreshold,
+            securityMode = prefs.securityMode.name,
+            approvalPolicy = prefs.toolApprovalPolicy.storageKey,
             toolDeviceStatus = prefs.toolDeviceStatusEnabled,
             toolVibrate = prefs.toolVibrateEnabled,
             toolWeather = prefs.toolWeatherEnabled,
@@ -129,6 +163,46 @@ class SettingsStore(context: Context) {
             sessionRetentionDays = prefs.sessionRetentionDays,
             ttsInterrupt = prefs.ttsInterruptMode,
             diagExportStatus = lastDiagStatus,
+            modelProtocol = modelConfig?.protocol ?: ApiProtocol.OPENAI_CHAT,
+            retryBackoffMs = prefs.retryBackoffMs,
+            proxyUrl = prefs.proxyUrl,
+            customHeadersSet = prefs.customHeadersJson.trim().let { it.isNotEmpty() && it != "{}" },
+            netDiagStatus = lastNetDiagStatus,
+            netDiagTimeoutMs = prefs.netDiagTimeoutMs,
+            mcpMaxToolPages = prefs.mcpMaxToolPages,
+            mcpHeadersSet = prefs.mcpHeadersJson.trim().let { it.isNotEmpty() && it != "{}" },
+            mcpDisabledToolsDisplay = disabledMcpList,
+            providerManagedSearch = prefs.providerManagedSearchEnabled,
+            imageDetail = prefs.imageDetail,
+            streamEmitIntervalMs = prefs.streamEmitIntervalMs,
+            streamEmitChars = prefs.streamEmitChars,
+            contextWindowTokens = prefs.contextWindowTokens,
+            keepLastTurns = prefs.keepLastTurns,
+            compactStrategy = prefs.compactStrategy,
+            summaryModel = prefs.summaryModel,
+            sandboxLevel = prefs.sandboxLevel,
+            toolMatrixDensity = prefs.toolMatrixDensityEnabled,
+            toolPowerMode = prefs.toolPowerModeEnabled,
+            parallelToolCalls = prefs.parallelToolCalls,
+            maxAgentSteps = prefs.maxAgentSteps,
+            idleSpinStopAfter = prefs.idleSpinStopAfter,
+            toolResultMaxChars = prefs.toolResultMaxChars,
+            shellTimeoutSeconds = (prefs.shellCommandTimeoutMs / 1000L).toInt(),
+            approvalAllowThreshold = prefs.approvalAllowThreshold,
+            subAgentEnabled = prefs.subAgentEnabled,
+            subagentMaxDepth = prefs.subagentMaxDepth,
+            subagentIdleSpinLimit = prefs.subagentIdleSpinLimit,
+            asrProvider = prefs.asrProvider,
+            asrLiveTranscript = prefs.asrLiveTranscript,
+            baiduApiKeySet = prefs.baiduApiKey.isNotEmpty(),
+            baiduSecretKeySet = prefs.baiduSecretKey.isNotEmpty(),
+            matrixSpacingDp = prefs.matrixSpacingDp,
+            gestureLongPress = prefs.longPressAction,
+            gestureDoubleTap = prefs.doubleTapAction,
+            sideKeyShort = prefs.sideKeyShortAction,
+            sideKeyLong = prefs.sideKeyLongAction,
+            activePromptPresetId = prefs.activePromptPresetId,
+            promptPresetOptions = presetOptions,
         )
     }
 
@@ -173,6 +247,9 @@ class SettingsStore(context: Context) {
             SettingsKey.MCP_ENABLED -> prefs.isMcpEnabled = on
             SettingsKey.DEFAULT_THINKING -> prefs.defaultThinkingEnabled = on
             SettingsKey.THOUGHT_CHAIN -> prefs.showThoughtChain = on
+            SettingsKey.AUTO_EXPAND_THOUGHT -> prefs.autoExpandThought = on
+            SettingsKey.FOLD_THOUGHT -> prefs.foldThought = on
+            SettingsKey.FOLLOW_REPLY -> prefs.followReply = on
             SettingsKey.VISION_ENABLED -> prefs.visionEnabled = on
             SettingsKey.STREAM -> prefs.streamMode = on
             SettingsKey.AUTO_COMPRESS -> prefs.autoCompressContext = on
@@ -188,6 +265,12 @@ class SettingsStore(context: Context) {
             SettingsKey.ANIMATIONS -> prefs.animationsEnabled = on
             SettingsKey.COMPACT -> prefs.compactMode = on
             SettingsKey.MEMORY_ENABLED -> prefs.memoryEnabled = on
+            SettingsKey.PROVIDER_SEARCH -> prefs.providerManagedSearchEnabled = on
+            SettingsKey.TOOL_MATRIX_DENSITY -> prefs.toolMatrixDensityEnabled = on
+            SettingsKey.TOOL_POWER_MODE -> prefs.toolPowerModeEnabled = on
+            SettingsKey.PARALLEL_TOOL_CALLS -> prefs.parallelToolCalls = on
+            SettingsKey.SUBAGENT_ENABLED -> prefs.subAgentEnabled = on
+            SettingsKey.ASR_LIVE_TRANSCRIPT -> prefs.asrLiveTranscript = on
             // 其余键不是开关：调用方按控件类型分发，走到这里说明键与控件不一致
             else -> return
         }
@@ -197,6 +280,7 @@ class SettingsStore(context: Context) {
     fun applyNumber(key: SettingsKey, value: Float) {
         when (key) {
             SettingsKey.TIMEOUT -> prefs.requestTimeoutSeconds = value.roundToInt()
+            SettingsKey.BAR_HIDE_SECONDS -> prefs.bottomBarAutoHideMs = value.roundToInt() * 1000L
             SettingsKey.REQUEST_RETRIES -> prefs.requestRetries = value.roundToInt()
             SettingsKey.TEMPERATURE -> prefs.temperature = value
             SettingsKey.TOP_P -> prefs.samplingTopP = value
@@ -206,6 +290,21 @@ class SettingsStore(context: Context) {
             SettingsKey.TTS_RATE -> prefs.ttsSpeechRate = value
             SettingsKey.TTS_VOLUME -> prefs.ttsVolume = value
             SettingsKey.ROTARY_GAIN -> prefs.rotaryScrollGain = value
+            SettingsKey.RETRY_BACKOFF_MS -> prefs.retryBackoffMs = value.roundToInt()
+            SettingsKey.NET_DIAG_TIMEOUT_MS -> prefs.netDiagTimeoutMs = value.roundToInt()
+            SettingsKey.MCP_MAX_TOOL_PAGES -> prefs.mcpMaxToolPages = value.roundToInt()
+            SettingsKey.STREAM_EMIT_INTERVAL_MS -> prefs.streamEmitIntervalMs = value.roundToInt()
+            SettingsKey.STREAM_EMIT_CHARS -> prefs.streamEmitChars = value.roundToInt()
+            SettingsKey.KEEP_LAST_TURNS -> prefs.keepLastTurns = value.roundToInt()
+            SettingsKey.MAX_AGENT_STEPS -> prefs.maxAgentSteps = value.roundToInt()
+            SettingsKey.IDLE_SPIN_STOP_AFTER -> prefs.idleSpinStopAfter = value.roundToInt()
+            SettingsKey.TOOL_RESULT_MAX_CHARS -> prefs.toolResultMaxChars = value.roundToInt()
+            SettingsKey.SHELL_TIMEOUT_SECONDS ->
+                prefs.shellCommandTimeoutMs = (value.roundToInt().coerceIn(5, 120) * 1000L)
+            SettingsKey.APPROVAL_ALLOW_THRESHOLD -> prefs.approvalAllowThreshold = value
+            SettingsKey.SUBAGENT_MAX_DEPTH -> prefs.subagentMaxDepth = value.roundToInt()
+            SettingsKey.SUBAGENT_IDLE_SPIN_LIMIT -> prefs.subagentIdleSpinLimit = value.roundToInt()
+            SettingsKey.MATRIX_SPACING_DP -> prefs.matrixSpacingDp = value.coerceIn(4f, 32f)
             else -> return
         }
         SettingsChangeBus.bump()
@@ -220,7 +319,37 @@ class SettingsStore(context: Context) {
         when (key) {
             SettingsKey.BASE_URL -> prefs.baseUrl = text.trim()
             SettingsKey.API_KEY -> prefs.apiKey = text.trim()
+            SettingsKey.MODEL_ALIAS, SettingsKey.MODEL_EFFORT_VALUE -> {
+                if (validateSettingText(key, text) != null) return
+                val id = prefs.modelName.trim()
+                val config = ModelConfigCodec.decode(prefs.modelConfigsJson).findById(id) ?: ModelConfig(id)
+                val next = if (key == SettingsKey.MODEL_ALIAS) {
+                    config.copy(displayName = text.trim().ifEmpty { id })
+                } else {
+                    config.copy(customReasoningEffort = ModelConfigCodec.customEffort(text))
+                }
+                saveModelConfig(next)
+                return
+            }
             SettingsKey.MCP_ENDPOINT -> prefs.mcpEndpoint = text.trim()
+            SettingsKey.PROXY_URL -> prefs.proxyUrl = text.trim()
+            SettingsKey.CUSTOM_HEADERS -> {
+                val json = parseHeadersInput(text) ?: return
+                prefs.customHeadersJson = json
+            }
+            SettingsKey.MCP_HEADERS -> {
+                val json = parseHeadersInput(text) ?: return
+                prefs.mcpHeadersJson = json
+            }
+            SettingsKey.MCP_DISABLED_TOOLS -> {
+                prefs.mcpDisabledToolsJson = parseDisabledToolsInput(text)
+            }
+            SettingsKey.SUMMARY_MODEL -> {
+                if (validateSettingText(key, text) != null) return
+                prefs.summaryModel = text.trim()
+            }
+            SettingsKey.BAIDU_API_KEY -> prefs.baiduApiKey = text.trim()
+            SettingsKey.BAIDU_SECRET_KEY -> prefs.baiduSecretKey = text.trim()
             // 系统提示词保留原样（首尾空白是用户排版的一部分），只拒空白串
             SettingsKey.SYSTEM_PROMPT -> prefs.customSystemPrompt = if (text.isBlank()) "" else text
             else -> return
@@ -234,7 +363,20 @@ class SettingsStore(context: Context) {
                 applyProviderProfile(value)
                 return
             }
+            SettingsKey.SECURITY_MODE -> prefs.securityMode =
+                com.example.myapplication.agent.contract.SecurityMode.entries.firstOrNull { it.name == value } ?: return
+            SettingsKey.APPROVAL_POLICY -> prefs.toolApprovalPolicy =
+                com.example.myapplication.agent.ToolApprovalPolicy.entries.firstOrNull {
+                    it.storageKey == value
+                } ?: return
             SettingsKey.MODEL -> prefs.modelName = value
+            SettingsKey.MODEL_PROTOCOL -> {
+                val id = prefs.modelName.trim()
+                if (id.isEmpty()) return
+                val existing = ModelConfigCodec.decode(prefs.modelConfigsJson).findById(id) ?: ModelConfig(id)
+                saveModelConfig(existing.copy(protocol = ModelConfigCodec.parseProtocol(value)))
+                return
+            }
             SettingsKey.REASONING_EFFORT -> prefs.reasoningEffort = ReasoningEffort.fromStored(value).name
             SettingsKey.REPLY_STYLE -> prefs.replyStyle = ReplyStyle.fromStored(value).storageKey
             SettingsKey.TTS_QUEUE -> prefs.ttsQueueMode = TtsQueueMode.fromStorage(value)
@@ -245,6 +387,32 @@ class SettingsStore(context: Context) {
             // 会话保留天数存天数本身（"0"/"7"/"30"/"90"）；不在四档里的值退回"不清理"
             SettingsKey.SESSION_RETENTION_DAYS ->
                 prefs.sessionRetentionDays = SessionRetention.fromStorage(value).days
+            SettingsKey.IMAGE_DETAIL -> {
+                val detail = value.trim().lowercase()
+                if (detail !in listOf("auto", "low", "high")) return
+                prefs.imageDetail = detail
+            }
+            SettingsKey.CONTEXT_WINDOW_TOKENS -> {
+                val tokens = value.trim().toIntOrNull() ?: return
+                prefs.contextWindowTokens = tokens
+            }
+            SettingsKey.COMPACT_STRATEGY -> {
+                val strategy = value.trim().lowercase()
+                if (strategy != "summary" && strategy != "trim") return
+                prefs.compactStrategy = strategy
+            }
+            SettingsKey.SANDBOX_LEVEL ->
+                prefs.sandboxLevel = SandboxLevel.fromStorage(value)
+            SettingsKey.ASR_PROVIDER -> {
+                val provider = value.trim().uppercase()
+                if (provider != "SYSTEM" && provider != "BAIDU") return
+                prefs.asrProvider = provider
+            }
+            SettingsKey.GESTURE_LONG_PRESS -> prefs.longPressAction = GestureAction.fromStorage(value)
+            SettingsKey.GESTURE_DOUBLE_TAP -> prefs.doubleTapAction = GestureAction.fromStorage(value)
+            SettingsKey.SIDE_KEY_SHORT -> prefs.sideKeyShortAction = GestureAction.fromStorage(value)
+            SettingsKey.SIDE_KEY_LONG -> prefs.sideKeyLongAction = GestureAction.fromStorage(value)
+            SettingsKey.ACTIVE_PROMPT_PRESET -> prefs.activePromptPresetId = value.trim()
             SettingsKey.STYLE -> {
                 val style = SettingsStyle.fromStorage(value)
                 // 走外观层而不是直接写仓库：WearAppearance 是运行时镜像，不跟着写就会停在旧风格
@@ -312,6 +480,19 @@ class SettingsStore(context: Context) {
         saveModelConfig(merged)
     }
 
+    /** 保存或重置当前激活模型的单模型温度 / Top-P 覆盖值；传 null 表示跟随全局设置。 */
+    fun saveModelNumberOverride(key: SettingsKey, value: Float?, modelId: String = prefs.modelName) {
+        val id = modelId.trim()
+        if (id.isEmpty()) return
+        val existing = ModelConfigCodec.decode(prefs.modelConfigsJson).findById(id) ?: ModelConfig(id = id)
+        val merged = when (key) {
+            SettingsKey.TEMPERATURE -> existing.copy(temperatureOverride = value?.toDouble())
+            SettingsKey.TOP_P -> existing.copy(topPOverride = value?.toDouble())
+            else -> return
+        }
+        saveModelConfig(merged)
+    }
+
     /** 追加自定义模型 ID 并与现有列表合并去重（忽略空白与大小写重复）。 */
     fun addCustomModel(modelId: String): Boolean {
         val trimmed = modelId.trim()
@@ -327,9 +508,16 @@ class SettingsStore(context: Context) {
 
     /** 从当前配置的接口拉取远端模型列表并刷新缓存与远端来源标记。 */
     internal suspend fun fetchRemoteModels(
-        fetcher: ModelCatalogFetcher = ModelCatalogFetcher(),
+        fetcher: ModelCatalogFetcher? = null,
     ): ModelFetchOutcome {
-        val outcome = fetcher.fetch(prefs.baseUrl, prefs.apiKey)
+        val resolvedFetcher = fetcher ?: ModelCatalogFetcher(
+            wifiAllowedSource = {
+                !prefs.wifiOnlyRequests || com.example.myapplication.agent.net.NetworkGate.hasWifiNetwork(appContext)
+            },
+            proxyUrlSource = { com.example.myapplication.agent.activeProxyUrl(prefs) },
+            customHeadersSource = { com.example.myapplication.agent.mergedCustomHeaders(prefs) },
+        )
+        val outcome = resolvedFetcher.fetch(prefs.baseUrl, prefs.apiKey)
         when (outcome) {
             is ModelFetchOutcome.Success -> {
                 val merged = ModelCatalog.merge(outcome.modelIds, emptyList()).map { it.id }
@@ -395,7 +583,7 @@ class SettingsStore(context: Context) {
             heapMaxMb = runtime.maxMemory() / bytesPerMb,
             heapUsedMb = (runtime.totalMemory() - runtime.freeMemory()) / bytesPerMb,
             modelName = prefs.modelName,
-            recentLogLines = emptyList(),
+            recentLogLines = DiagnosticLogBuffer.recentLines(DIAG_LOG_TAIL_LIMIT),
         )
     }
 
@@ -406,6 +594,7 @@ class SettingsStore(context: Context) {
      * 想再看一次只能清应用数据（会连连接配置一起清掉）。返回是否已置回。
      */
     fun replayOnboarding(): Boolean {
+        if (prefs.hasCompletedOnboarding) prefs.hasWatchedIntro = true
         prefs.hasCompletedOnboarding = false
         SettingsChangeBus.bump()
         return !prefs.hasCompletedOnboarding
@@ -417,9 +606,7 @@ class SettingsStore(context: Context) {
         prefs.applyProviderProfile(profileId) ?: return false
         val targetModel = profile.modelName.trim()
         if (targetModel.isNotEmpty()) {
-            val mappedProtocol = ApiProtocol.values()
-                .firstOrNull { it.name.equals(profile.apiProtocol.trim(), ignoreCase = true) }
-                ?: ApiProtocol.OPENAI_CHAT
+            val mappedProtocol = ModelConfigCodec.parseProtocol(profile.apiProtocol)
             val book = ModelConfigCodec.decode(prefs.modelConfigsJson)
             val existing = book.findById(targetModel)
             if (existing != null || mappedProtocol != ApiProtocol.OPENAI_CHAT) {
@@ -471,6 +658,30 @@ class SettingsStore(context: Context) {
         val removed = AgentMemory(appContext).deleteEntry(id)
         if (removed) SettingsChangeBus.bump()
         return removed
+    }
+
+    /** 一键运行 9 项网络自检并刷新状态摘要（供 M3E 与终端共用）。 */
+    suspend fun runNetworkDiagnostics(): String = try {
+        val results = NetworkDiagnostics(
+            context = appContext,
+            baseUrl = { prefs.baseUrl },
+            timeouts = DiagnosticTimeouts.of(prefs.netDiagTimeoutMs),
+        ).run()
+        val (issues, line) = DiagnosticSummaryFormatter.summarize(results)
+        NetworkDiagnosisStore(appContext).save(issues, System.currentTimeMillis())
+        val label = if (issues == 0) {
+            appContext.getString(R.string.settings_net_diag_ok, results.size)
+        } else {
+            appContext.getString(R.string.settings_net_diag_issues, issues, results.size)
+        }
+        lastNetDiagStatus = label
+        "$label\n$line"
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        val failed = appContext.getString(R.string.settings_net_diag_failed)
+        lastNetDiagStatus = failed
+        failed
     }
 
     /** 仅清空长期记忆内容，保留接口/密钥/模型等全部连接与偏好设置。 */

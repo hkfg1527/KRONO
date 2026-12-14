@@ -2,14 +2,21 @@ package com.example.myapplication.agent.remote
 
 import com.example.myapplication.agent.AgentLoopPolicy
 import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.GestureAction
 import com.example.myapplication.agent.ReasoningEffort
 import com.example.myapplication.agent.ReplyStyle
+import com.example.myapplication.agent.ShellPolicy
 import com.example.myapplication.appearance.SettingsStyle
 import com.example.myapplication.agent.SandboxLevel
 import com.example.myapplication.agent.ToolApprovalPolicy
 import com.example.myapplication.agent.TtsQueueMode
 import com.example.myapplication.agent.contract.SecurityMode
+import com.example.myapplication.agent.net.DiagnosticTimeouts
+import com.example.myapplication.presentation.ui.StreamingThrottle
+import com.example.myapplication.presentation.ui.settings.ClockFormat
 import com.example.myapplication.presentation.ui.settings.HapticAmplitude
+import com.example.myapplication.presentation.ui.settings.SessionRetention
+import com.example.myapplication.presentation.ui.settings.TtsInterruptMode
 import com.example.myapplication.voice.AsrProviderId
 
 /** settings 字段的值类型，决定写入口的类型校验分支。 */
@@ -191,12 +198,73 @@ object ConsoleFields {
         ConsoleField("toolRulesJson", ConsoleFieldType.STRING),
         ConsoleField("mcpHeadersJson", ConsoleFieldType.STRING),
         ConsoleField("mcpDisabledToolsJson", ConsoleFieldType.STRING),
+        ConsoleField("customHeaders", ConsoleFieldType.STRING, structured = true),
+        ConsoleField("proxyUrl", ConsoleFieldType.STRING),
         ConsoleField("promptPresetsJson", ConsoleFieldType.STRING),
         ConsoleField("activePromptPresetId", ConsoleFieldType.STRING),
         ConsoleField("subagentMaxDepth", ConsoleFieldType.INT, min = 0.0, max = 1.0),
         ConsoleField("subagentIdleSpinLimit", ConsoleFieldType.INT, min = 2.0, max = 8.0),
         ConsoleField("imageDetail", ConsoleFieldType.ENUM, allowed = listOf("auto", "low", "high")),
         ConsoleField("parallelToolCalls", ConsoleFieldType.BOOLEAN),
+        ConsoleField("autoExpandThought", ConsoleFieldType.BOOLEAN),
+        ConsoleField("foldThought", ConsoleFieldType.BOOLEAN),
+        ConsoleField("followReply", ConsoleFieldType.BOOLEAN),
+        ConsoleField(
+            "bottomBarAutoHideMs",
+            ConsoleFieldType.INT,
+            min = AgentPreferences.MIN_BOTTOM_BAR_AUTO_HIDE_MS.toDouble(),
+            max = AgentPreferences.MAX_BOTTOM_BAR_AUTO_HIDE_MS.toDouble(),
+        ),
+        ConsoleField("clockFormat", ConsoleFieldType.ENUM, allowed = ClockFormat.entries.map { it.name }),
+        ConsoleField(
+            "sessionRetentionDays",
+            ConsoleFieldType.INT,
+            allowed = SessionRetention.entries.map { it.days.toString() },
+            min = 0.0,
+            max = 90.0,
+        ),
+        ConsoleField("ttsInterruptMode", ConsoleFieldType.ENUM, allowed = TtsInterruptMode.entries.map { it.name }),
+        ConsoleField(
+            "streamEmitIntervalMs",
+            ConsoleFieldType.INT,
+            min = AgentPreferences.MinStreamEmitIntervalMs.toDouble(),
+            max = AgentPreferences.MaxStreamEmitIntervalMs.toDouble(),
+        ),
+        ConsoleField(
+            "streamEmitChars",
+            ConsoleFieldType.INT,
+            min = StreamingThrottle.MIN_STREAM_EMIT_CHARS.toDouble(),
+            max = StreamingThrottle.MAX_STREAM_EMIT_CHARS.toDouble(),
+        ),
+        ConsoleField("mcpMaxToolPages", ConsoleFieldType.INT, min = 1.0, max = 10.0),
+        ConsoleField(
+            "toolResultMaxChars",
+            ConsoleFieldType.INT,
+            min = AgentPreferences.MIN_TOOL_RESULT_CHARS.toDouble(),
+            max = AgentPreferences.MAX_TOOL_RESULT_CHARS.toDouble(),
+        ),
+        ConsoleField(
+            "shellCommandTimeoutMs",
+            ConsoleFieldType.INT,
+            min = ShellPolicy.MIN_TIMEOUT_MS.toDouble(),
+            max = ShellPolicy.MAX_TIMEOUT_MS.toDouble(),
+        ),
+        ConsoleField(
+            "approvalAllowThreshold",
+            ConsoleFieldType.FLOAT,
+            min = AgentPreferences.MinApprovalAllowThreshold.toDouble(),
+            max = AgentPreferences.MaxApprovalAllowThreshold.toDouble(),
+        ),
+        ConsoleField(
+            "netDiagTimeoutMs",
+            ConsoleFieldType.INT,
+            min = DiagnosticTimeouts.MIN_MS.toDouble(),
+            max = DiagnosticTimeouts.MAX_MS.toDouble(),
+        ),
+        ConsoleField("longPressAction", ConsoleFieldType.ENUM, allowed = GestureAction.entries.map { it.storageKey }),
+        ConsoleField("doubleTapAction", ConsoleFieldType.ENUM, allowed = GestureAction.entries.map { it.storageKey }),
+        ConsoleField("sideKeyShortAction", ConsoleFieldType.ENUM, allowed = GestureAction.entries.map { it.storageKey }),
+        ConsoleField("sideKeyLongAction", ConsoleFieldType.ENUM, allowed = GestureAction.entries.map { it.storageKey }),
     )
 
     private val byKey: Map<String, ConsoleField> = ALL.associateBy { it.key }
@@ -254,6 +322,9 @@ object ConsoleFields {
     }
 
     private fun int(field: ConsoleField, raw: Long): ConsoleValue {
+        if (field.allowed.isNotEmpty() && field.allowed.none { it.toLongOrNull() == raw }) {
+            return ConsoleValue.BadValue(field.allowed)
+        }
         if (outOfRange(field, raw.toDouble())) return ConsoleValue.OutOfRange(field.min, field.max)
         return ConsoleValue.Valid(raw.toInt())
     }

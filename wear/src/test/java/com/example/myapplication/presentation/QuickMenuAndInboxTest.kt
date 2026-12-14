@@ -211,7 +211,7 @@ class QuickMenuAndInboxTest {
         composeRule.waitForIdle()
         val currentModelLabel = ModelLabels.label("deepseek-chat")
         val targetModelLabel = ModelLabels.label("gpt-4o")
-        scrollUntilDisplayed(hasText(currentModelLabel))
+        scrollUntilDisplayed(hasText(currentModelLabel) and hasClickAction())
         // 子页里模型名同时出现在"当前模型"主信息和切换按钮上：只点那颗按钮
         composeRule.onNode(hasText(currentModelLabel) and hasClickAction()).performClick()
         composeRule.waitForIdle()

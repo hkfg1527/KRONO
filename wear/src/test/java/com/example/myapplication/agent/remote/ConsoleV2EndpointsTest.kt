@@ -323,6 +323,42 @@ class ConsoleV2EndpointsTest {
     // 4. ConsoleBridge clear-memory 不重置偏好 & refresh-models 标记 modelCatalogFromRemote
 
     @Test
+    fun exportedSnapshotOmitsCredentialsWithoutChangingEditableProfiles() {
+        val profile = ProviderProfile(
+            id = "one", name = "Work", modelName = "model-a", apiProtocol = "gemini_native",
+            baseUrl = "https://user:hidden@service.example/v1?key=hidden",
+            apiKey = "hidden-primary", apiKeys = listOf("hidden-a", "hidden-b"),
+            customHeadersJson = """{"Authorization":"hidden-header"}""",
+            proxyUrl = "https://hidden-proxy.example"
+        )
+        val prefs = AgentPreferences(FakeSharedPreferences()).apply {
+            saveProviderProfiles(ProviderProfileBook(listOf(profile, profile.copy(id = "two", name = "Other"))))
+            apiKey = "hidden-secret"
+            baseUrl = "https://service.example/v1"
+            mcpHeadersJson = """{"Cookie":"hidden-mcp"}"""
+            mcpEndpoint = "https://mcp.example/path?token=hidden-token#hidden"
+        }
+        val before = AgentPreferencesSettingsPort(prefs).snapshot()
+        val json = ConsoleBridge.exportSettings(MemoryContext(FakeSharedPreferences()), prefs)
+        val exported = requireNotNull(ConsoleJson.parseObject(json))
+        assertFalse(json.contains("hidden"))
+        assertFalse(exported.containsKey("mcpHeadersJson"))
+        ConsoleSecrets.KEYS.forEach { assertFalse(exported.containsKey(it)) }
+        assertEquals("https://service.example/v1", exported["baseUrl"])
+        assertEquals("https://mcp.example/path", exported["mcpEndpoint"])
+        val profiles = exported["providerProfiles"] as List<*>
+        assertEquals(2, profiles.size)
+        for (entry in profiles) {
+            val fields = entry as Map<*, *>
+            assertEquals(setOf("name", "model", "apiProtocol", "baseUrl"), fields.keys)
+            assertEquals("https://service.example/v1", fields["baseUrl"])
+            assertEquals("model-a", fields["model"])
+        }
+        assertEquals(before, AgentPreferencesSettingsPort(prefs).snapshot())
+        assertEquals(profile, prefs.providerProfiles().profiles.first())
+    }
+
+    @Test
     fun clearMemoryWipesOnlyAgentMemoryWithoutResettingPreferences() {
         val prefsStore = FakeSharedPreferences()
         val prefs = AgentPreferences(prefsStore).apply {

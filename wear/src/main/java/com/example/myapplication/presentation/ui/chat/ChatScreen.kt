@@ -7,9 +7,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
-import android.os.VibrationEffect
-import android.os.Vibrator
 import android.speech.RecognizerIntent
+import com.example.myapplication.presentation.ui.settings.vibrateConfirm
+import com.example.myapplication.presentation.ui.settings.vibrateTick
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -36,6 +36,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.State
 import com.example.myapplication.agent.ApprovalVisualState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +54,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -82,7 +84,6 @@ import com.example.myapplication.presentation.ExternalPrompt
 import com.example.myapplication.presentation.ModelCycle
 import com.example.myapplication.presentation.SESSION_SAVE_FAILED_HINT
 import com.example.myapplication.presentation.ui.BarPresence
-import com.example.myapplication.presentation.ui.BottomBarCollapseGate
 import com.example.myapplication.presentation.ui.BottomBarMode
 import com.example.myapplication.presentation.ui.BottomBarPresence
 import com.example.myapplication.presentation.ui.PresenceEvent
@@ -93,8 +94,11 @@ import com.example.myapplication.presentation.ui.RenderableConversationItem
 import com.example.myapplication.presentation.ui.CollapsedStripHeight
 import com.example.myapplication.presentation.ui.IdleBlockHeight
 import com.example.myapplication.presentation.ui.BottomInteractiveBlock
+import com.example.myapplication.presentation.ui.observeBottomWingSwipe
+import com.example.myapplication.agent.SettingsChangeBus
 import com.example.myapplication.presentation.ui.M3eMotionRole
 import com.example.myapplication.presentation.ui.M3eMotionRouting
+import com.example.myapplication.presentation.ui.CameraCurve
 import com.example.myapplication.presentation.ui.ConversationGrouping
 import com.example.myapplication.presentation.ui.SessionDrawer
 import com.example.myapplication.presentation.ui.TopClockBar
@@ -109,20 +113,18 @@ import com.example.myapplication.presentation.ui.theme.WearMaterialTheme
 import com.example.myapplication.voice.AsrProviderId
 import com.example.myapplication.voice.VoiceInputManager
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.filter
+
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-/** 用户主动滚动（拖拽/表冠）后，镜头暂停这么久再继续跟随，避免和手指抢。 */
-private const val CameraPauseAfterUserScrollMs = 1200L
-
-/** 让位状态机的空闲探测间隔：250ms 足以判出 2000ms 的停顿，又不让主线程一直醒着。 */
-private const val BottomBarPresenceIdlePollMs = 250L
+/** 覆盖胶囊归位时最后几次测量，不在回复终帧提前退出。 */
+private const val ReplySettleMs = 360L
 
 /**
  * 变淡 / 回亮的过渡时长。
@@ -131,14 +133,6 @@ private const val BottomBarPresenceIdlePollMs = 250L
  * 280ms 足够看出渐变，又短到不会和后续的收起动画撞在一起。
  */
 private const val BottomBarPresenceFadeMs = 280
-
-/**
- * 让位状态机的滚动续投节拍（毫秒）。
- *
- * 触摸拖动期间 isScrollInProgress 只翻转一次，投递必须按节拍续，否则一次长按拖动累计恒为 0；
- * 80ms 约等于 12Hz，既够平滑地累加"滚了多久"，又不会让主线程每帧醒一次。
- */
-private const val BottomBarPresenceScrollTickMs = 80L
 
 /** 审批态对话列表的残留不透明度：退到 35%，仍能辨认"这些内容还没走"。 */
 private const val ApprovalListAlpha = 0.35f
@@ -204,8 +198,9 @@ fun ChatScreen(
             )
         )
     }
-    val conversationItems = remember(state.blocks) {
-        ConversationGrouping.groupBlocks(state.blocks)
+    val pendingThought = state.pendingThought.takeUnless { state.isApprovalFocus }
+    val conversationItems = remember(state.blocks, pendingThought) {
+        ConversationGrouping.groupBlocks(state.blocks, pendingThought = pendingThought)
     }
 
     // ================= 空态引导判定（EmptyStatePolicy，唯一判定来源，R2-1） =================
@@ -259,11 +254,7 @@ fun ChatScreen(
     // 审批弹出的瞬间给一次触觉反馈：全屏接管需要腕上的一记"咔"
     LaunchedEffect(state.pendingApproval) {
         if (state.pendingApproval != null) {
-            context.getSystemService(Vibrator::class.java)?.let { vib ->
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
-                }
-            }
+            context.vibrateConfirm()
         }
     }
 
@@ -339,6 +330,12 @@ fun ChatScreen(
 
     DisposableEffect(Unit) {
         fun launchVoiceInput() {
+            val asr = preferences.asrSettings()
+            if (!asr.enabled) {
+                viewModel.showNotice(R.string.wearchat_notice_asr_disabled, isError = true)
+                return
+            }
+
             val hasPerm = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO
@@ -348,8 +345,7 @@ fun ChatScreen(
                 return
             }
 
-            val asr = preferences.asrSettings()
-            if (asr.enabled && asr.providerId == AsrProviderId.BAIDU && asr.hasBaiduCredentials) {
+            if (asr.providerId == AsrProviderId.BAIDU && asr.hasBaiduCredentials) {
                 voiceInputManager.startThirdPartyListening(asr)
                 return
             }
@@ -379,7 +375,7 @@ fun ChatScreen(
 
     // ================= 消息入场判定（MessageEntranceState，唯一判定来源） =================
     // 冷启动/翻历史会话恢复出的整份历史按"旧消息"渲染，一条都不入场；
-    // 只有基线之后新出现的条目 key（用户消息 = block id，助手回合 = 首块 id）进入入场队列。
+    // 只有基线之后新出现的条目进入入场队列，等待与正文共用回合 key。
     // 会话切换换一整套 key：key(...) 丢弃旧的 saveable 判定状态、对新一轮历史重开基线，
     // 避免恢复会话时全部条目被误判成新消息集体弹出。
     // 旋转/滚动回收的"只播一次"由 AnimatedMessageCard 的 saveable 一次性标记保证，判定层只管谁算新。
@@ -427,7 +423,6 @@ fun ChatScreen(
         )
     }
 
-    // 已移除强制追焦的 ScrollFollow 阅读镜头循环：滚动完全归还用户手势与表冠，避免输入与阅读抢焦点
     val activeTurnKey = remember(conversationItems) {
         conversationItems.lastOrNull { it is RenderableConversationItem.AssistantTurn }?.let { itemKeyOf(it) }
     }
@@ -439,36 +434,25 @@ fun ChatScreen(
     // 全文件只有这一个函数能写底栏形态：以前五处各自 set，后写者覆盖先写者，
     // collapseProgress 被来回拉扯 —— 用户看到的就是"点过按钮之后状态混乱"。
     fun applyBarMode(next: BottomBarMode) {
-        if (bottomBarMode != next) viewModel.setBottomBarMode(next)
+        if (viewModel.bottomBarMode.value != next) viewModel.setBottomBarMode(next)
     }
 
-    // 协程/绘制期读的"当前形态"：两条收起理由（旧闸与本状态机）都会改它，
-    // 变淡判定与滚动判定读的都是这个最新值，不是组合期捕获的旧值。
     val barModeNow by rememberUpdatedState(bottomBarMode)
 
     // ================= 底栏三段式让位（纯状态机接线）=================
-    // 主人口径：常亮 → 滚约 0.3s 轻微变淡 → 累计滚约 3s 收成小白条；点一下小白条就展开，本轮不再自动收。
-    // 阈值、累计、接管全部在 BottomBarPresence（纯函数、毫秒级单测覆盖），这里只负责把六个真实输入接上：
-    //   Scroll ← 用户滚动收集器 / Idle ← 空闲探测 / TurnStart ← 新一轮
-    //   ReachedBottom ← 内容结尾可见 / Forced ← 强制态 / TapStrip ← 轻触收起态小白条。
-    // AutoCollapse（新对话后压根没滚也自动收起）是下一轮的扩展点，本轮不接线。
-    //
-    // presence 只以 MutableState 持有、**组合期一次都不读**：每投一格 Scroll 都会改写它，
-    // 组合期读一次就等于整棵 ChatScreen 每次滚动重组一遍（和 collapseProgress 同一条规矩）。
-    // 变淡走绘制期读取器下传，形态切换走 snapshotFlow（在组合外读快照）。
-    // 节奏参数只有这一份（0.3s 变淡 / 3s 收起 / 2s 清零）：宿主读它来决定空闲探测何时到点，
-    // 阈值本身仍由 reducer 判定，界面不自己比大小。
-    val presencePolicy = remember { PresencePolicy() }
+    // 监听设置修订，切回主页面时沿用刚选的延时。滚动事件闭包始终读最新策略。
+    val presenceRevision by SettingsChangeBus.revision.collectAsState()
+    val presencePolicy by rememberUpdatedState(remember(presenceRevision, preferences) {
+        PresencePolicy(collapseAfterMs = preferences.bottomBarAutoHideMs)
+    })
     val presence = remember { mutableStateOf(PresenceState()) }
     fun dispatchPresence(event: PresenceEvent) {
         presence.value = BottomBarPresence.reduce(presence.value, event, presencePolicy)
     }
-    // 整簇变淡的唯一出口：稳定 lambda，绘制期才读。
-    // 收起态一律不淡 —— 只管 presence 自己收起的会漏掉旧闸（轮末自动收）收起的那一半场景：
-    // 那时 presence 还是 Expanded 且累计刚过 300ms，贴边小白条会被画成半透明，看着像没画上去。
-    //
-    // 组合期只读「目标值」：它只在阈值翻转时变，不是逐帧值。
-    val presenceTargetAlpha = if (barModeNow == BottomBarMode.Collapsed) 1f else presence.value.alpha
+    // 每个滚动采样都更新计时，但只在目标透明度改变时重组。
+    val presenceTargetAlpha by remember {
+        derivedStateOf { if (barModeNow == BottomBarMode.Collapsed) 1f else presence.value.alpha }
+    }
     // 变淡必须有过渡：直接把 1.0 与 0.55 来回切是一帧跳变，屏幕上就是"啪"地闪一下。
     // 主人 2026-12-12 的口径是「慢慢变淡」，所以这里挂一条短过渡，绘制期读动画后的值。
     val presenceAlphaAnim = animateFloatAsState(
@@ -481,7 +465,6 @@ fun ChatScreen(
     }
 
     // 形态切换：收起态 → 贴边小白条；展开态（轻触 / 到底 / 新回合 / 强制态）→ 完整主键。
-    // 这是叠加在旧闸之上的第二条收起理由：旧闸（轮末自动收）全部保留，两条都写同一个唯一入口。
     // drop(1)：首帧的 Expanded 只是初值、不是一次形态变化 —— 拿它去 apply 会把切屏前存进
     // ViewModel 的收起态顶回展开（从设置页回来会弹一下）。
     LaunchedEffect(presence) {
@@ -496,44 +479,29 @@ fun ChatScreen(
             }
     }
 
-    // 空闲探测：状态机判断"停顿是否超过 idleResetMs"的唯一时钟。表冠一格一格转（一格几十毫秒、
-    // 换格间隙一两百毫秒），没有主动探测就永远判不出"人已经停了"：累计会卡在中间值、alpha 停在
-    // 55% 回不到常亮。有累计才转；清零或用户接管后挂起等状态变化 —— 没有累计时不空转。
-    //
-    // 采样节奏 250ms，但**只在"停顿已经越过 idleResetMs"的那一刻才真的投 Idle**：
-    // reducer 的短停顿分支会把观测点前移（onIdle 的"只是换格间隙"分支：lastScrollAtMs = atMs）。
-    // 每 250ms 盲投一次，观测点就被探测自己一路推着走，2001ms 的停顿永远量不出来 ——
-    // 那样 alpha 会永久停在 55%、累计也永不归零（"停顿超过 2s 清零"这条契约在真机上等于没接）。
-    // 到点判据取自状态里自己的 lastScrollAtMs 与 policy，界面不另写一份阈值。
-    LaunchedEffect(presence) {
-        while (isActive) {
-            snapshotFlow { presence.value.scrolledMs > 0L && !presence.value.userTookOver }
-                .first { it }
-            while (isActive) {
-                val current = presence.value
-                if (current.scrolledMs <= 0L || current.userTookOver) break
-                val now = SystemClock.uptimeMillis()
-                val dueInMs = current.lastScrollAtMs + presencePolicy.idleResetMs + 1 - now
-                if (dueInMs > 0L) {
-                    // 没到"停顿越线"的时刻：按采样节奏睡，滚动会把 lastScrollAtMs 顺手推后
-                    delay(minOf(dueInMs, BottomBarPresenceIdlePollMs))
-                } else {
-                    dispatchPresence(PresenceEvent.Idle(now))
-                }
+    // 只排一次定时任务，表冠再滚、松手阅读都不重排。触底、主动展开或强制态会取消它。
+    LaunchedEffect(presence, presencePolicy) {
+        snapshotFlow { presence.value.fadedAtMs }.collectLatest { started ->
+            if (started == null) return@collectLatest
+            val due = started + presencePolicy.collapseAfterMs
+            delay((due - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+            if (presence.value.fadedAtMs == started) {
+                dispatchPresence(PresenceEvent.Idle(maxOf(due, SystemClock.uptimeMillis())))
             }
         }
     }
 
-    // ================= 自动收起的闸（纯状态机）=================
-    // 规则：自动收起只在本轮对话刚开始、用户滚动时生效；用户一旦主动收起或主动展开过，
-    // 直到下一轮对话开始之前底栏都不再自己动。
-    var collapseGate by remember { mutableStateOf(BottomBarCollapseGate.State()) }
-    // "刚开始"的窗口长度沿用设置项 bottom_bar_auto_hide_ms（1~8 秒）
-    val autoHideMs = remember { AgentPreferences(context).bottomBarAutoHideMs }
-    val forceExpandedNow by rememberUpdatedState(state.isBottomBarForceExpanded)
-    val itemCountNow by rememberUpdatedState(conversationItems.size)
-
+    val errorBannerVisible = !state.agentState.errorMessage.isNullOrBlank()
+    // 失败提示也算一条：它是 LazyColumn 末尾的 item{}，只盯 items.size 的触发器根本不会响。
+    val followReply = remember(presenceRevision, preferences) { preferences.followReply }
+    val anchorPrompt = state.replyPromptId.takeIf { followReply }
+    val listContentItemCount = ConversationFollowPolicy.listItemCount(
+        itemCount = conversationItems.size,
+        errorBannerVisible = errorBannerVisible
+    )
     val bottomBarForceExpanded = state.isBottomBarForceExpanded
+    val forceExpandedNow by rememberUpdatedState(bottomBarForceExpanded)
+    val itemCountNow by rememberUpdatedState(listContentItemCount)
     // 进入强制态（执行/审批/录音/弹窗/抽屉）立即展开并锁住，离开强制态不自动收起
     LaunchedEffect(bottomBarForceExpanded) {
         if (bottomBarForceExpanded) {
@@ -546,76 +514,51 @@ fun ChatScreen(
 
     // 用户自己把列表滚走了：这是"追加后要不要跟随"唯一的用户意愿来源。
     // 只有用户手势（拖拽 / 表冠，同一把 scroll 互斥锁）会把 isScrollInProgress 置真；
-    // 跟随走的是 requestScrollToItem（测量期的索引请求），不进互斥锁，所以不会被误判成用户。
-    var userScrolledAway by remember { mutableStateOf(false) }
-    // 用户滚动的唯一上报口：拖拽与表冠同源 —— 官方 RotaryScrollLogic 也在同一把 scroll 互斥锁里驱动，
-    // 两者都会把 isScrollInProgress 置真；镜头自己走 dispatchRawDelta 不会置真，所以这里只认用户。
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }
-            .filter { it }
-            .collect {
-                userScrolledAway = true
-                val now = SystemClock.uptimeMillis()
-                // 旧闸（轮末自动收）只关心"用户滚过一次"，一次手势投一次即可。
-                val outcome = BottomBarCollapseGate.onUserScroll(
-                    mode = barModeNow,
-                    state = collapseGate,
-                    nowMs = now,
-                    atBottom = isContentEndVisible(listState, itemCountNow),
-                    forceExpanded = forceExpandedNow,
-                    delayMs = autoHideMs
-                )
-                collapseGate = outcome.state
-                applyBarMode(outcome.mode)
-                // 让位状态机要的是"滚了多久"，不是"滚过几次"。
-                // isScrollInProgress 在按住拖动期间只翻转一次（按下那一帧），若这里只投一次 Scroll，
-                // 一次长按拖动累计恒为 0ms —— 变淡与 3 秒收起在手指上永远不触发（表冠一格一个事件，不受影响）。
-                // 所以滚动进行中按 80ms 节拍续投；松手/惯性结束后循环自己退出。
-                // 拖拽与表冠仍然共用这一个来源（同一把 scroll 互斥锁），不另起第二个：
-                // 同一次滚动被算两遍时间差，累计会翻倍，"3 秒收起"提前一半发生。
-                while (listState.isScrollInProgress) {
-                    dispatchPresence(PresenceEvent.Scroll(SystemClock.uptimeMillis()))
-                    delay(BottomBarPresenceScrollTickMs)
+    // 定位请求和按实际位移补滚均不占用用户滚动锁。
+    val executingNow by rememberUpdatedState(state.isExecuting)
+    var userScrolledAway by remember(state.activeSessionId) { mutableStateOf(false) }
+    // 列表锁标记手指和表冠滚动。镜头的 dispatchRawDelta 不持有这把锁。
+    LaunchedEffect(listState, state.activeSessionId) {
+        snapshotFlow {
+            listState.isScrollInProgress && listState.canScrollForward && !forceExpandedNow
+        }.collect { moving ->
+            if (moving) dispatchPresence(PresenceEvent.Scroll(SystemClock.uptimeMillis()))
+        }
+    }
+
+    // 只在手动阅读位置越过末行时通知镜头，避免以前每 80ms 轮询漏掉短促的表冠操作。
+    LaunchedEffect(listState, state.activeSessionId) {
+        snapshotFlow {
+            if (!listState.isScrollInProgress) null
+            else if (executingNow) listState.canScrollForward
+            else !isContentEndVisible(listState, itemCountNow)
+        }.collect { away ->
+            if (away != null) userScrolledAway = away
+        }
+    }
+
+    // 消息跟随看末行是否可见，主键看列表是否到达物理底部。两者之间还有底部留白。
+    LaunchedEffect(listState, state.activeSessionId) {
+        snapshotFlow { isContentEndVisible(listState, itemCountNow) to listState.canScrollForward }
+            .collect { (endVisible, canScrollForward) ->
+                if (endVisible && !canScrollForward) userScrolledAway = false
+                if (!canScrollForward) {
+                    dispatchPresence(PresenceEvent.ReachedBottom(SystemClock.uptimeMillis()))
+                    applyBarMode(BottomBarMode.Expanded)
                 }
             }
     }
 
-    // 兜底：惯性甩动到底部时，isScrollInProgress 可能已经变 false 才耗尽动量，
-    // 上面那次滚动判断会漏掉 → 这里直接盯"内容结尾是否已进入可视区"的翻转。
-    LaunchedEffect(listState, conversationItems.size) {
-        snapshotFlow { isContentEndVisible(listState, conversationItems.size) }
-            .filter { visible -> visible }
-            .collect {
-                // 滚到最新消息处：收起态必须自己展开 —— 收起不能是要额外操作才能退出的死状态。
-                dispatchPresence(PresenceEvent.ReachedBottom(SystemClock.uptimeMillis()))
-                val outcome = BottomBarCollapseGate.onContentEndVisible(barModeNow, collapseGate)
-                collapseGate = outcome.state
-                applyBarMode(outcome.mode)
-            }
-    }
-
-    // ================= 阅读镜头：追加后跟随（判据只有 ConversationFollowPolicy 一个）=================
-    // 老缺陷（docs/SESSION-2026-12-08-315.md §3.2）：失败提示是列表末尾的独立 item，追加后列表不跟，
-    // 它落在视口外，主人永远看不到"为什么失败"。旧实现的逐帧追焦已被 Ui60FpsMotionAuditTest 钉死为必须移除
-    // （它每帧重算目标、和手势抢方向），所以这里只做**一次索引请求**：追加发生的那一帧之后把最新一条
-    // 请求到锚点（下一帧 measure 生效），没有循环、没有速度曲线、没有和手势抢锁。
-    val errorBannerVisible = !state.agentState.errorMessage.isNullOrBlank()
-    // 失败提示也算一条：它是 LazyColumn 末尾的 item{}，只盯 items.size 的触发器根本不会响。
-    val listContentItemCount = ConversationFollowPolicy.listItemCount(
-        itemCount = conversationItems.size,
-        errorBannerVisible = errorBannerVisible
+    // 按下就让出镜头，不等拖动越过 touch slop。观察者不消费事件，点按仍由胶囊处理。
+    val touchingList = remember { mutableStateOf(false) }
+    val blockedNow by rememberUpdatedState(
+        isApprovalFocus || state.isSessionDrawerOpen || state.draft.isOpen || state.isRecordingVoice
     )
-    // 回到"看到结尾"就解除让路：用户自己滑回底部、或跟随把结尾送进可视区，都算回来。
-    val listContentItemCountNow by rememberUpdatedState(listContentItemCount)
-    LaunchedEffect(listState) {
-        snapshotFlow { isContentEndVisible(listState, listContentItemCountNow) }
-            .filter { visible -> visible }
-            .collect { userScrolledAway = false }
-    }
-    var followedContentItemCount by remember { mutableStateOf(listContentItemCount) }
-    LaunchedEffect(listContentItemCount) {
+    var followedContentItemCount by remember(state.activeSessionId) { mutableStateOf(listContentItemCount) }
+    LaunchedEffect(state.activeSessionId, listContentItemCount) {
         val previous = followedContentItemCount
         followedContentItemCount = listContentItemCount
+        if (!followReply || (anchorPrompt != null && !errorBannerVisible)) return@LaunchedEffect
         val follow = ConversationFollowPolicy.shouldFollow(
             previousItemCount = previous,
             currentItemCount = listContentItemCount,
@@ -627,8 +570,68 @@ fun ChatScreen(
             atBottomBeforeAppend = isContentEndVisible(listState, previous),
             streaming = state.isExecuting
         )
-        if (!follow) return@LaunchedEffect
+        if (!follow || touchingList.value || blockedNow || listState.isScrollInProgress) return@LaunchedEffect
         listState.requestScrollToItem(listContentItemCount - 1)
+    }
+
+    // 只在本轮提问到达时启动一次。摘要、正文和折叠动画共用同一个速度，换行不重启动画。
+    val safeBottomPx = with(LocalDensity.current) { Wear.Size.ListCenterReach.roundToPx() }
+    val safeTopPx = with(LocalDensity.current) { (Wear.Size.TopContentInset + Wear.Space.Sm).roundToPx() }
+    val promptIndex = remember(anchorPrompt, conversationItems.size) {
+        if (anchorPrompt == null) -1 else conversationItems.indexOfLast { itemKeyOf(it) == anchorPrompt }
+    }
+    val settled = remember(anchorPrompt) { mutableStateOf(false) }
+    LaunchedEffect(anchorPrompt, state.isExecuting) {
+        if (anchorPrompt == null || state.isExecuting) return@LaunchedEffect
+        if (animationsEnabled) delay(ReplySettleMs) else withFrameNanos { }
+        settled.value = true
+    }
+    LaunchedEffect(state.activeSessionId, anchorPrompt, safeBottomPx, safeTopPx) {
+        if (anchorPrompt == null || promptIndex < 0) return@LaunchedEffect
+        val firstVisit = viewModel.claimCameraTurn(anchorPrompt)
+        if (!firstVisit && !executingNow) return@LaunchedEffect
+        if (firstVisit && !touchingList.value && !listState.isScrollInProgress) userScrolledAway = false
+
+        fun distance(): Int {
+            if (touchingList.value || userScrolledAway || blockedNow ||
+                listState.isScrollInProgress || !listState.canScrollForward) return 0
+            val info = listState.layoutInfo
+            val last = info.visibleItems.lastOrNull() ?: return 0
+            if (info.totalItemsCount != itemCountNow) return 0
+            if (last.index < itemCountNow - 1) return info.viewportSize.height
+            val promptTop = info.visibleItems.firstOrNull { it.index == promptIndex }?.offset ?: safeTopPx
+            val overflow = ConversationFollowPolicy.tailDelta(
+                last.offset + last.transformedHeight, info.viewportSize.height - safeBottomPx, paused = false
+            )
+            return maxOf(promptTop - safeTopPx, overflow)
+        }
+
+        // 距离为零时只等待布局变化，不空跑帧循环。每帧重新测量，避免按旧卡片高度多滚一截。
+        val deadZonePx = 2f
+        var speed = 0f
+        snapshotFlow { distance() to settled.value }.first { (gap, done) ->
+            if (gap > deadZonePx) {
+                val lastVisible = listState.layoutInfo.visibleItems.lastOrNull()?.index ?: promptIndex
+                if (lastVisible < promptIndex - 1) {
+                    // 从很早的历史主动发新消息时跳过屏外部分，只播放最后一屏。
+                    listState.requestScrollToItem(promptIndex)
+                }
+                var previous = withFrameNanos { it }
+                while (true) {
+                    val frame = withFrameNanos { it }
+                    val remaining = distance().toFloat()
+                    if (remaining <= deadZonePx) break
+                    val dt = ((frame - previous) / 1_000_000_000f).coerceIn(0.001f, 0.04f)
+                    previous = frame
+                    speed = CameraCurve.nextSpeed(speed, CameraCurve.targetSpeed(remaining), dt)
+                    val step = if (animationsEnabled) CameraCurve.stepPx(speed, dt, remaining) else remaining
+                    if (listState.dispatchRawDelta(step) <= 0f) break
+                }
+            } else {
+                speed = 0f
+            }
+            done
+        }
     }
 
     // 新一轮对话到达：自动收起的闸重新上膛（本轮"刚开始"的窗口从这里起算）
@@ -640,7 +643,6 @@ fun ChatScreen(
         // 只在 claim 成功时投一次：重进界面（切设置再回来）同一个 turnKey 会让这个 effect 重跑，
         // 那时再投一次就等于把用户手动收起的底栏又顶开。
         dispatchPresence(PresenceEvent.TurnStart(now))
-        collapseGate = BottomBarCollapseGate.onTurnStart(collapseGate, now)
     }
 
     // 外部 intent prompt：进入主界面且空闲时触发一次，随后回清并记录序号防止重组重放
@@ -681,11 +683,15 @@ fun ChatScreen(
     // 曾经算过一个 matrixActive 想只在活动态显示，但那个变量从未被消费 —— 已删除，
     // 免得注释和行为对不上。
 
-    WearMaterialTheme {
+    val outerWingSwipes = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Wear.Palette.Bg)
+            .observeBottomWingSwipe(
+                enabled = !bottomBarForceExpanded && bottomBarMode == BottomBarMode.Expanded,
+                swipes = outerWingSwipes
+            )
     ) {
         // ================= 1. 全局唯一点阵坐标系 (仅活动状态可见) =================
         // 审批弹层的首帧最贵：全屏遮罩组合 + 模糊层 + 点阵切到审批绘制路径（红瀑）三件事同时发生。
@@ -726,7 +732,21 @@ fun ChatScreen(
 
         // ================= 2. 文字与卡片一体联动滚动流 (M3 圆屏标准：边缘缩小淡出，不做整块抹除) =================
         ConversationList(
+            modifier = Modifier.pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    touchingList.value = true
+                    try {
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                        } while (event.changes.any { it.pressed })
+                    } finally {
+                        touchingList.value = false
+                    }
+                }
+            },
             items = conversationItems,
+            anchorPrompt = anchorPrompt,
             listState = listState,
             focusRequester = mainFocusRequester,
             listAlpha = listAlpha,
@@ -805,11 +825,7 @@ fun ChatScreen(
             },
             onRightActionClick = {
                 // 右翼固定打开会话抽屉：横向手势已被 Wear 系统占用，入口只走显式按钮
-                context.getSystemService(Vibrator::class.java)?.let { vib ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
-                    }
-                }
+                context.vibrateTick()
                 viewModel.openSessionDrawer()
             },
             onStopClick = {
@@ -838,13 +854,12 @@ fun ChatScreen(
             // 整簇变淡：绘制期读取器下传，布局 / 热区 / 点击位置一个像素都不动
             presenceAlpha = presenceAlphaFor,
             collapseRequested = bottomBarMode == BottomBarMode.Collapsed,
+            outerWingSwipes = outerWingSwipes,
             onOrbPressChange = { isOrbPressed = it },
             onUserExpand = {
-                // 轻触收起态小白条 = "这一轮我要看着底栏"：让位状态机展开并接管本轮，之后滚多久都不收。
+                // 主键按下、小白条展开或主动横滑都会立即解除变淡并取消本次收起。
                 dispatchPresence(PresenceEvent.TapStrip(SystemClock.uptimeMillis()))
-                val outcome = BottomBarCollapseGate.onUserExpand(barModeNow, collapseGate, forceExpandedNow)
-                collapseGate = outcome.state
-                applyBarMode(outcome.mode)
+                applyBarMode(BottomBarMode.Expanded)
             },
             onWingsBusyChange = { wingsBusy = it },
             suppressLeftWing = state.draft.isOpen || dialogMorphActive,
@@ -954,24 +969,27 @@ fun ChatScreen(
         )
 
         // ================= 7. Google M3 原生贴边自适应多会话抽屉 (支持快捷调试模型) =================
-        SessionDrawer(
-            isOpen = state.isSessionDrawerOpen,
-            sessions = state.sessions,
-            activeSessionId = state.activeSessionId,
-            currentModelName = preferences.modelName,
-            availableModels = ModelCycle.parse(preferences.cachedRemoteModels),
-            onSelectModel = { selectedModel -> viewModel.selectModel(selectedModel) },
-            onSelectSession = { id -> viewModel.switchToSession(id) },
-            onCreateSession = { viewModel.createNewSession() },
-            onDeleteSession = { id -> viewModel.deleteSession(id) },
-            onCompactNow = { viewModel.compactContextNow() },
-            onOpenSettings = {
-                viewModel.closeSessionDrawer()
-                onOpenSettings()
-            },
-            onClose = { viewModel.closeSessionDrawer() },
-            preferences = preferences
-        )
+        if (state.isSessionDrawerOpen) {
+            val rawModels = preferences.cachedRemoteModels
+            SessionDrawer(
+                isOpen = true,
+                sessions = state.sessions,
+                activeSessionId = state.activeSessionId,
+                currentModelName = preferences.modelName,
+                availableModels = remember(rawModels) { ModelCycle.parse(rawModels) },
+                onSelectModel = { selectedModel -> viewModel.selectModel(selectedModel) },
+                onSelectSession = { id -> viewModel.switchToSession(id) },
+                onCreateSession = { viewModel.createNewSession() },
+                onDeleteSession = { id -> viewModel.deleteSession(id) },
+                onCompactNow = { viewModel.compactContextNow() },
+                onOpenSettings = {
+                    viewModel.closeSessionDrawer()
+                    onOpenSettings()
+                },
+                onClose = { viewModel.closeSessionDrawer() },
+                preferences = preferences
+            )
+        }
 
         // ================= 8. 应用内语音录制与倾听悬浮层 =================
         if (state.isRecordingVoice) {
@@ -982,7 +1000,6 @@ fun ChatScreen(
                 }
             )
         }
-    }
     }
 }
 

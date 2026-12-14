@@ -4,6 +4,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.wear.compose.material3.Card
@@ -43,17 +45,17 @@ import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import com.example.myapplication.presentation.ui.settings.LocalAnimationsEnabled
+import com.example.myapplication.presentation.ui.settings.motionSpec
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -78,7 +80,7 @@ import kotlin.math.min
 private val ThoughtBodyMaxHeight = 96.dp
 
 /** 思考进行中的秒数刷新节奏。 */
-private const val ThoughtTickMs = 500L
+private const val ThoughtTickMs = 320L
 
 /**
  * 思考小胶囊：折叠态是一条**全圆细标签**（高度 [ThoughtPillMetrics.CollapsedHeightDp]dp、
@@ -94,43 +96,27 @@ fun ThoughtPill(
     modifier: Modifier = Modifier
 ) {
     val isStreaming = ThoughtCapsuleState.isStreaming(thought)
+    val animate = LocalAnimationsEnabled.current
     // 秒数只在本胶囊内部读时钟：不把"每秒一次"的刷新扩散到整列列表
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     if (isStreaming) {
         LaunchedEffect(thought.id) {
             while (true) {
                 nowMs = System.currentTimeMillis()
-                delay(ThoughtTickMs)
+                delay(if (animate) ThoughtTickMs else 1_000L)
             }
         }
     }
     val elapsedSeconds = ThoughtCapsuleState.elapsedSeconds(thought, nowMs)
 
-    // 闪烁省略号：只在真正流式时挂动画；点数只取整数值，
-    // 一帧一次的相位变化不会引起重组，只有 0→1→2→3 这三次才会
-    val dots = if (isStreaming) {
-        val dotsTransition = rememberInfiniteTransition(label = "thoughtDots")
-        val dotsFrame = dotsTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 3f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(900, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "thoughtDotsFrame"
-        )
-        val dotIndex by remember { derivedStateOf { dotsFrame.value.toInt() } }
-        ThoughtCapsuleState.thinkingDots(dotIndex)
-    } else {
-        ""
-    }
+    // 省略号与秒数共用低频时钟，补齐等宽标点，避免标题和箭头反复伸缩。
+    val dots = if (isStreaming && animate) {
+        ThoughtCapsuleState.thinkingDots((nowMs / ThoughtTickMs % 3).toInt()).padEnd(3, '\u2008')
+    } else ""
 
     val arrowRotation by animateFloatAsState(
         targetValue = if (isExpanded) 90f else 0f,
-        animationSpec = spring(
-            dampingRatio = 0.58f,
-            stiffness = 380f
-        ),
+        animationSpec = motionSpec(animate, spring(dampingRatio = 0.82f, stiffness = 500f)),
         label = "thoughtArrowSpring"
     )
 
@@ -139,13 +125,23 @@ fun ThoughtPill(
     val pillShape = RoundedCornerShape(ThoughtPillMetrics.cornerRadiusDp().dp)
     val labelStyle = Wear.TextCaption.copy(fontSize = ThoughtPillMetrics.LabelFontSp.sp)
 
-    // 流式思考在胶囊内部滚动：每来一块增量都把可视区推到底，读到的永远是"最新在想什么"
+    // 监听布局结果，避免每个 token 取消上一帧尚未执行的滚动。手动回读时保持位置。
     val bodyScroll = rememberScrollState()
-    // 先让出一帧，等布局把新的 maxValue 提交上来再滚 —— 增量当帧就滚会用上一帧的高度，永远差一截
-    LaunchedEffect(thought.id, thought.reasoning.length, isExpanded) {
-        if (!isExpanded) return@LaunchedEffect
-        withFrameNanos { }
-        bodyScroll.scrollTo(bodyScroll.maxValue)
+    LaunchedEffect(thought.id, isExpanded, isStreaming) {
+        // 流结束时停止收集，保留当前阅读位置。首次打开历史卡片时默认从头阅读。
+        if (!isExpanded || !isStreaming) return@LaunchedEffect
+        var follow = true
+        var lastMax = -1
+        snapshotFlow { Triple(bodyScroll.maxValue, bodyScroll.value, bodyScroll.isScrollInProgress) }
+            .collect { (max, offset, scrolling) ->
+                if (max == Int.MAX_VALUE) return@collect
+                if (scrolling || max == lastMax) {
+                    follow = offset >= max - 1
+                } else if (follow && offset < max) {
+                    bodyScroll.scrollTo(max)
+                }
+                lastMax = max
+            }
     }
 
     Column(modifier = modifier.padding(vertical = Wear.Space.Xs)) {
@@ -157,10 +153,17 @@ fun ThoughtPill(
                 .border(1.dp, Wear.Palette.Border, pillShape)
                 .height(pillHeight)
                 .clickable { onToggle() }
+                .animateContentSize(motionSpec(animate, Wear.Motion.scaleSafe()))
                 .padding(horizontal = ThoughtPillMetrics.HorizontalPaddingDp.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Wear.Space.Xs)
         ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(if (isStreaming) Wear.Accent else Wear.Palette.TextMuted)
+            )
             BasicText(
                 text = if (isStreaming) {
                     stringResource(R.string.ui_thought_thinking) + dots
@@ -179,7 +182,7 @@ fun ThoughtPill(
             }
             BasicText(
                 text = "›",
-                modifier = Modifier.rotate(arrowRotation),
+                modifier = Modifier.graphicsLayer { rotationZ = arrowRotation },
                 style = labelStyle.copy(color = Wear.Accent),
                 maxLines = 1
             )
@@ -188,8 +191,10 @@ fun ThoughtPill(
         // 展开后的思考链：高度封顶 + 内部滚动，增量到达时自动跟到底
         AnimatedVisibility(
             visible = isExpanded,
-            enter = expandVertically(Wear.Motion.micro()) + fadeIn(),
-            exit = shrinkVertically(Wear.Motion.micro()) + fadeOut()
+            enter = expandVertically(motionSpec(animate, Wear.Motion.scaleSafe()), Alignment.Top) +
+                fadeIn(motionSpec(animate, Wear.Motion.base())),
+            exit = shrinkVertically(motionSpec(animate, Wear.Motion.scaleSafe()), Alignment.Top) +
+                fadeOut(motionSpec(animate, Wear.Motion.quick()))
         ) {
             Column(
                 modifier = Modifier
@@ -203,8 +208,10 @@ fun ThoughtPill(
                     .verticalScroll(bodyScroll)
             ) {
                 BasicText(
-                    text = thought.reasoning,
-                    style = Wear.TextMono
+                    text = if (isStreaming && thought.reasoning.isEmpty()) {
+                        stringResource(R.string.ui_chat_thinking)
+                    } else thought.reasoning,
+                    style = Wear.TextCaption.copy(color = Wear.Palette.TextMuted)
                 )
             }
         }
@@ -243,6 +250,7 @@ fun SpringColoredToolPill(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val animationsEnabled = LocalAnimationsEnabled.current
     val isExecuting = toolCall.isExecuting
     val meta = ToolVisualMeta.resolve(toolCall.toolName)
     val statusColor = toolStatusColor(toolCall, Wear.Accent)
@@ -255,15 +263,18 @@ fun SpringColoredToolPill(
     // 弹性展开箭头旋转
     val arrowRotation by animateFloatAsState(
         targetValue = if (isExpanded) 90f else 0f,
-        animationSpec = spring(
-            dampingRatio = 0.55f,
-            stiffness = 400f
+        animationSpec = motionSpec(
+            animationsEnabled,
+            spring(
+                dampingRatio = 0.55f,
+                stiffness = 400f
+            )
         ),
         label = "toolArrowSpring"
     )
 
     // 执行中：圆点呼吸 (替代原来的旋转齿轮字形，保持无 emoji)
-    val dotScale by if (isExecuting) {
+    val dotScale by if (animationsEnabled && isExecuting) {
         // 空闲时连 transition 都不创建：它在整个存活期都会请求帧
         val infiniteTransition = rememberInfiniteTransition(label = "executingPulse")
         infiniteTransition.animateFloat(
@@ -329,7 +340,7 @@ fun SpringColoredToolPill(
                 // 弹性箭头指示
                 BasicText(
                     text = "›",
-                    modifier = Modifier.rotate(arrowRotation),
+                    modifier = Modifier.graphicsLayer { rotationZ = arrowRotation },
                     style = Wear.TextCaption.copy(color = tagColor),
                     maxLines = 1
                 )
@@ -339,8 +350,10 @@ fun SpringColoredToolPill(
         // 弹性展开详情卡片
         AnimatedVisibility(
             visible = isExpanded,
-            enter = expandVertically(Wear.Motion.micro()) + fadeIn(),
-            exit = shrinkVertically(Wear.Motion.micro()) + fadeOut()
+            enter = expandVertically(motionSpec(animationsEnabled, Wear.Motion.micro())) +
+                fadeIn(motionSpec(animationsEnabled, Wear.Motion.base())),
+            exit = shrinkVertically(motionSpec(animationsEnabled, Wear.Motion.micro())) +
+                fadeOut(motionSpec(animationsEnabled, Wear.Motion.quick()))
         ) {
             Box(
                 modifier = Modifier
@@ -366,6 +379,12 @@ fun SpringColoredToolPill(
                         overflow = TextOverflow.Ellipsis
                     )
                     if (toolCall.resultSummary != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(tagColor.copy(alpha = 0.22f))
+                        )
                         BasicText(
                             text = stringResource(R.string.ui_tool_result, toolCall.resultSummary),
                             style = Wear.TextMono.copy(color = statusColor),

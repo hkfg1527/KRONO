@@ -11,6 +11,8 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.example.myapplication.agent.AgentDispatcher
+import com.example.myapplication.agent.GestureAction
+import com.example.myapplication.agent.ModelConfigCodec
 import com.example.myapplication.agent.AgentPreferences
 import com.example.myapplication.agent.ReasoningEffort
 import com.example.myapplication.agent.SandboxLevel
@@ -25,10 +27,16 @@ import com.example.myapplication.agent.providerProfileId
 import com.example.myapplication.agent.contract.AgentMemory
 import com.example.myapplication.agent.contract.MemoryEntry
 import com.example.myapplication.agent.contract.SecurityMode
+import com.example.myapplication.agent.net.DiagnosticSummaryFormatter
+import com.example.myapplication.agent.net.DiagnosticTimeouts
+import com.example.myapplication.agent.net.NetworkDiagnosisStore
+import com.example.myapplication.agent.net.NetworkDiagnostics
 import com.example.myapplication.agent.privilege.PrivilegeManager
 import com.example.myapplication.presentation.ui.settings.AccentPreset
 import com.example.myapplication.presentation.ui.settings.AppearanceStore
+import com.example.myapplication.presentation.ui.settings.ClockFormat
 import com.example.myapplication.presentation.ui.settings.HapticAmplitude
+import com.example.myapplication.presentation.ui.settings.TtsInterruptMode
 import com.example.myapplication.presentation.ui.settings.WearAppearance
 import com.example.myapplication.voice.AsrResult
 import com.example.myapplication.voice.AudioRecordWavCapture
@@ -130,7 +138,7 @@ class AgentPreferencesSettingsPort(
         "hapticAmplitude" to preferences.hapticAmplitude.name,
         "fontScale" to readFontScale(),
         "accentPreset" to readAccentPreset(),
-        "modelConfigsJson" to preferences.modelConfigsJson,
+        "modelConfigsJson" to ModelConfigCodec.forConsole(preferences.modelConfigsJson),
         "contextWindowTokens" to preferences.contextWindowTokens,
         "keepLastTurns" to preferences.keepLastTurns,
         "compactStrategy" to preferences.compactStrategy,
@@ -139,12 +147,32 @@ class AgentPreferencesSettingsPort(
         "toolRulesJson" to preferences.toolRulesJson,
         "mcpHeadersJson" to preferences.mcpHeadersJson,
         "mcpDisabledToolsJson" to preferences.mcpDisabledToolsJson,
+        "customHeaders" to preferences.customHeadersJson,
+        "proxyUrl" to preferences.proxyUrl,
         "promptPresetsJson" to preferences.promptPresetsJson,
         "activePromptPresetId" to preferences.activePromptPresetId,
         "subagentMaxDepth" to preferences.subagentMaxDepth,
         "subagentIdleSpinLimit" to preferences.subagentIdleSpinLimit,
         "imageDetail" to preferences.imageDetail,
         "parallelToolCalls" to preferences.parallelToolCalls,
+        "autoExpandThought" to preferences.autoExpandThought,
+        "foldThought" to preferences.foldThought,
+        "followReply" to preferences.followReply,
+        "bottomBarAutoHideMs" to preferences.bottomBarAutoHideMs.toInt(),
+        "clockFormat" to preferences.clockFormat.name,
+        "sessionRetentionDays" to preferences.sessionRetentionDays,
+        "ttsInterruptMode" to preferences.ttsInterruptMode.name,
+        "streamEmitIntervalMs" to preferences.streamEmitIntervalMs,
+        "streamEmitChars" to preferences.streamEmitChars,
+        "mcpMaxToolPages" to preferences.mcpMaxToolPages,
+        "toolResultMaxChars" to preferences.toolResultMaxChars,
+        "shellCommandTimeoutMs" to preferences.shellCommandTimeoutMs.toInt(),
+        "approvalAllowThreshold" to preferences.approvalAllowThreshold,
+        "netDiagTimeoutMs" to preferences.netDiagTimeoutMs,
+        "longPressAction" to preferences.longPressAction.storageKey,
+        "doubleTapAction" to preferences.doubleTapAction.storageKey,
+        "sideKeyShortAction" to preferences.sideKeyShortAction.storageKey,
+        "sideKeyLongAction" to preferences.sideKeyLongAction.storageKey,
     )
 
     override fun write(key: String, value: Any): ConsoleWriteResult {
@@ -324,9 +352,13 @@ class AgentPreferencesSettingsPort(
             "toolRulesJson" -> preferences.toolRulesJson =
                 coerceJsonString(value) ?: return ConsoleWriteResult.READ_ONLY
             "mcpHeadersJson" -> preferences.mcpHeadersJson =
-                value as? String ?: return ConsoleWriteResult.READ_ONLY
+                coerceJsonString(value) ?: return ConsoleWriteResult.READ_ONLY
             "mcpDisabledToolsJson" -> preferences.mcpDisabledToolsJson =
                 coerceJsonString(value) ?: return ConsoleWriteResult.READ_ONLY
+            "customHeaders" -> preferences.customHeadersJson =
+                coerceJsonString(value) ?: return ConsoleWriteResult.READ_ONLY
+            "proxyUrl" -> preferences.proxyUrl =
+                value as? String ?: return ConsoleWriteResult.READ_ONLY
             "promptPresetsJson" -> preferences.promptPresetsJson =
                 coerceJsonString(value) ?: return ConsoleWriteResult.READ_ONLY
             "activePromptPresetId" -> preferences.activePromptPresetId =
@@ -342,6 +374,50 @@ class AgentPreferencesSettingsPort(
             }
             "parallelToolCalls" -> preferences.parallelToolCalls =
                 value as? Boolean ?: return ConsoleWriteResult.READ_ONLY
+            "autoExpandThought" -> preferences.autoExpandThought =
+                value as? Boolean ?: return ConsoleWriteResult.READ_ONLY
+            "foldThought" -> preferences.foldThought =
+                value as? Boolean ?: return ConsoleWriteResult.READ_ONLY
+            "followReply" -> preferences.followReply =
+                value as? Boolean ?: return ConsoleWriteResult.READ_ONLY
+            "bottomBarAutoHideMs" -> preferences.bottomBarAutoHideMs =
+                (value as? Number)?.toLong() ?: return ConsoleWriteResult.READ_ONLY
+            "clockFormat" -> {
+                val raw = value as? String ?: return ConsoleWriteResult.READ_ONLY
+                val fmt = ClockFormat.entries.firstOrNull { it.name == raw }
+                    ?: return ConsoleWriteResult.READ_ONLY
+                preferences.clockFormat = fmt
+            }
+            "sessionRetentionDays" -> preferences.sessionRetentionDays =
+                (value as? Number)?.toInt() ?: return ConsoleWriteResult.READ_ONLY
+            "ttsInterruptMode" -> {
+                val raw = value as? String ?: return ConsoleWriteResult.READ_ONLY
+                val mode = TtsInterruptMode.entries.firstOrNull { it.name == raw }
+                    ?: return ConsoleWriteResult.READ_ONLY
+                preferences.ttsInterruptMode = mode
+            }
+            "streamEmitIntervalMs" -> preferences.streamEmitIntervalMs =
+                (value as? Number)?.toInt() ?: return ConsoleWriteResult.READ_ONLY
+            "streamEmitChars" -> preferences.streamEmitChars =
+                (value as? Number)?.toInt() ?: return ConsoleWriteResult.READ_ONLY
+            "mcpMaxToolPages" -> preferences.mcpMaxToolPages =
+                (value as? Number)?.toInt() ?: return ConsoleWriteResult.READ_ONLY
+            "toolResultMaxChars" -> preferences.toolResultMaxChars =
+                (value as? Number)?.toInt() ?: return ConsoleWriteResult.READ_ONLY
+            "shellCommandTimeoutMs" -> preferences.shellCommandTimeoutMs =
+                (value as? Number)?.toLong() ?: return ConsoleWriteResult.READ_ONLY
+            "approvalAllowThreshold" -> preferences.approvalAllowThreshold =
+                (value as? Number)?.toFloat() ?: return ConsoleWriteResult.READ_ONLY
+            "netDiagTimeoutMs" -> preferences.netDiagTimeoutMs =
+                (value as? Number)?.toInt() ?: return ConsoleWriteResult.READ_ONLY
+            "longPressAction" -> preferences.longPressAction =
+                GestureAction.entries.firstOrNull { it.storageKey == value } ?: return ConsoleWriteResult.READ_ONLY
+            "doubleTapAction" -> preferences.doubleTapAction =
+                GestureAction.entries.firstOrNull { it.storageKey == value } ?: return ConsoleWriteResult.READ_ONLY
+            "sideKeyShortAction" -> preferences.sideKeyShortAction =
+                GestureAction.entries.firstOrNull { it.storageKey == value } ?: return ConsoleWriteResult.READ_ONLY
+            "sideKeyLongAction" -> preferences.sideKeyLongAction =
+                GestureAction.entries.firstOrNull { it.storageKey == value } ?: return ConsoleWriteResult.READ_ONLY
             else -> return ConsoleWriteResult.READ_ONLY
         }
         // 写入成功后通知界面重读：否则运行中的界面要等重启才看到新值
@@ -412,7 +488,25 @@ class AgentPreferencesSettingsPort(
         ) ?: return false
         val activeId = existing.activeProfileId?.takeIf { id -> book.profiles.any { it.id == id } }
             ?: book.profiles.firstOrNull()?.id
-        preferences.saveProviderProfiles(if (activeId == null) book else book.select(activeId))
+        val nextBook = if (activeId == null) book else book.select(activeId)
+        preferences.saveProviderProfiles(nextBook)
+        nextBook.active()?.let { active ->
+            if (active.baseUrl.isNotBlank()) preferences.baseUrl = active.baseUrl
+            if (active.modelName.isNotBlank()) {
+                preferences.modelName = active.modelName
+                val mappedProto = ModelConfigCodec.parseProtocol(active.apiProtocol)
+                val cfgBook = ModelConfigCodec.decode(preferences.modelConfigsJson)
+                val existingCfg = cfgBook.findById(active.modelName)
+                val nextCfg = (existingCfg ?: com.example.myapplication.agent.ModelConfig(id = active.modelName))
+                    .copy(id = active.modelName, protocol = mappedProto)
+                preferences.modelConfigsJson = ModelConfigCodec.encode(cfgBook.upsert(nextCfg))
+            }
+            if (active.apiKeys.isNotEmpty() && preferences.apiKey !in active.apiKeys) {
+                preferences.apiKey = active.apiKeys.first()
+            }
+            preferences.customHeadersJson = active.customHeadersJson
+            preferences.proxyUrl = active.proxyUrl
+        }
         return true
     }
 }
@@ -507,7 +601,19 @@ internal object ConsoleBridge {
         "connection-test" -> connectionTest(preferences)
         "compact-now" -> compactNow(preferences)
         "reset-settings" -> resetSettings(context, preferences)
+        "net-diag" -> netDiag(context, preferences)
         else -> ""
+    }
+
+    private fun netDiag(context: Context, preferences: AgentPreferences): String = runBlocking {
+        val results = NetworkDiagnostics(
+            context = context,
+            baseUrl = { preferences.baseUrl },
+            timeouts = DiagnosticTimeouts.of(preferences.netDiagTimeoutMs),
+        ).run()
+        val (issues, detail) = DiagnosticSummaryFormatter.summarize(results)
+        NetworkDiagnosisStore(context).save(issues, System.currentTimeMillis())
+        "网络自检完成：${results.size} 项中 $issues 项异常（$detail）"
     }
 
     /**
@@ -518,7 +624,13 @@ internal object ConsoleBridge {
      */
     private fun connectionTest(preferences: AgentPreferences): String = runBlocking {
         val baseUrl = preferences.baseUrl
-        val (costMs, models) = AgentDispatcher.fetchRemoteModels(baseUrl, preferences.apiKey)
+        val (costMs, models) = AgentDispatcher.fetchRemoteModels(
+            baseUrl = baseUrl,
+            apiKey = preferences.apiKey,
+            wifiOnly = preferences.wifiOnlyRequests,
+            proxyUrl = com.example.myapplication.agent.activeProxyUrl(preferences),
+            customHeadersJson = preferences.customHeadersJson,
+        )
         if (costMs < 0) {
             "连接失败：网络不可达，或服务端拒绝了鉴权（请检查 Base URL 与 API Key）"
         } else {
@@ -554,7 +666,13 @@ internal object ConsoleBridge {
     internal fun refreshModels(
         preferences: AgentPreferences,
         fetcher: suspend (baseUrl: String, apiKey: String) -> Pair<Long, List<String>> = { url, key ->
-            AgentDispatcher.fetchRemoteModels(url, key)
+            AgentDispatcher.fetchRemoteModels(
+                baseUrl = url,
+                apiKey = key,
+                wifiOnly = preferences.wifiOnlyRequests,
+                proxyUrl = com.example.myapplication.agent.activeProxyUrl(preferences),
+                customHeadersJson = preferences.customHeadersJson,
+            )
         },
     ): String = runBlocking {
         val (costMs, models) = fetcher(preferences.baseUrl, preferences.apiKey)
@@ -596,13 +714,35 @@ internal object ConsoleBridge {
         return "已恢复默认设置（长期记忆与控制台访问码已保留）"
     }
 
-    private fun exportSettings(context: Context, preferences: AgentPreferences): String {
+    internal fun exportSettings(context: Context, preferences: AgentPreferences): String {
         val appearancePrefs = context.getSharedPreferences(AppearanceStore.FileName, Context.MODE_PRIVATE)
         val snapshot = LinkedHashMap(AgentPreferencesSettingsPort(preferences, appearancePrefs).snapshot())
-        for (secret in ConsoleSecrets.KEYS) {
-            snapshot[secret] = ConsoleSecrets.mask(snapshot[secret] as? String)
+        // 只处理导出副本。编辑端仍需完整的供应商档案来保存修改。
+        ConsoleSecrets.KEYS.forEach { snapshot.remove(it) }
+        snapshot.remove("mcpHeadersJson")
+        snapshot.remove("customHeaders")
+        snapshot.remove("proxyUrl")
+        for (key in listOf("baseUrl", "mcpEndpoint")) snapshot[key] = exportEndpoint(snapshot[key])
+        snapshot["providerProfiles"] = (snapshot["providerProfiles"] as? List<*>).orEmpty().mapNotNull { raw ->
+            val profile = raw as? Map<*, *> ?: return@mapNotNull null
+            buildMap<String, String> {
+                for (key in listOf("name", "model", "apiProtocol")) {
+                    (profile[key] as? String)?.let { put(key, it) }
+                }
+                put("baseUrl", exportEndpoint(profile["baseUrl"]))
+            }
         }
         return ConsoleJson.write(snapshot)
+    }
+
+    /** 地址可能夹带账号、查询令牌或片段。无法可靠拆分时不输出原文。 */
+    private fun exportEndpoint(raw: Any?): String {
+        val uri = runCatching { java.net.URI((raw as? String).orEmpty().trim()) }.getOrNull() ?: return ""
+        val scheme = uri.scheme?.lowercase() ?: return ""
+        if (scheme != "http" && scheme != "https") return ""
+        val host = uri.host ?: return ""
+        val port = if (uri.port >= 0) ":${uri.port}" else ""
+        return "$scheme://$host$port${uri.rawPath.orEmpty()}"
     }
 
     private fun readAsset(context: Context, name: String): ByteArray? = runCatching {

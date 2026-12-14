@@ -9,12 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * "刚开始"窗口（设置项 bottom_bar_auto_hide_ms）的真实接线。
- *
- * 窗口语义本身由 BottomBarCollapseGateTest 钉死（窗口内滚动才自动收起、过窗口不收、越界夹取）；
- * 这里钉的是"滑杆不是假开关"：ChatScreen 必须从偏好读延时并交给闸门，不许写死常量。
- */
+/** 底栏收起延时从首次变淡开始计时。 */
 class BottomBarAutoHideTest {
 
     @Test
@@ -27,8 +22,9 @@ class BottomBarAutoHideTest {
     @Test
     fun theChatScreenReadsThePreferenceInsteadOfTheConstant() {
         val chat = readProjectFile("src/main/java/com/example/myapplication/presentation/ui/chat/ChatScreen.kt")
-        assertTrue("必须从偏好取延时", chat.contains("AgentPreferences(context).bottomBarAutoHideMs"))
-        assertTrue("必须把延时交给闸门", chat.contains("delayMs = autoHideMs"))
+        assertTrue("设置有变更时重读主键延时", chat.contains("SettingsChangeBus.revision.collectAsState()") &&
+            chat.contains("remember(presenceRevision, preferences)"))
+        assertTrue("主键收起策略直接读取传入的偏好", chat.contains("PresencePolicy(collapseAfterMs = preferences.bottomBarAutoHideMs)"))
         assertFalse("不许再直接用常量当延时", chat.contains("delay(AUTO_COLLAPSE_DELAY_MS)"))
     }
 }

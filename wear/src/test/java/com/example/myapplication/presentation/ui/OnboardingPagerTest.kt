@@ -416,7 +416,7 @@ class OnboardingSourceGuardTest {
         assertTrue(body.contains("Wear.TextTitle"))
         assertTrue(body.contains("Wear.TextBody"))
         assertTrue(body.contains("layout.descriptionFontSp.sp"))
-        assertTrue("说明必须降为次级文本，不能与标题抢焦点", body.contains("color = Wear.Palette.TextSecondary"))
+        assertTrue("说明必须降为次级文本，不能与标题抢焦点", body.contains("color = MaterialTheme.colorScheme.onSurfaceVariant"))
         assertTrue(body.contains("maxLines = 1"))
     }
 
@@ -428,7 +428,12 @@ class OnboardingSourceGuardTest {
             "private fun IntroTheaterBody(",
             "screen"
         )
-        assertTrue(screen.contains("WearMaterialTheme"))
+        assertTrue(screen.contains("MaterialTheme("))
+        assertTrue(screen.contains("colorScheme = remember { ColorScheme() }"))
+        assertFalse(source.contains("Wear.Palette."))
+        assertFalse(source.contains("Color(0x"))
+        assertFalse(source.contains("Color.White") || source.contains("Color.Black"))
+        assertFalse(source.contains("graphics.lerp"))
         assertTrue(screen.contains("OnboardingGeometry.layoutFor("))
         assertTrue(screen.contains("slideInVertically"))
         assertTrue(screen.contains("motionSpec(animationsEnabled, Wear.Motion.page())"))

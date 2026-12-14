@@ -92,6 +92,13 @@ class AgentToolRegistry(
             endpointSource = { preferences?.mcpEndpoint ?: "" },
             enabledSource = { preferences?.isMcpEnabled ?: false },
             maxToolPages = preferences?.mcpMaxToolPages ?: McpClient.MAX_TOOL_PAGES,
+            extraHeadersSource = {
+                com.example.myapplication.agent.net.NetworkGate.parseHeadersJson(preferences?.mcpHeadersJson)
+            },
+            wifiAllowedSource = {
+                preferences?.wifiOnlyRequests != true ||
+                    com.example.myapplication.agent.net.NetworkGate.hasWifiNetwork(context)
+            },
             maxToolPagesSource = { preferences?.mcpMaxToolPages ?: McpClient.MAX_TOOL_PAGES }
         )
     }
@@ -645,11 +652,23 @@ class AgentToolRegistry(
             }
         }
 
+        if (preferences?.wifiOnlyRequests == true &&
+            !com.example.myapplication.agent.net.NetworkGate.hasWifiNetwork(context)
+        ) {
+            return JSONObject().apply {
+                put("status", "wifi_only")
+                put("message", com.example.myapplication.agent.net.NetworkGate.WIFI_ONLY_ERROR)
+            }
+        }
+
         var conn: java.net.HttpURLConnection? = null
         return try {
             val encoded = java.net.URLEncoder.encode(trimmedQuery, "UTF-8")
             val url = java.net.URL("https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1")
-            conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+            val proxyUrl = preferences?.providerProfiles()?.active()?.proxyUrl
+                ?.ifBlank { preferences?.proxyUrl }
+                ?: preferences?.proxyUrl
+            conn = com.example.myapplication.agent.net.NetworkGate.openConnection(url, proxyUrl).apply {
                 requestMethod = "GET"
                 connectTimeout = 5000
                 readTimeout = 7000
@@ -956,7 +975,7 @@ class AgentToolRegistry(
         val command = args.optString("command", "")
         ShellPolicy.validate(command)?.let { return errorJson("invalid_command", it) }
         val runner = shellRunner ?: return errorJson("privilege_unavailable", "特权执行层尚未接线")
-        val requested = if (args.has("timeout")) args.optLong("timeout") else null
+        val requested = if (args.has("timeout") && !args.isNull("timeout")) args.optLong("timeout") else null
         // 模型没给超时时用设置项 shell_command_timeout_ms，而不是出厂常量
         val run = runner.run(command, ShellPolicy.clampTimeout(requested, shellTimeoutFallbackMs()))
         return shellResultJson(run)
@@ -1088,7 +1107,7 @@ class AgentToolRegistry(
         val planned = WearClockPolicy.planAlarm(
             hour = args.optInt("hour", -1),
             minute = args.optInt("minute", -1),
-            label = if (args.has("label")) args.optString("label", "") else null,
+            label = if (args.has("label") && !args.isNull("label")) args.optString("label", "") else null,
             repeatWeekdays = weekdays,
             skipUi = args.optBoolean("skipUi", true),
             vibrate = args.optBoolean("vibrate", false),
@@ -1118,7 +1137,7 @@ class AgentToolRegistry(
 
     /** start_timer：秒数与"人话时长"二选一；两个都给时以秒数为准（更精确的那个）。 */
     private fun executeStartTimer(args: JSONObject): JSONObject {
-        val seconds = if (args.has("durationSeconds")) {
+        val seconds = if (args.has("durationSeconds") && !args.isNull("durationSeconds")) {
             args.optInt("durationSeconds", 0)
         } else {
             WearClockPolicy.parseDurationSeconds(args.optString("duration", ""))
@@ -1126,7 +1145,7 @@ class AgentToolRegistry(
         }
         val planned = WearClockPolicy.planTimer(
             seconds = seconds,
-            label = if (args.has("label")) args.optString("label", "") else null,
+            label = if (args.has("label") && !args.isNull("label")) args.optString("label", "") else null,
             skipUi = args.optBoolean("skipUi", true),
         )
         val plan = when (planned) {

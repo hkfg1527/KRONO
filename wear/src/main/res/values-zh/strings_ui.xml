@@ -16,6 +16,7 @@
     <string name="ui_compact_success">上下文已压缩</string>
     <string name="ui_compact_skipped">当前对话无需压缩</string>
     <string name="ui_compact_busy">请等当前回复结束后再压缩</string>
+    <string name="ui_send_busy">请等当前回复结束后再发送</string>
     <string name="ui_compact_failed">压缩失败：%1$s</string>
     <string name="ui_drawer_current_model">当前模型</string>
     <string name="ui_drawer_model_count_tap_expand">共 %1$d 个 · 点按切换</string>
@@ -55,7 +56,7 @@
     <string name="ui_approval_headline_high">高风险操作</string>
 
     <!-- 工具胶囊与思考胶囊。 -->
-    <string name="ui_thought_thinking">思考中</string>
+    <string name="ui_thought_thinking">正在思考中</string>
     <string name="ui_thought_done">思考完成 · %1$ds</string>
     <string name="ui_thought_elapsed">· %1$ds</string>
     <string name="ui_tool_call_name">调用工具 %1$s</string>
@@ -74,4 +75,6 @@
     <string name="ui_input_remove_image">已附 %1$d 张图 · 点按移除</string>
     <string name="ui_chat_attached_images">[附带 %1$d 张图片]</string>
     <string name="ui_image_load_failed">无法读取所选图片</string>
+    <string name="ui_chat_thinking">等待模型返回可显示的摘要…</string>
+    <string name="wearchat_notice_asr_disabled">语音输入已在设置中关闭</string>
 </resources>

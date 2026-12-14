@@ -158,6 +158,62 @@ class ConsoleSecretMaskTest {
         assertTrue("掩码非空才表示已设置", (settings["apiKey"] as String).isNotEmpty())
     }
 
+    @Test
+    fun mcpHeadersJsonMasksSensitiveHeadersAndPreservesLiveValuesOnEcho() {
+        val rawHeaders = """{"Authorization":"Bearer mcp-secret-123456","X-Api-Key":"key-abcdef987654","X-Env":"prod"}"""
+        val port = RecordingPort(
+            snapshot().toMutableMap().apply { put("mcpHeadersJson", rawHeaders) }
+        )
+        val state = settingsOf(get(port))
+        val maskedHeadersRaw = state["mcpHeadersJson"] as String
+        assertFalse("不得泄露明文 Authorization", maskedHeadersRaw.contains("mcp-secret-123456"))
+        assertFalse("不得泄露明文 X-Api-Key", maskedHeadersRaw.contains("key-abcdef987654"))
+        assertTrue("非敏感请求头 X-Env 应保留", maskedHeadersRaw.contains("prod"))
+
+        val postResult = post(port, mapOf("mcpHeadersJson" to maskedHeadersRaw))
+        assertEquals(true, postResult["ok"])
+        val saved = ConsoleJson.parseObject(port.values["mcpHeadersJson"] as String)!!
+        assertEquals("Bearer mcp-secret-123456", saved["Authorization"])
+        assertEquals("key-abcdef987654", saved["X-Api-Key"])
+        assertEquals("prod", saved["X-Env"])
+    }
+
+    @Test
+    fun providerProfilesMaskApiKeysAndSensitiveHeadersAndPreserveOnEcho() {
+        val initialProfiles = listOf(
+            linkedMapOf<String, Any?>(
+                "name" to "主站",
+                "baseUrl" to "https://api.example.com/v1",
+                "model" to "gpt-4o",
+                "apiProtocol" to "openai_chat",
+                "apiKeys" to listOf("sk-prof-primary-123456", "sk-prof-backup-987654"),
+                "customHeadersJson" to """{"Authorization":"Bearer hdr-secret-9999","X-App":"wrist"}""",
+                "proxyUrl" to "",
+            )
+        )
+        val port = RecordingPort(
+            snapshot().toMutableMap().apply { put("providerProfiles", initialProfiles) }
+        )
+        val response = api(port).handle(ConsoleRequest("GET", "/api/state", query = mapOf("t" to TOKEN)))
+        val stateText = response.text()
+        assertFalse("不得泄露档案 apiKeys 明文", stateText.contains("sk-prof-primary-123456"))
+        assertFalse("不得泄露档案备份 apiKey 明文", stateText.contains("sk-prof-backup-987654"))
+        assertFalse("不得泄露档案 customHeadersJson 密钥明文", stateText.contains("hdr-secret-9999"))
+        assertTrue("非敏感档案请求头应保留", stateText.contains("wrist"))
+
+        @Suppress("UNCHECKED_CAST")
+        val returnedProfiles = settingsOf(ConsoleJson.parseObject(stateText)!!)["providerProfiles"] as List<Map<String, Any?>>
+        val echoed = post(port, mapOf("providerProfiles" to returnedProfiles))
+        assertEquals(true, echoed["ok"])
+
+        @Suppress("UNCHECKED_CAST")
+        val storedProfiles = port.values["providerProfiles"] as List<Map<String, Any?>>
+        assertEquals(listOf("sk-prof-primary-123456", "sk-prof-backup-987654"), storedProfiles[0]["apiKeys"])
+        val storedHdr = ConsoleJson.parseObject(storedProfiles[0]["customHeadersJson"] as String)!!
+        assertEquals("Bearer hdr-secret-9999", storedHdr["Authorization"])
+        assertEquals("wrist", storedHdr["X-App"])
+    }
+
     private companion object {
         const val TOKEN = "1234"
         const val LIVE_API_KEY = "sk-live-0123456789abcdef"

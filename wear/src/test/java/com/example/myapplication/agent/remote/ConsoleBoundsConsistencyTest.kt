@@ -33,6 +33,17 @@ class ConsoleBoundsConsistencyTest {
         "maxContextTurns" to SettingsKey.CONTEXT_TURNS,
         "requestTimeoutSeconds" to SettingsKey.TIMEOUT,
         "requestRetries" to SettingsKey.REQUEST_RETRIES,
+        "retryBackoffMs" to SettingsKey.RETRY_BACKOFF_MS,
+        "netDiagTimeoutMs" to SettingsKey.NET_DIAG_TIMEOUT_MS,
+        "mcpMaxToolPages" to SettingsKey.MCP_MAX_TOOL_PAGES,
+        "streamEmitIntervalMs" to SettingsKey.STREAM_EMIT_INTERVAL_MS,
+        "streamEmitChars" to SettingsKey.STREAM_EMIT_CHARS,
+        "keepLastTurns" to SettingsKey.KEEP_LAST_TURNS,
+        "maxAgentSteps" to SettingsKey.MAX_AGENT_STEPS,
+        "idleSpinStopAfter" to SettingsKey.IDLE_SPIN_STOP_AFTER,
+        "toolResultMaxChars" to SettingsKey.TOOL_RESULT_MAX_CHARS,
+        "subagentMaxDepth" to SettingsKey.SUBAGENT_MAX_DEPTH,
+        "subagentIdleSpinLimit" to SettingsKey.SUBAGENT_IDLE_SPIN_LIMIT,
         "historyCompressThreshold" to SettingsKey.COMPRESS_THRESHOLD,
     )
 

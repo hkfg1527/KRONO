@@ -30,10 +30,11 @@ class ConsoleSettingsMappingTest {
         settings(store).snapshot()[key]
 
     private fun sampleFor(field: ConsoleField, current: Any?): Any = when (field.type) {
-        ConsoleFieldType.STRING -> if (field.structured) {
-            listOf(mapOf("name" to "sample-profile", "baseUrl" to "https://sample.example.com", "model" to "sample-model"))
-        } else {
-            "console-" + field.key
+        ConsoleFieldType.STRING -> when {
+            field.key == "providerProfiles" ->
+                listOf(mapOf("name" to "sample-profile", "baseUrl" to "https://sample.example.com", "model" to "sample-model"))
+            field.structured -> """{"X-Console":"sample"}"""
+            else -> "console-" + field.key
         }
         ConsoleFieldType.FLOAT -> {
             val min = field.min ?: 0.0
@@ -41,12 +42,17 @@ class ConsoleSettingsMappingTest {
             (min + (max - min) / 2.0).toFloat()
         }
         ConsoleFieldType.INT -> {
-            // 取样必须落在字段自己声明的区间里：新增字段带上下限时，7 这种硬编码值会被夹取，
-            // 于是"写入后读回原值"这条断言测的就不再是映射，而是夹取。
-            val min = (field.min ?: 0.0).toInt()
-            val max = (field.max ?: Int.MAX_VALUE.toDouble()).toInt()
-            val mid = min + (max - min) / 2
-            if (mid == (current as? Number)?.toInt()) (mid + 1).coerceAtMost(max) else mid
+            val allowedInts = field.allowed.mapNotNull { it.toIntOrNull() }
+            if (allowedInts.isNotEmpty()) {
+                allowedInts.firstOrNull { it != (current as? Number)?.toInt() } ?: allowedInts.last()
+            } else {
+                // 取样必须落在字段自己声明的区间里：新增字段带上下限时，7 这种硬编码值会被夹取，
+                // 于是"写入后读回原值"这条断言测的就不再是映射，而是夹取。
+                val min = (field.min ?: 0.0).toInt()
+                val max = (field.max ?: Int.MAX_VALUE.toDouble()).toInt()
+                val mid = min + (max - min) / 2
+                if (mid == (current as? Number)?.toInt()) (mid + 1).coerceAtMost(max) else mid
+            }
         }
         ConsoleFieldType.BOOLEAN -> !(current as? Boolean ?: false)
         ConsoleFieldType.ENUM -> field.allowed.last()

@@ -1,0 +1,7 @@
+<resources>
+    <string name="settings_turn_count">上下文 %1$d 轮</string>
+    <string name="settings_status_on">已开启</string>
+    <string name="settings_status_off">已关闭</string>
+    <string name="settings_voice_both">输入与播报</string>
+    <string name="settings_active_label">已启用</string>
+</resources>

@@ -251,6 +251,16 @@ fun TerminalSettingsScreen(
                             }
                         }
                     }
+                    control.actionId == ACTION_NET_DIAG && !fetchingModelsState.value -> {
+                        fetchingModelsState.value = true
+                        context.vibrateTick()
+                        scope.launch {
+                            runCatching { store.runNetworkDiagnostics() }
+                            fetchingModelsState.value = false
+                            valuesState.value = store.snapshot()
+                            context.vibrateConfirm()
+                        }
+                    }
                     else -> context.vibrateTick()
                 }
                 is SettingControl.MemoryList -> {
@@ -607,7 +617,12 @@ private fun currentTextFor(key: SettingsKey, store: SettingsStore): String {
     val values = store.snapshot()
     return when (key) {
         SettingsKey.BASE_URL -> values.baseUrl
+        SettingsKey.MODEL_ALIAS -> values.modelAliases[values.modelName.lowercase()].orEmpty()
+        SettingsKey.MODEL_EFFORT_VALUE -> values.modelEffortValue
+        SettingsKey.PROXY_URL -> values.proxyUrl
         SettingsKey.MCP_ENDPOINT -> values.mcpEndpoint
+        SettingsKey.MCP_DISABLED_TOOLS -> values.mcpDisabledToolsDisplay
+        SettingsKey.SUMMARY_MODEL -> values.summaryModel
         SettingsKey.SYSTEM_PROMPT -> values.systemPrompt
         else -> ""
     }

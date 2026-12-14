@@ -19,6 +19,15 @@ import org.junit.Test
  */
 class ConversationGroupingTest {
 
+    @Test fun sameReplyKeepsItsIdentityWithoutAReasoningDelta() {
+        val prompt = ConversationBlock.Text(id = "u", content = "hi", isUser = true)
+        fun key(block: ConversationBlock) = (ConversationGrouping.groupBlocks(
+            listOf(prompt, block)
+        ).last() as RenderableConversationItem.AssistantTurn).key
+        assertEquals(key(ConversationBlock.Thought("waiting:u", "")),
+            key(ConversationBlock.Text(id = "a", content = "hi")))
+    }
+
     @Test
     fun testGrouping_userPromptFollowedByThoughtAndText_groupedIntoSingleAssistantTurn() {
         val promptBlock = ConversationBlock.Text(id = "user_1", content = "今天北京天气怎么样？")

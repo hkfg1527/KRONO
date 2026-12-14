@@ -51,9 +51,8 @@ private fun scrollMs(
  * 底栏"渐进让位"状态机的契约测试（三段式：常亮 → 变淡 55% → 收起成小白条）。
  *
  * 三条核心口径在这里被钉死：
- *  1. 300ms 才淡、3000ms 才收，中间任何时刻都不许一步跳；
- *  2. 计时是**累计**不是连续：断续转表冠（间隔 < 2000ms 的停顿）照样攒到 3 秒，
- *     只有停顿真的超过 2000ms 才清零；
+ *  1. 开始滚动即淡，默认从变淡算 3000ms 收起。
+ *  2. 停手保持变淡，表冠换格不能延后计时。
  *  3. 收起不是死状态：滚到最新消息处 / 轻触小白条 / 新回合 / 强制态都能把它打开。
  */
 class BottomBarPresenceTest {
@@ -61,19 +60,20 @@ class BottomBarPresenceTest {
     private val policy = PresencePolicy()
 
     @Test
-    fun fadeBeginsAtThreeHundredMillisecondsAndNotBefore() {
+    fun customFadeBeginsAtThreeHundredMillisecondsAndNotBefore() {
+        val delayed = PresencePolicy(fadeAfterMs = 300)
         val before = chain(
             PresenceState(),
             PresenceEvent.Scroll(0),
             PresenceEvent.Scroll(100),
             PresenceEvent.Scroll(200),
-            PresenceEvent.Scroll(290),
+            PresenceEvent.Scroll(290), policy = delayed,
         )
         assertEquals("累计滚动 290ms", 290L, before.scrolledMs)
         assertEquals(BarPresence.Expanded, before.presence)
         assertEquals("0.29s 还没到淡出门（300ms），必须常亮", 1f, before.alpha, 1e-6f)
 
-        val atThreshold = reduce(before, PresenceEvent.Scroll(300))
+        val atThreshold = reduce(before, PresenceEvent.Scroll(300), delayed)
         assertEquals(300L, atThreshold.scrolledMs)
         assertEquals(
             "到 300ms 仍是展开态，只是变淡——不是一步跳收起",
@@ -98,38 +98,28 @@ class BottomBarPresenceTest {
 
     @Test
     fun intermittentCrownTicksKeepAccumulatingAcrossAShortPause() {
-        // 真人转表冠是一格一格断续的：滚 1s → 停 1.9s → 再滚 2.1s。
-        // 若按"连续计时"（一停顿就从头数），第二段只有 2.1s，永远等不到 3s，方案就废了。
+        // 表冠间隔既不打断变淡也不重置截止时间。
         val firstBurst = scrollTo(PresenceState(), 0, 1000, policy)
         assertEquals(1000L, firstBurst.scrolledMs)
 
-        val paused = reduce(firstBurst, PresenceEvent.Idle(2900))
-        assertEquals("1.9s 的停顿不清零（清零阈值是 2000ms）", 1000L, paused.scrolledMs)
-        assertEquals("停顿期间停在变淡态", 0.55f, paused.alpha, 1e-6f)
-
-        val secondBurst = scrollTo(paused, 2900, 5000, policy)
-        assertEquals("两段实际滚动 1.0s + 2.1s = 3.1s，停顿本身不计时", 3100L, secondBurst.scrolledMs)
-        assertEquals("断续累计跨过 3s → 收起", BarPresence.Collapsed, secondBurst.presence)
+        val paused = reduce(firstBurst, PresenceEvent.Idle(1150))
+        assertEquals(1000L, paused.scrolledMs)
+        assertEquals(0.55f, paused.alpha, 1e-6f)
+        val secondBurst = scrollTo(paused, 1200, 3100, policy)
+        assertEquals(3100L, secondBurst.scrolledMs)
+        assertEquals(BarPresence.Collapsed, secondBurst.presence)
     }
 
     @Test
-    fun aPauseLongerThanTwoSecondsCollapsesTheBarAndClearsTheAccumulation() {
-        val twoSeconds = scrollTo(PresenceState(), 0, 2000, policy)
-        assertEquals(2000L, twoSeconds.scrolledMs)
-        assertEquals(0.55f, twoSeconds.alpha, 1e-6f)
-
-        val afterIdle = reduce(twoSeconds, PresenceEvent.Idle(4100))
-        assertEquals("空闲 2.1s 超过 2000ms → 累计清零", 0L, afterIdle.scrolledMs)
-        assertEquals("清零后不透明度回到 1.0", 1f, afterIdle.alpha, 1e-6f)
-        assertEquals(
-            "变过淡再发呆 2.1s：按主人 2026-12-12 的口径收成小白条（旧口径只是恢复常亮）",
-            BarPresence.Collapsed,
-            afterIdle.presence,
-        )
-
-        val restarted = scrollTo(afterIdle, 4100, 5600, policy)
-        assertEquals("清零后重新累计只有 1.5s", 1500L, restarted.scrolledMs)
-        assertEquals("收起是粘住的结论：再滚 1.5s 不会自己弹开", BarPresence.Collapsed, restarted.presence)
+    fun aPauseLongerThanTwoSecondsKeepsTheFirstDeadline() {
+        val first = scrollTo(PresenceState(), 0, 500, policy)
+        val paused = reduce(first, PresenceEvent.Idle(2800))
+        assertEquals(0.55f, paused.alpha, 1e-6f)
+        assertEquals(0L, paused.fadedAtMs)
+        val resumed = reduce(paused, PresenceEvent.Scroll(2900))
+        assertEquals(0L, resumed.fadedAtMs)
+        assertEquals(BarPresence.Expanded, resumed.presence)
+        assertEquals(BarPresence.Collapsed, reduce(resumed, PresenceEvent.Idle(3000)).presence)
     }
 
     @Test
@@ -153,23 +143,24 @@ class BottomBarPresenceTest {
     }
 
     @Test
-    fun tappingTheStripTakesOverTheRoundAndBlocksEveryLaterAutoCollapse() {
+    fun tappingTheStripBlocksIdleCollapseOnlyUntilTheNextScroll() {
         val collapsed = scrollMs(policy, 3100)
         val reopened = reduce(collapsed, PresenceEvent.TapStrip(3200))
         assertEquals(BarPresence.Expanded, reopened.presence)
-        assertTrue("轻触小白条 = 用户接管这一轮", reopened.userTookOver)
+        assertTrue("轻触小白条后先保持展开", reopened.userTookOver)
         assertEquals(1f, reopened.alpha, 1e-6f)
         assertEquals(0L, reopened.scrolledMs)
 
-        val afterTenSeconds = scrollTo(reopened, 3200, 13_200, policy)
-        assertEquals("接管后滚 10s 也不许自动收起", BarPresence.Expanded, afterTenSeconds.presence)
-        assertTrue(afterTenSeconds.userTookOver)
-        assertEquals("接管期间不累计", 0L, afterTenSeconds.scrolledMs)
-        assertEquals(1f, afterTenSeconds.alpha, 1e-6f)
-
-        val afterIdle = reduce(afterTenSeconds, PresenceEvent.Idle(20_000))
-        assertTrue("空闲探测不得偷偷解掉接管", afterIdle.userTookOver)
-        assertEquals(BarPresence.Expanded, afterIdle.presence)
+        val stillOpen = reduce(reopened, PresenceEvent.Idle(12_000))
+        assertEquals(reopened, stillOpen)
+        val resumed = scrollTo(stillOpen, 13_000, 15_999, policy)
+        assertFalse(resumed.userTookOver)
+        assertEquals(0.55f, resumed.alpha, 0f)
+        assertEquals(2999L, resumed.scrolledMs)
+        assertEquals(BarPresence.Expanded, resumed.presence)
+        val collapsedAgain = reduce(resumed, PresenceEvent.Scroll(16_000))
+        assertEquals(BarPresence.Collapsed, collapsedAgain.presence)
+        assertEquals(1f, collapsedAgain.alpha, 0f)
     }
 
     @Test
@@ -237,7 +228,7 @@ class BottomBarPresenceTest {
         assertEquals(1000L, duplicate.scrolledMs)
 
         var previous = forward
-        for (atMs in listOf(1500L, 1200L, 1800L, 1800L, 2100L)) {
+        for (atMs in listOf(1200L, 1100L, 1400L, 1400L, 1600L)) {
             val next = reduce(previous, PresenceEvent.Scroll(atMs))
             assertTrue("累计不得为负（atMs=$atMs）", next.scrolledMs >= 0L)
             assertTrue("累计不得回退（atMs=$atMs）", next.scrolledMs >= previous.scrolledMs)
@@ -288,24 +279,26 @@ class BottomBarPresenceTest {
             val tag = "policy(fade=${policy.fadeAfterMs}, collapse=${policy.collapseAfterMs}, " +
                 "idle=${policy.idleResetMs}, alpha=${policy.fadeAlpha})"
 
-            val beforeFade = scrollTo(PresenceState(), 0, policy.fadeAfterMs - 10, policy)
+            val beforeFade = if (policy.fadeAfterMs == 0L) PresenceState() else scrollTo(PresenceState(), 0, policy.fadeAfterMs - 10, policy)
             assertEquals("$tag：淡出门前必须常亮", 1f, beforeFade.alpha, 1e-6f)
 
             val faded = scrollTo(PresenceState(), 0, policy.fadeAfterMs, policy)
             assertEquals("$tag：到淡出门", policy.fadeAlpha, faded.alpha, 1e-6f)
             assertEquals(BarPresence.Expanded, faded.presence)
 
-            val beforeCollapse = scrollTo(PresenceState(), 0, policy.collapseAfterMs - 10, policy)
+            val deadline = policy.fadeAfterMs + policy.collapseAfterMs
+            assertEquals(policy.fadeAfterMs, faded.fadedAtMs)
+            val beforeCollapse = scrollTo(faded, policy.fadeAfterMs, deadline - 10, policy)
             assertEquals("$tag：收起步前仍是展开", BarPresence.Expanded, beforeCollapse.presence)
             assertEquals("$tag：收起步前的不透明度", policy.fadeAlpha, beforeCollapse.alpha, 1e-6f)
 
-            val collapsed = scrollTo(PresenceState(), 0, policy.collapseAfterMs, policy)
+            val collapsed = reduce(beforeCollapse, PresenceEvent.Idle(deadline), policy)
             assertEquals("$tag：到收起步", BarPresence.Collapsed, collapsed.presence)
             assertEquals("$tag：收起态不淡", 1f, collapsed.alpha, 1e-6f)
 
             val afterLongIdle = reduce(
                 collapsed,
-                PresenceEvent.Idle(policy.collapseAfterMs + policy.idleResetMs + 1),
+                PresenceEvent.Idle(deadline + policy.idleResetMs + 1),
             )
             assertEquals(
                 "$tag：超时停顿清累计，但不许把已收起的小白条自己弹开",
@@ -315,7 +308,7 @@ class BottomBarPresenceTest {
 
             val reopened = reduce(
                 afterLongIdle,
-                PresenceEvent.TapStrip(policy.collapseAfterMs + policy.idleResetMs + 2),
+                PresenceEvent.TapStrip(deadline + policy.idleResetMs + 2),
             )
             assertEquals("$tag：轻触展开", BarPresence.Expanded, reopened.presence)
             assertTrue("$tag：轻触即接管", reopened.userTookOver)
@@ -338,24 +331,21 @@ class BottomBarPresenceTest {
     }
 
     @Test
-    fun pausingAfterTheFadeCollapsesTheBarWithoutAnyTap() {
-        // 主人 2026-12-12 口径：滑动之后「用户没点击、静止不动」也该自己消失成小白条，
-        // 不然收起太难触发（只靠累计滚满 3 秒，实际很难撞到）。
+    fun pausingAfterTheFadeKeepsTheStripDeadlineEvenWithoutAnotherTap() {
         val faded = scrollTo(PresenceState(), 0, 1000, policy)
-        assertEquals(0.55f, faded.alpha, 1e-6f)
-        assertEquals(BarPresence.Expanded, faded.presence)
-
-        val afterIdle = reduce(faded, PresenceEvent.Idle(3001))
-
-        assertEquals("停顿越过 2000ms 且已经变过淡 → 收成小白条", BarPresence.Collapsed, afterIdle.presence)
-        assertEquals("收起态不透明度回到 1.0", 1f, afterIdle.alpha, 1e-6f)
-        assertEquals("收起时累计清零", 0L, afterIdle.scrolledMs)
+        val waiting = reduce(faded, PresenceEvent.Idle(2999))
+        assertEquals(0.55f, waiting.alpha, 1e-6f)
+        assertEquals(BarPresence.Expanded, waiting.presence)
+        val expired = reduce(waiting, PresenceEvent.Idle(3000))
+        assertEquals(BarPresence.Collapsed, expired.presence)
+        assertEquals(1f, expired.alpha, 1e-6f)
+        assertEquals(null, expired.fadedAtMs)
     }
 
     @Test
     fun aShortNudgeThatNeverFadedJustRestoresFullOpacity() {
         // 只蹭了 200ms（没到 300ms 淡出门）：用户根本没看到变化，不该突然把底栏收走。
-        val nudged = scrollTo(PresenceState(), 0, 200, policy)
+        val nudged = scrollTo(PresenceState(), 0, 200, PresencePolicy(fadeAfterMs = 300))
         assertEquals(1f, nudged.alpha, 1e-6f)
 
         val afterIdle = reduce(nudged, PresenceEvent.Idle(2201))
@@ -366,30 +356,29 @@ class BottomBarPresenceTest {
     }
 
     @Test
-    fun theIdleCollapseNeverFiresWhileTheUserHasTakenOver() {
+    fun aShortScrollAfterReopeningStartsANewTimer() {
         val takenOver = reduce(scrollMs(policy, 1000), PresenceEvent.TapStrip(1100))
         assertTrue(takenOver.userTookOver)
-
         val scrolledAgain = scrollTo(takenOver, 1100, 2000, policy)
-        val afterIdle = reduce(scrolledAgain, PresenceEvent.Idle(4100))
-
-        assertEquals("用户接管过：发呆也不许自动收起", BarPresence.Expanded, afterIdle.presence)
-        assertTrue(afterIdle.userTookOver)
+        val before = reduce(scrolledAgain, PresenceEvent.Idle(4099))
+        assertEquals(0.55f, before.alpha, 0f)
+        assertFalse(before.userTookOver)
+        val after = reduce(before, PresenceEvent.Idle(4100))
+        assertEquals(BarPresence.Collapsed, after.presence)
+        assertEquals(1f, after.alpha, 0f)
     }
 
     @Test
-    fun theIdleResetFiresOnlyStrictlyPastTwoSeconds() {
-        val base = PresenceState(alpha = 0.55f, scrolledMs = 1200, lastScrollAtMs = 1000)
-
-        val exactlyTwoSeconds = reduce(base, PresenceEvent.Idle(3000))
-        assertEquals("正好 2000ms 不算'超过'：不清零", 1200L, exactlyTwoSeconds.scrolledMs)
-        assertEquals(0.55f, exactlyTwoSeconds.alpha, 1e-6f)
-        assertEquals("正好 2000ms 也不收起", BarPresence.Expanded, exactlyTwoSeconds.presence)
-
-        val pastTwoSeconds = reduce(base, PresenceEvent.Idle(3001))
-        assertEquals("2001ms 才清零", 0L, pastTwoSeconds.scrolledMs)
-        assertEquals(1f, pastTwoSeconds.alpha, 1e-6f)
-        assertEquals("2001ms 才收起", BarPresence.Collapsed, pastTwoSeconds.presence)
+    fun resetEventsCancelTheDimTimerWithoutAStaleCollapse() {
+        val faded = reduce(PresenceState(), PresenceEvent.Scroll(100))
+        for (reset in listOf(PresenceEvent.Forced(3099), PresenceEvent.ReachedBottom(3099),
+            PresenceEvent.TurnStart(3099), PresenceEvent.TapStrip(3099))) {
+            val restored = reduce(faded, reset)
+            assertEquals(null, restored.fadedAtMs)
+            assertEquals(1f, restored.alpha, 1e-6f)
+            assertEquals(BarPresence.Expanded, restored.presence)
+            assertEquals(restored, reduce(restored, PresenceEvent.Idle(3100)))
+        }
     }
 
     @Test

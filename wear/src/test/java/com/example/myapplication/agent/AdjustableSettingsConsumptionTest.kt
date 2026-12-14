@@ -241,13 +241,15 @@ class AdjustableSettingsConsumptionTest {
         )
         assertTrue(
             "ChatViewModel 必须把 stream_emit_interval_ms 套到节流器上",
-            viewModel.contains("throttle.updateInterval(") &&
-                viewModel.contains("displayPreferences().streamEmitIntervalMs")
+            viewModel.substringAfter("fun triggerAgent(").contains("turnDisplay = gateway.displayPreferences()") &&
+                viewModel.contains("throttle.updateInterval(turnDisplay.streamEmitIntervalMs.toLong())")
         )
         assertTrue(
             "ChatViewModel 必须把 tts_speech_rate 交给播报器",
             viewModel.contains("val display = gateway.displayPreferences()") &&
-                viewModel.contains("speaker.speak(text, display.ttsSpeechRate, display.ttsVolume, display.ttsQueueMode)")
+                viewModel.contains("speaker.speak(") &&
+                viewModel.contains("speechRate = display.ttsSpeechRate") &&
+                viewModel.contains("interruptMode = display.ttsInterruptMode")
         )
         assertTrue(
             "ChatViewModel 必须把 tts_volume 一起交给播报器（同一个调用点）",

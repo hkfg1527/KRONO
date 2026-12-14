@@ -1,6 +1,7 @@
 package com.example.myapplication.agent
 
 import com.example.myapplication.agent.contract.ConversationBlock
+import com.example.myapplication.agent.remote.ConsoleJson
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -158,7 +159,7 @@ class StreamAccumulator {
 }
 
 /**
- * 思考耗时：以**请求发出**为起点、本轮收尾为终点的墙钟跨度。
+ * 思考耗时：从请求发出到首段正文、工具调用或本轮终止。
  * 起点缺失或时钟回拨一律算 0，绝不出现负数；换算成"秒"由界面层负责。
  */
 object ThoughtDuration {
@@ -171,7 +172,7 @@ object ThoughtDuration {
  *
  * 每个 reasoning 增量改写同一粒胶囊并返回 true —— 上层据此**每来一块就提交一次状态**，
  * 这就是"思考流式上屏"的粒度保证；起点固定为**请求发出**的时刻（不是第一个增量到达的时刻，
- * 更不是响应到达的时刻），于是收尾耗时是这一轮真实的墙钟跨度，不会退化成 0s。
+ * 更不是响应到达的时刻）。正文开始后计时冻结，迟到的增量不能重启这粒胶囊。
  */
 class ThoughtTimeline(
     private val requestStartedAtMs: Long,
@@ -180,6 +181,7 @@ class ThoughtTimeline(
 ) {
     private var blockId: String? = null
     private var startedAtMs = 0L
+    private var finishedAt: Long? = null
 
     /** 已经建起来的胶囊 id；还没收到任何思考增量时为 null。 */
     val id: String? get() = blockId
@@ -189,17 +191,17 @@ class ThoughtTimeline(
         private set
 
     /** 距思考起点已经过去多久（进行中给日志与标题用）。 */
-    fun elapsedMs(): Long = ThoughtDuration.between(startedAtMs, clock())
+    fun elapsedMs(): Long = durationMs(clock())
 
-    /** 收尾耗时：请求发出到本轮结束的墙钟跨度。 */
-    fun durationMs(finishedAtMs: Long): Long = ThoughtDuration.between(startedAtMs, finishedAtMs)
+    /** 首次收尾后耗时固定，正文传输时间不计入思考。 */
+    fun durationMs(finishedAtMs: Long): Long = ThoughtDuration.between(startedAtMs, finishedAt ?: finishedAtMs)
 
     /**
      * 一个思考增量：第一次建块，之后原地改写。返回 true 表示这次需要向 UI 提交状态。
      * 空增量不建块也不提交 —— 时间线上不该出现一粒什么都没想的胶囊。
      */
     fun onReasoning(blocks: MutableList<ConversationBlock>, reasoning: String): Boolean {
-        if (reasoning.isEmpty()) return false
+        if (finishedAt != null || reasoning.isEmpty()) return false
         incrementCount++
         if (startedAtMs <= 0L) startedAtMs = if (requestStartedAtMs > 0L) requestStartedAtMs else clock()
         val id = blockId
@@ -229,6 +231,8 @@ class ThoughtTimeline(
 
     /** 收尾：胶囊从"思考中"翻成"思考完成 · Ns"。返回 true 表示需要提交一次状态。 */
     fun finish(blocks: MutableList<ConversationBlock>, reasoning: String, finishedAtMs: Long): Boolean {
+        if (finishedAt != null) return false
+        finishedAt = finishedAtMs
         val id = blockId ?: return false
         val idx = blocks.indexOfFirst { it.id == id }
         if (idx == -1) return false
@@ -253,6 +257,55 @@ object ModelStreamParser {
     fun parseLine(rawLine: String): List<StreamDelta> {
         val payload = extractDataPayload(rawLine) ?: return emptyList()
         if (payload == DONE_MARKER) return listOf(StreamDelta.Done)
+        // 兼容网关的 choices 热路径仍只解析一次。仅接受公开摘要文本，不展示签名等元数据。
+        if (payload.contains("\"candidates\"") || payload.contains("\"usageMetadata\"") || payload.contains("\"response.")) {
+            val fields = ConsoleJson.parseObject(payload)
+            if (fields != null && !fields.containsKey("choices")) {
+                if (fields.containsKey("candidates") || fields.containsKey("usageMetadata")) return geminiEvents(fields)
+                val delta = (fields["delta"] as? String)?.takeIf { it.isNotEmpty() }
+                val outputIndex = (fields["output_index"] as? Number)?.toInt() ?: 0
+                when (fields["type"]) {
+                    "response.reasoning_summary_text.delta" -> return listOfNotNull(delta?.let { StreamDelta.Reasoning(it) })
+                    "response.output_text.delta" -> return listOfNotNull(delta?.let { StreamDelta.Content(it) })
+                    "response.output_item.added" -> {
+                        val item = fields["item"] as? Map<*, *>
+                        if (item?.get("type") == "function_call") {
+                            val name = (item["name"] as? String).orEmpty()
+                            val callId = (item["call_id"] as? String)?.takeIf { it.isNotBlank() }
+                                ?: (item["id"] as? String)?.takeIf { it.isNotBlank() }
+                            val args = (item["arguments"] as? String).orEmpty()
+                            if (name.isNotEmpty() || callId != null || args.isNotEmpty()) {
+                                return listOf(
+                                    StreamDelta.ToolCall(
+                                        index = outputIndex,
+                                        id = callId,
+                                        nameDelta = name,
+                                        argumentsDelta = args
+                                    )
+                                )
+                            }
+                        }
+                        return emptyList()
+                    }
+                    "response.function_call_arguments.delta" ->
+                        return listOfNotNull(delta?.let { StreamDelta.ToolCall(index = outputIndex, id = null, nameDelta = "", argumentsDelta = it) })
+                    "response.completed" -> {
+                        val out = mutableListOf<StreamDelta>()
+                        val respObj = fields["response"] as? Map<*, *>
+                        val usageMap = respObj?.get("usage") as? Map<*, *>
+                        if (usageMap != null) {
+                            val input = (usageMap["input_tokens"] as? Number)?.toInt() ?: 0
+                            val output = (usageMap["output_tokens"] as? Number)?.toInt() ?: 0
+                            val total = (usageMap["total_tokens"] as? Number)?.toInt() ?: (input + output)
+                            out += StreamDelta.Usage(input, output, total)
+                        }
+                        out += StreamDelta.Finish("completed")
+                        out += StreamDelta.Done
+                        return out
+                    }
+                }
+            }
+        }
         val chunk = try {
             JSONObject(payload)
         } catch (_: Exception) {
@@ -279,6 +332,31 @@ object ModelStreamParser {
             parseUsage(usageObj)?.let { out.add(it) }
         }
         return out
+    }
+
+    /** Gemini 的流式和整包响应都按 parts 分离摘要、回答和工具调用。 */
+    internal fun geminiEvents(root: Map<String, Any?>): List<StreamDelta> = buildList {
+        val candidate = (root["candidates"] as? List<*>)?.firstOrNull() as? Map<*, *>
+        val content = candidate?.get("content") as? Map<*, *>
+        val parts = content?.get("parts") as? List<*>
+        parts.orEmpty().forEachIndexed { index, raw ->
+            val part = raw as? Map<*, *> ?: return@forEachIndexed
+            val text = part["text"] as? String
+            if (!text.isNullOrEmpty()) {
+                add(if (part["thought"] == true) StreamDelta.Reasoning(text) else StreamDelta.Content(text))
+            }
+            val call = part["functionCall"] as? Map<*, *> ?: return@forEachIndexed
+            val name = (call["name"] as? String)?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
+            val args = call["args"] as? Map<*, *>
+            add(StreamDelta.ToolCall(index, "gemini_${index}_$name", name, ConsoleJson.write(args ?: emptyMap<String, Any>())))
+        }
+        (candidate?.get("finishReason") as? String)?.takeIf { it.isNotBlank() }?.let { add(StreamDelta.Finish(it)) }
+        (root["usageMetadata"] as? Map<*, *>)?.let { usage ->
+            val prompt = (usage["promptTokenCount"] as? Number)?.toInt() ?: 0
+            val completion = (usage["candidatesTokenCount"] as? Number)?.toInt() ?: 0
+            val total = (usage["totalTokenCount"] as? Number)?.toInt() ?: prompt + completion
+            add(StreamDelta.Usage(prompt, completion, total))
+        }
     }
 
     /** 非流式响应里的 message 对象 -> 事件。 */

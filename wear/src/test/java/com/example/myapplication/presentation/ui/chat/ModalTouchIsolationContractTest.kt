@@ -59,6 +59,42 @@ class ModalTouchIsolationContractTest {
     @get:Rule
     val composeRule = createComposeRule()
 
+    @Test fun hiddenApprovalBodyDoesNotBlockCentralTapOrHistorySwipe() {
+        val rows = (0 until 24).map { userPrompt(it) }
+        var taps = 0
+        lateinit var feed: TransformingLazyColumnState
+        composeRule.setContent {
+            WearMaterialTheme {
+                CompositionLocalProvider(LocalAnimationsEnabled provides false) {
+                    Box(Modifier.size(240.dp).testTag("main")) {
+                        val state = rememberTransformingLazyColumnState(initialAnchorItemIndex = 14)
+                        feed = state
+                        ConversationListScaffold(
+                            items = rows, listState = state, focusRequester = remember { FocusRequester() },
+                            listAlpha = 1f, isApprovalFocus = false,
+                            listBlurEffect = remember { BlurEffect(8f, 8f, TileMode.Clamp) },
+                            errorMessage = null
+                        ) { _, item, _, _ ->
+                            Box(Modifier.size(130.dp, 72.dp).clickable { taps++ }) {
+                                BasicText((item as RenderableConversationItem.UserPrompt).block.content)
+                            }
+                        }
+                        ApprovalFloatingLayer(visible = false, toolName = "", risk = null, collapse = 0f)
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val start = feed.anchorItemIndex
+        val root = composeRule.onNodeWithTag("main")
+        root.performTouchInput { click(Offset(width * 0.42f, height * 0.37f)) }
+        root.performTouchInput {
+            swipe(Offset(width * 0.42f, height * 0.37f), Offset(width * 0.42f, height * 0.92f))
+        }
+        composeRule.waitForIdle()
+        assertEquals("中央可点，向下拖能看到更早的对话", 1 to true, taps to (feed.anchorItemIndex < start))
+    }
+
     private fun greetingTurn(): RenderableConversationItem.AssistantTurn =
         RenderableConversationItem.AssistantTurn(
             key = "init_0",

@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -85,6 +86,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp as lerpDp
 import androidx.compose.ui.res.stringResource
+import kotlinx.coroutines.channels.Channel
 import androidx.annotation.StringRes
 import com.example.myapplication.agent.contract.RiskLevel
 import com.example.myapplication.R
@@ -101,6 +103,8 @@ import com.example.myapplication.presentation.ui.theme.accentRailOf
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
@@ -191,6 +195,43 @@ internal val ApprovalBlockHeight = ScreenMetrics.ApprovalBlockHeightDp.dp
 internal val ApprovalRememberBandHeight = ScreenMetrics.ApprovalBlockHeightDp.dp - ScreenMetrics.ApprovalTrackTouchHeightDp.dp
 
 /**
+ * 在列表和底栏的共同父级辨认左右滑动。整行透明底板若挂 pointerInput，即使未消费
+ * 手势也已经挡住下层列表的命中。只在主键外缘起手且横向锁定后才消费指针。
+ */
+internal fun Modifier.observeBottomWingSwipe(
+    enabled: Boolean,
+    swipes: MutableSharedFlow<Unit>,
+): Modifier {
+    if (!enabled) return this
+    return pointerInput(swipes) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val bottom = size.height - WingContainerTransformMath.BottomInsetDp.toPx()
+            if (down.position.y !in (bottom - IdleBlockHeight.toPx())..bottom ||
+                abs(down.position.x - size.width / 2f) <= Wear.Size.Orb.toPx() / 2f
+            ) return@awaitEachGesture
+
+            var isHorizontalDrag = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) {
+                    if (isHorizontalDrag && !change.isConsumed) swipes.tryEmit(Unit)
+                    break
+                }
+                if (!isHorizontalDrag) {
+                    val dx = abs(change.position.x - down.position.x)
+                    val dy = abs(change.position.y - down.position.y)
+                    if (change.isConsumed || (dy >= viewConfiguration.touchSlop && dy >= dx)) break
+                    if (dx > 18.dp.toPx() && dx > dy * 1.35f) isHorizontalDrag = true
+                }
+                if (isHorizontalDrag) change.consume()
+            }
+        }
+    }
+}
+
+/**
  * 单体形态演变底栏控制器 (左右滑动弹性弹射两翼 · 点击弹性收回 · 绝无 Emoji)
  */
 @Composable
@@ -221,12 +262,14 @@ fun BottomInteractiveBlock(
     // "是否收起"仍由它派生（collapseFraction < 0.5），但只在 derivedStateOf 里折叠成阈值布尔量，
     // **不再另收一个 collapsed 布尔** —— 两个来源在内容底部附近会互相打架，是两翼弹道被反复重启的输入端。
     collapseProgress: () -> Float = { 1f },
-    // 让位状态机的不透明度（常亮 1.0 / 滚 0.3s 后变淡 0.55）。和 collapseProgress 一样是
+    // 让位状态机的不透明度（常亮 1.0 / 滚动即变淡 0.55）。和 collapseProgress 一样是
     // **绘制期读取器**，组合期绝不读成 Float；只改整簇不透明度，布局 / 热区 / 点击位置一个像素都不动。
     presenceAlpha: () -> Float = { 1f },
     // 底栏形态已切到收起：两翼必须先融合回主球，整簇才允许收成贴边弧条
     collapseRequested: Boolean = false,
-    // 用户主动展开（小白条轻触 / 上滑）
+    // 来自聊天页共同父级的主键外侧横滑。
+    outerWingSwipes: SharedFlow<Unit>,
+    // 小白条轻触、主键按下或两翼横滑时恢复亮度。
     onUserExpand: () -> Unit = {},
     // 两翼是否仍在场（展开或飞行中）：调用方据此把"收成小条"推迟到融合完成
     onWingsBusyChange: (Boolean) -> Unit = {},
@@ -254,6 +297,13 @@ fun BottomInteractiveBlock(
     // 展开状态必须 rememberSaveable：draft.isOpen 期间 ChatScreen 卸载本块（`if (!state.draft.isOpen)`），
     // 对话框关闭重挂载时由可保存状态还原"翼是否展开"—— 从翼打开键盘再关掉，翼必须还在原位。
     var isSplitExpanded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(outerWingSwipes, mode, isCollapsedNow, collapseRequested) {
+        if (mode != BottomBlockMode.IDLE || isCollapsedNow || collapseRequested) return@LaunchedEffect
+        outerWingSwipes.collect {
+            onUserExpand()
+            isSplitExpanded = !isSplitExpanded
+        }
+    }
     // 两翼各持一条进度（0..1，允许弹性过冲），左右**同规格同起跑**：一次形变只有一个节拍，
     // 不再有"左先右后"的错峰（用户否掉了这种观感）。位移吃 expressive 空间档
     // （Wear.Motion.expressiveSpatial，M0 javap：0.75/350）—— 位移不是 scale，允许过冲；
@@ -317,6 +367,8 @@ fun BottomInteractiveBlock(
     // 这就是真机"两翼展开尾帧重复几次"。状态是布尔量后，同值不会重入，重复起飞被结构性消灭。
     // 翼面色调通道：0 = 液态白，1 = 落定深面。颜色只走 effects 弹簧（阻尼 1.0），与位移解耦。
     val wingTone = remember { Animatable(if (isSplitExpanded) 1f else 0f) }
+    // 仅装饰离散的两颗翼盘。反向展开时继续走完余下的收缩，不重播、不改变液桥进度。
+    val retractPhase = remember { Animatable(1f) }
     // 正在跑的那条弹道的目标（null = 空闲）与序号：闸门据此判断"同向重复"，序号保证只有最新一条能清场。
     var wingsMotionTarget by remember { mutableStateOf<Float?>(null) }
     var wingsMotionToken by remember { mutableIntStateOf(0) }
@@ -350,6 +402,15 @@ fun BottomInteractiveBlock(
         val spring = WingLiquidMotion.progressSpring()
         val progressSpec = motionSpec(animationsEnabled, spring)
         val toneSpec = motionSpec(animationsEnabled, WingLiquidMotion.toneSpec())
+        if (!expanding && animationsEnabled && wingTone.value >= 1f - WingMotionGate.ProgressEpsilon &&
+            min(wingLeftProgress.value, wingRightProgress.value) >= 1f - WingMotionGate.ProgressEpsilon &&
+            !retractPhase.isRunning
+        ) {
+            scope.launch {
+                retractPhase.snapTo(0f)
+                retractPhase.animateTo(1f, toneSpec)
+            }
+        }
         val token = wingsMotionToken + 1
         wingsMotionToken = token
         wingsMotionTarget = target
@@ -510,49 +571,6 @@ fun BottomInteractiveBlock(
             .onGloballyPositioned { coords ->
                 blockTopPx = coords.positionInRoot().y
                 blockSizePx = coords.size
-            }
-            // 主键之外起手的横向拖动同样弹出两翼，并独占指针流，避免被系统"右滑返回"抢走。
-            // 两翼已展开时同一条手势改为反向收回，使"横滑打开"有对称的"横滑收起"。
-            .pointerInput(isBusy, mode, isSplitExpanded, isCollapsedNow) {
-                // 收起态（贴边弧条）期间主键外缘的横滑不弹两翼：翼刚从条里飞出来就会被收起判定打回去。
-                if (isBusy || mode != BottomBlockMode.IDLE || isCollapsedNow) {
-                    return@pointerInput
-                }
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val startX = down.position.x
-                    val startY = down.position.y
-                    val orbHalfPx = Wear.Size.Orb.toPx() / 2f
-                    // 主键内部的手势交给主键自己处理，这里只补主键外缘的空白区
-                    if (abs(startX - size.width / 2f) <= orbHalfPx) return@awaitEachGesture
-                    var isHorizontalDrag = false
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            if (isHorizontalDrag) {
-                                // 只写状态：弹道由 LaunchedEffect(isSplitExpanded) 唯一驱动
-                                if (isSplitExpanded) {
-                                    // 反向横滑：收回两翼（方向不限）
-                                    isSplitExpanded = false
-                                } else {
-                                    isSplitExpanded = true
-                                }
-                            }
-                            break
-                        }
-                        val deltaX = change.position.x - startX
-                        val deltaY = change.position.y - startY
-                        // 只有**真的成为横向拖动**（> 22dp 且横向占优）才消费指针。
-                        // 旧写法是"只要 |dx| >= |dy| 就 consume"，于是真手指在副键上按一下、
-                        // 带 2~4px 抖动也会被这里吃掉 → 副键的 clickable 被取消 → **点不开**
-                        // （0.0.0.288 实测：合成完美点击 6/6 成功，带 4px 抖动 0/4 成功）。
-                        if (abs(deltaX) > 18.dp.toPx() && abs(deltaX) > abs(deltaY) * 1.35f) {
-                            isHorizontalDrag = true
-                        }
-                        if (isHorizontalDrag) change.consume()
-                    }
-                }
             },
         contentAlignment = Alignment.Center
     ) {
@@ -701,7 +719,13 @@ fun BottomInteractiveBlock(
                         // 外层只负责**位置与点击判定**：位移走 graphicsLayer，不触发重排
                         modifier = Modifier
                             .size(Wear.Size.Touch)
-                            .graphicsLayer { translationX = -wingOffsetPx * leftWingProgressFor() }
+                            .graphicsLayer {
+                                val p = leftWingProgressFor()
+                                val pulse = WingLiquidMotion.retractPulse(p, retractPhase.value)
+                                translationX = -wingOffsetPx * p - WingLiquidMotion.RetractOutsetDp.dp.toPx() * pulse
+                                scaleX = 1f + WingLiquidMotion.RetractGrowth * pulse
+                                scaleY = scaleX
+                            }
                             .clickable(
                                 enabled = leftInteractive,
                                 interactionSource = remember { MutableInteractionSource() },
@@ -740,7 +764,13 @@ fun BottomInteractiveBlock(
                     Box(
                         modifier = Modifier
                             .size(Wear.Size.Touch)
-                            .graphicsLayer { translationX = wingOffsetPx * rightWingProgressFor() }
+                            .graphicsLayer {
+                                val p = rightWingProgressFor()
+                                val pulse = WingLiquidMotion.retractPulse(p, retractPhase.value)
+                                translationX = wingOffsetPx * p + WingLiquidMotion.RetractOutsetDp.dp.toPx() * pulse
+                                scaleX = 1f + WingLiquidMotion.RetractGrowth * pulse
+                                scaleY = scaleX
+                            }
                             .clickable(
                                 enabled = rightInteractive,
                                 interactionSource = remember { MutableInteractionSource() },
@@ -826,6 +856,7 @@ fun BottomInteractiveBlock(
             }
 
             // ================= 主键视觉：圆 ↔ 贴边弧条（同一族形状里的连续形变，绝无发光特效）=================
+            val band = remember { Path() }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -866,7 +897,7 @@ fun BottomInteractiveBlock(
                                 centerYPx + radius * sin(rad).toFloat()
                             )
                         }
-                        val band = Path()
+                        band.rewind()
                         if (!shape.isPie && inner > 0f) {
                             val p0 = onCircle(outer, startDeg)
                             band.moveTo(p0.x, p0.y)
@@ -891,7 +922,8 @@ fun BottomInteractiveBlock(
                             )
                             band.close()
                         }
-                        for (degrees in floatArrayOf(startDeg, endDeg)) {
+                        for (endIndex in 0..1) {
+                            val degrees = if (endIndex == 0) startDeg else endDeg
                             val c = onCircle(midRadius, degrees)
                             // 方向必须显式指定：addOval 默认是 CounterClockwise，而上面那条弧带在
                             // NonZero 填充下是顺时针 —— 方向相反时重叠区绕数相加为 0，圆头与弧带
@@ -962,6 +994,7 @@ fun BottomInteractiveBlock(
                                 }
                                 return@awaitEachGesture
                             }
+                            onUserExpand()
                             isOrbPressed = true
                             val startX = down.position.x
                             val startY = down.position.y
@@ -1221,7 +1254,14 @@ private fun ApprovalTrack(
     val scope = rememberCoroutineScope()
     val animationsEnabled = LocalAnimationsEnabled.current
     val dragProgress = remember { Animatable(0f) }
+    val dragProgressChannel = remember { Channel<Float>(Channel.CONFLATED) }
     var trackPx by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(dragProgress) {
+        for (target in dragProgressChannel) {
+            dragProgress.snapTo(target)
+        }
+    }
 
     // 严格确认模式：倒计时结束前拇指锁定在右端，不可拖动
     var remainingCooldown by remember(cooldownSeconds) { mutableIntStateOf(cooldownSeconds) }
@@ -1287,6 +1327,7 @@ private fun ApprovalTrack(
                                     trackWidthPx = trackPx,
                                     thumbWidthPx = thumbSlotPx
                                 )
+                                while (dragProgressChannel.tryReceive().isSuccess) {}
                                 if (ApprovalSliderLogic.shouldAllow(releasedProgress, allowThreshold)) {
                                     scope.launch { dragProgress.snapTo(1f) }
                                     onAllow()
@@ -1312,7 +1353,7 @@ private fun ApprovalTrack(
                             trackWidthPx = trackPx,
                             thumbWidthPx = thumbSlotPx
                         )
-                        scope.launch { dragProgress.snapTo(nextProgress) }
+                        dragProgressChannel.trySend(nextProgress)
                     }
                 }
             }

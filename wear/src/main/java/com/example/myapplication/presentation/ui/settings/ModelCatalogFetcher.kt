@@ -1,5 +1,6 @@
 package com.example.myapplication.presentation.ui.settings
 
+import com.example.myapplication.agent.net.NetworkGate
 import com.example.myapplication.agent.net.NetworkTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -34,14 +35,24 @@ internal sealed interface ModelFetchOutcome {
 
 internal object HttpModelListTransport : ModelListTransport {
     override suspend fun get(url: String, apiKey: String, timeoutMs: Int): ModelListResponse =
+        fetch(url, apiKey, timeoutMs, proxyUrl = "", customHeaders = emptyMap())
+
+    suspend fun fetch(
+        url: String,
+        apiKey: String,
+        timeoutMs: Int,
+        proxyUrl: String,
+        customHeaders: Map<String, String>,
+    ): ModelListResponse =
         withContext(Dispatchers.IO) {
-            val conn = URL(url).openConnection() as HttpURLConnection
+            val conn = NetworkGate.openConnection(URL(url), proxyUrl)
             try {
                 conn.requestMethod = "GET"
                 conn.connectTimeout = timeoutMs
                 conn.readTimeout = timeoutMs
                 if (apiKey.isNotBlank()) conn.setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
                 conn.setRequestProperty("Content-Type", "application/json")
+                customHeaders.forEach { (k, v) -> conn.setRequestProperty(k, v) }
                 val status = conn.responseCode
                 val contentType = conn.contentType
                 // 失败响应体也要读：511 登录页 / 劫持页的正文形态是归类依据
@@ -76,18 +87,36 @@ internal class ModelCatalogFetcher(
     private val timeoutMs: Long = FETCH_TIMEOUT_MS,
     private val maxAttempts: Int = FETCH_MAX_ATTEMPTS,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val wifiAllowedSource: () -> Boolean = { true },
+    private val proxyUrlSource: () -> String = { "" },
+    private val customHeadersSource: () -> Map<String, String> = { emptyMap() },
 ) {
 
     suspend fun fetch(baseUrl: String, apiKey: String): ModelFetchOutcome {
         val url = modelsUrl(baseUrl)
         val host = NetworkTarget.hostOf(baseUrl)
         val startedAt = clock()
+        if (!wifiAllowedSource()) {
+            return ModelFetchOutcome.Failure(ModelFetchFailure.WIFI_ONLY, null, host, 1)
+        }
         var reason = ModelFetchFailure.UNKNOWN
         var statusCode: Int? = null
 
         for (attempt in 1..maxAttempts) {
             try {
-                val response = withTimeout(timeoutMs) { transport.get(url, apiKey, timeoutMs.toInt()) }
+                val response = withTimeout(timeoutMs) {
+                    if (transport === HttpModelListTransport) {
+                        HttpModelListTransport.fetch(
+                            url = url,
+                            apiKey = apiKey,
+                            timeoutMs = timeoutMs.toInt(),
+                            proxyUrl = proxyUrlSource(),
+                            customHeaders = customHeadersSource(),
+                        )
+                    } else {
+                        transport.get(url, apiKey, timeoutMs.toInt())
+                    }
+                }
                 val failure = ModelFetchClassifier.classifyResponse(response.status, response.contentType, response.body)
                 statusCode = response.status
                 if (failure == null) {

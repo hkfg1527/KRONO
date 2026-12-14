@@ -8,11 +8,23 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import com.example.myapplication.presentation.ui.scroll.LocalCrownWeight
+import com.example.myapplication.presentation.ui.scroll.LocalRowEntries
+import com.example.myapplication.presentation.ui.scroll.rememberEnterState
+import com.example.myapplication.presentation.ui.scroll.rememberListCrownWeight
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,6 +34,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -119,6 +132,8 @@ fun SettingsScreenScaffold(
     /** 悬浮对话卡片（如 SessionDrawer）可关闭内嵌时钟并使用紧凑内边距，避免裁剪 240dp 子页内容。 */
     showTimeText: Boolean = true,
     showEdgeButton: Boolean = true,
+    /** 抽屉每一层都保留返回键的真实高度，避免换页时按列表末项重新展开。 */
+    pinEdgeButton: Boolean = false,
     tightCardPadding: Boolean = false,
     /** 行间距：列表页取默认 4dp；详情子页传 [SettingsLayout.DetailRowSpacing] 重排内容区（修复③）。 */
     rowSpacing: Dp = SettingsLayout.RowSpacing,
@@ -126,10 +141,11 @@ fun SettingsScreenScaffold(
 ) {
     val effective = rememberSilkyMotion(motion)
     val screenMetrics = rememberScreenMetrics()
+    val pinned = showEdgeButton && pinEdgeButton
     ScreenScaffold(
         scrollState = state,
         // 官方边键：贴圆下缘的月牙形按钮，列表能往上滚时自己出来
-        edgeButton = { if (showEdgeButton) SettingsEdgeBackButton(onBack) },
+        edgeButton = { if (showEdgeButton && !pinned) SettingsEdgeBackButton(onBack) },
         timeText = if (showTimeText) { { TimeText() } } else null,
         scrollIndicator = { ScrollIndicator(state) },
     ) { contentPadding ->
@@ -137,7 +153,15 @@ fun SettingsScreenScaffold(
         // 首项居中垫高：TransformingLazyColumn 在顶部时会 pinToStart 到 contentPadding.top，
         // 事后用负偏移会被强行拉回；直接在进入时把首项前的顶部安全垫高给足，即可让第 1 张卡
         // 精确落在屏心且保持 canScrollBackward == false（下拉退出判定不受影响）。
-        val effectivePadding = if (tightCardPadding) {
+        val effectivePadding = if (pinned) {
+            // 月牙键已经在列表视口之外，末项只需保留普通行距。
+            PaddingValues(
+                start = contentPadding.calculateStartPadding(layoutDirection),
+                top = if (showTimeText) contentPadding.calculateTopPadding() else 8.dp,
+                end = contentPadding.calculateEndPadding(layoutDirection),
+                bottom = rowSpacing,
+            )
+        } else if (tightCardPadding) {
             // 悬浮页（右翼菜单）底部必须留出 16dp 安全距：最后一行贴到 viewport 底边时
             // boundsInRoot.bottom 正好等于内容底（384px 屏上 190dp），圆屏弧会把它切掉。
             PaddingValues(start = 8.dp, top = 4.dp, end = 8.dp, bottom = 16.dp)
@@ -155,17 +179,39 @@ fun SettingsScreenScaffold(
         } else {
             contentPadding
         }
-        TransformingLazyColumn(
-            state = state,
-            contentPadding = effectivePadding,
-            modifier = if (rotaryTarget) Modifier.silkyRotary(state) else Modifier,
-            userScrollEnabled = userScrollEnabled,
-            verticalArrangement = Arrangement.spacedBy(
-                rowSpacing,
-                if (centered) Alignment.CenterVertically else Alignment.Top,
-            ),
-        ) {
-            content(effective)
+        val listCrownWeight = rememberListCrownWeight()
+        val entries = key(state) {
+            val startAtTop = remember { !state.canScrollBackward }
+            val count = if (startAtTop && effective.enterMs > 0) effective.enterMaxIndex else 0
+            val clocks = List(count) { rememberEnterState(it, effective) }
+            remember(clocks) { clocks }
+        }
+        val list: @Composable (Modifier) -> Unit = { viewport ->
+            CompositionLocalProvider(
+                LocalRowEntries provides entries,
+                LocalCrownWeight provides listCrownWeight,
+            ) {
+                TransformingLazyColumn(
+                    state = state,
+                    contentPadding = effectivePadding,
+                    modifier = if (rotaryTarget) viewport.silkyRotary(state) else viewport,
+                    userScrollEnabled = userScrollEnabled,
+                    verticalArrangement = Arrangement.spacedBy(
+                        rowSpacing,
+                        if (centered) Alignment.CenterVertically else Alignment.Top,
+                    ),
+                ) {
+                    content(effective)
+                }
+            }
+        }
+        if (pinned) {
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                list(Modifier.weight(1f))
+                SettingsEdgeBackButton(onBack, size = EdgeButtonSize.ExtraSmall)
+            }
+        } else {
+            list(Modifier)
         }
     }
 }
@@ -187,15 +233,12 @@ fun SettingsScreenScaffold(
  * 早先试过自绘一条常驻胶囊，真机上会永久压住列表最后一行，弃用。
  */
 @Composable
-fun SettingsEdgeBackButton(onBack: () -> Unit) {
-    val context = LocalContext.current
+fun SettingsEdgeBackButton(onBack: () -> Unit, size: EdgeButtonSize = EdgeButtonSize.Small) {
     val label = stringResource(R.string.settings_detail_back)
     EdgeButton(
-        onClick = {
-            context.vibrateTick()
-            onBack()
-        },
-        buttonSize = EdgeButtonSize.Small,
+        // 返回回调已经统一提供触感，避免短时间两次振动。
+        onClick = onBack,
+        buttonSize = size,
         colors = ButtonDefaults.buttonColors(),
         modifier = Modifier.semantics { contentDescription = label },
     ) {
@@ -224,6 +267,7 @@ fun SettingsRowFrame(
     motion: SilkyMotion,
     fit: Boolean = true,
     playEnter: Boolean = true,
+    connected: Boolean = false,
     onScaleSampled: ((scale: Float, normDist: Float) -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
@@ -233,7 +277,7 @@ fun SettingsRowFrame(
             .silkyRow(index, motion, playEnter = playEnter)
     ) {
         if (fit) {
-            CircleFit(minScale = motion.edgeScaleMin, onScaleSampled = onScaleSampled) { content() }
+            CircleFit(minScale = motion.edgeScaleMin, onScaleSampled = onScaleSampled, connected = connected) { content() }
         } else {
             content()
         }
@@ -277,18 +321,21 @@ fun SettingsNavRow(
      * 传值 = 硬覆盖（192dp 悬浮抽屉把它压到 44dp，否则一屏塞不下标题+hero+两颗条目）。
      */
     minHeightOverride: androidx.compose.ui.unit.Dp? = null,
+    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(percent = 50),
+    stackValue: Boolean = false,
 ) {
     val type = rememberSettingsType()
+    val valueBelow = type.stackedValue || stackValue
     val resolvedContainer = containerColor ?: MaterialTheme.colorScheme.surfaceContainer
     val resolvedTitleStyle = titleStyle.copy(
         fontSize = type.title,
         lineHeight = type.titleLineHeight,
     )
-    val resolvedMaxLines = titleMaxLines ?: type.titleMaxLines
+    val resolvedMaxLines = titleMaxLines ?: if (stackValue) 2 else type.titleMaxLines
     Card(
         onClick = onClick,
         enabled = enabled,
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(percent = 50),
+        shape = shape,
         colors = CardDefaults.cardColors(containerColor = resolvedContainer),
         contentPadding = SettingsLayout.RowContentPadding,
         modifier = modifier
@@ -325,7 +372,7 @@ fun SettingsNavRow(
                         )
                     }
                     // 窄屏：取值下移到标题下面一整行，避免和标题抢同一行宽度
-                    if (type.stackedValue && trailing == null && value.isNotEmpty()) {
+                    if (valueBelow && trailing == null && value.isNotEmpty()) {
                         Text(
                             text = value,
                             style = materialValueText(type),
@@ -337,7 +384,7 @@ fun SettingsNavRow(
                 }
                 if (trailing != null) {
                     trailing()
-                } else if (!type.stackedValue && value.isNotEmpty()) {
+                } else if (!valueBelow && value.isNotEmpty()) {
                     Text(
                         text = value,
                         style = materialValueText(type),
@@ -393,7 +440,7 @@ fun SettingsToggleRow(
             context.vibrateConfirm()
             onCheckedChange(next)
         },
-        toggleContentDescription = null,
+        toggleContentDescription = title,
         onContainerClick = {
             context.vibrateConfirm()
             onCheckedChange(!checked)
@@ -449,11 +496,11 @@ fun SettingsOptionRow(
             onClick()
         },
         enabled = enabled,
-        // 与导航行同源：同一页里不许出现"胶囊 + 小圆角方块"两种行形状
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(percent = 50),
+        shape = RoundedCornerShape(percent = 50),
         colors = colors,
         contentPadding = SettingsLayout.RowContentPadding,
         modifier = modifier
+            .semantics { this.selected = selected }
             .fillMaxWidth()
             .heightIn(min = maxOf(type.rowMinHeight, SettingsLayout.RowMinHeight)),
     ) {
@@ -472,7 +519,7 @@ fun SettingsOptionRow(
                     lineHeight = type.titleLineHeight,
                 ),
                 color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                maxLines = type.titleMaxLines,
+                maxLines = maxOf(2, type.titleMaxLines),
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
@@ -485,11 +532,18 @@ fun SettingsOptionRow(
                 )
             }
             if (selected) {
-                Text(
-                    text = "✓",
-                    style = materialValueText(type),
-                    color = MaterialTheme.colorScheme.primary,
-                )
+                Box(
+                    modifier = Modifier.size(18.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val ink = MaterialTheme.colorScheme.onPrimary
+                    androidx.compose.foundation.Canvas(Modifier.size(12.dp)) {
+                        val elbow = androidx.compose.ui.geometry.Offset(size.width * 0.4f, size.height * 0.76f)
+                        val cap = androidx.compose.ui.graphics.StrokeCap.Round
+                        drawLine(ink, androidx.compose.ui.geometry.Offset(0.1f * size.width, 0.48f * size.height), elbow, 2.dp.toPx(), cap)
+                        drawLine(ink, elbow, androidx.compose.ui.geometry.Offset(0.9f * size.width, 0.24f * size.height), 2.dp.toPx(), cap)
+                    }
+                }
             }
         }
     }
@@ -588,7 +642,7 @@ fun SettingsGroupLabel(
         Text(
             text = title,
             style = materialSecondaryText(type),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.primary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

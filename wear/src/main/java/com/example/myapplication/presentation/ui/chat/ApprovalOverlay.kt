@@ -430,7 +430,7 @@ internal fun ApprovalFloatingLayer(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = layerAlpha }
-                // 隐藏时清掉整棵语义树：alpha=0 不参与命中测试，但**读屏仍能读到**隐藏的审批文案
+                // 透明度只影响绘制。隐藏时还要移除语义和下方两个滚动节点。
                 .then(if (visible) Modifier else Modifier.clearAndSetSemantics { })
         ) {
         Box(
@@ -576,9 +576,7 @@ internal fun ApprovalFloatingLayer(
                                 style = centeredBody,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    // enabled = visible 与内容带同一条理由：这一层常驻组合靠 alpha 显隐，
-                                    // alpha=0 不吃命中测试却吃手势，不加开关会把屏幕中部一条带子的手势全吃掉。
-                                    .verticalScroll(commandScroll, enabled = visible)
+                                    .then(if (visible) Modifier.verticalScroll(commandScroll) else Modifier)
                             )
                         }
                     }
@@ -618,11 +616,8 @@ internal fun ApprovalFloatingLayer(
                                     }
                                 }
                             }
-                            // 放不下就滚动，不裁字：滚动容器把内容夹在内容带里，越过底边的东西也画不出来。
-                            // enabled = visible 是必须的：这一层为"预合成"常驻组合，靠 graphicsLayer(alpha)
-                            // 显隐，而 alpha=0 **不参与命中测试却不影响手势消费** —— 不加这个开关，
-                            // 屏幕中部一条 190dp 宽的带子会把手势全吃掉，正文列表在那一段竖划完全没反应。
-                            .verticalScroll(contentScroll, enabled = visible),
+                            // 禁用滚动仍会命中顶层节点，挡住下面的聊天列表。隐藏时根本不挂触摸节点。
+                            .then(if (visible) Modifier.verticalScroll(contentScroll) else Modifier),
                         verticalArrangement = Arrangement.spacedBy(ApprovalTextBlockGap),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {

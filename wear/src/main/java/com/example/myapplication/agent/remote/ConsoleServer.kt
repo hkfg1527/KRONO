@@ -243,8 +243,8 @@ class ConsoleServer(
         }
 
         override fun closeAll() {
-            open.toList().forEach { handler -> runCatching { handler.close() } }
-            open.clear()
+            val snapshot = synchronized(open) { open.toList().also { open.clear() } }
+            snapshot.forEach { handler -> runCatching { handler.close() } }
         }
     }
 

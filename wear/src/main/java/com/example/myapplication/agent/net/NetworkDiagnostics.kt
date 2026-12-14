@@ -840,3 +840,16 @@ class NetworkDiagnosisStore(context: Context) {
         const val KEY_RAN_AT = "last_ran_at"
     }
 }
+
+/** 共用 9 项网络自检结果摘要：供手表端 `NET_DIAG` 与网页控制台 `net-diag` 共用同一口径。 */
+internal object DiagnosticSummaryFormatter {
+    fun summarize(diagnostics: List<Diagnostic>): Pair<Int, String> {
+        val issues = diagnostics.count {
+            it.status == DiagnosticStatus.FAIL || it.status == DiagnosticStatus.WARN
+        }
+        val line = diagnostics.joinToString(" | ") { d ->
+            "${d.id.name}:${d.status.name}"
+        }
+        return issues to line
+    }
+}

@@ -37,7 +37,7 @@ import java.nio.file.Files
 /**
  * 只 mock 外部协作者（AgentGateway）：会话、草稿、审批、底部模式等状态迁移都跑真实 ViewModel。
  */
-private open class FakeAgentGateway : AgentGateway {
+internal open class FakeAgentGateway : AgentGateway {
 
     override var onRequireConfirmation: (suspend (toolName: String, actionText: String, risk: RiskAssessment) -> Boolean)? = null
 
@@ -53,6 +53,18 @@ private open class FakeAgentGateway : AgentGateway {
 
     /** 真实偏好仓库 + 内存后端："记住并放行"的落盘/回读在单测里真的跑一遍。 */
     val preferences = AgentPreferences(FakeSharedPreferences())
+
+    override fun displayPreferences() = com.example.myapplication.agent.AgentDisplayPreferences(
+        autoSpeakReplies = preferences.autoSpeakReplies,
+        ttsSpeechRate = preferences.ttsSpeechRate,
+        ttsVolume = preferences.ttsVolume,
+        ttsQueueMode = preferences.ttsQueueMode,
+        showThoughtChain = preferences.showThoughtChain,
+        autoExpandThought = preferences.autoExpandThought,
+        foldThought = preferences.foldThought,
+        sessionRetentionDays = preferences.sessionRetentionDays,
+        ttsInterruptMode = preferences.ttsInterruptMode,
+    )
 
     private var lastUpdate: ((AgentExecutionState) -> Unit)? = null
 
@@ -114,6 +126,187 @@ private open class FakeAgentGateway : AgentGateway {
 }
 
 class ChatViewModelTest {
+    @Test fun pendingIsDisplayOnlyAndPerTurnChoicesAreRespected() = runTest {
+        val gateway = FakeAgentGateway()
+        val vm = viewModel(gateway)
+        gateway.preferences.showThoughtChain = false
+        vm.triggerAgent("one")
+        runCurrent()
+        assertNull(vm.uiState.value.pendingThought)
+        vm.stopAgent()
+
+        gateway.preferences.showThoughtChain = true
+        gateway.preferences.autoExpandThought = false
+        vm.triggerAgent("two")
+        runCurrent()
+        val state = vm.uiState.value
+        assertEquals("waiting:user-two", state.pendingThought?.id)
+        assertFalse(state.activeSession.conversationBlocks.any { it is ConversationBlock.Thought })
+        val thought = ConversationBlock.Thought("t", "摘", isStreaming = true)
+        gateway.emit(state.agentState.copy(conversationBlocks = state.blocks + thought))
+        assertNull(vm.uiState.value.pendingThought)
+        assertFalse(vm.uiState.value.isCapsuleExpanded("thought:t"))
+        vm.stopAgent()
+
+        gateway.preferences.autoExpandThought = true
+        gateway.preferences.foldThought = false
+        vm.triggerAgent("three")
+        runCurrent()
+        val sent = vm.uiState.value.agentState
+        val live = sent.conversationBlocks + thought.copy(id = "t3")
+        gateway.emit(sent.copy(conversationBlocks = live))
+        gateway.emit(finishedState("three", live, "OK"))
+        assertTrue(vm.uiState.value.isCapsuleExpanded("thought:t3"))
+    }
+
+    @Test fun autoOpenedThoughtClosesAtFirstAnswerAndCanBeReopened() = runTest {
+        val gateway = FakeAgentGateway()
+        val vm = viewModel(gateway, clock = { 1_000L + testScheduler.currentTime })
+        vm.triggerAgent("hi")
+        runCurrent()
+        val sent = vm.uiState.value.agentState
+        val thought = ConversationBlock.Thought("live", "摘要", isStreaming = true)
+        gateway.emit(sent.copy(conversationBlocks = sent.conversationBlocks + thought))
+        assertTrue(vm.uiState.value.isCapsuleExpanded("thought:live"))
+        val answer = ConversationBlock.Text(id = "reply", content = "首", isStreaming = true)
+        val reply = sent.copy(conversationBlocks = sent.conversationBlocks +
+            thought.copy(isStreaming = false, durationMs = 900L) + answer)
+        gateway.emit(reply)
+        assertEquals(false, vm.uiState.value.isCapsuleExpanded("thought:live"))
+        vm.toggleCapsule("thought:live")
+        gateway.emit(reply.copy(isFinished = true))
+        assertTrue(vm.uiState.value.isCapsuleExpanded("thought:live"))
+        assertFalse((vm.uiState.value.blocks.last() as ConversationBlock.Text).isStreaming)
+    }
+
+    @Test fun tappingPendingCapsuleTwiceKeepsFirstSummaryCollapsed() = runTest {
+        val gateway = FakeAgentGateway()
+        val vm = viewModel(gateway)
+        vm.triggerAgent("hi")
+        runCurrent()
+        val sent = vm.uiState.value.agentState
+        repeat(2) { vm.toggleCapsule("thought:waiting:user-hi") }
+        gateway.emit(sent.copy(conversationBlocks = sent.conversationBlocks +
+            ConversationBlock.Thought("summary", "摘要", isStreaming = true)))
+        assertEquals(false, vm.uiState.value.isCapsuleExpanded("thought:summary"))
+        vm.stopAgent()
+    }
+
+    @Test fun stoppingMidAnswerClearsStreamingInBothCardAndSession() = runTest {
+        val gateway = FakeAgentGateway()
+        val vm = viewModel(gateway)
+        vm.triggerAgent("hi")
+        runCurrent()
+        val sent = vm.uiState.value.agentState
+        gateway.emit(sent.copy(conversationBlocks = sent.conversationBlocks +
+            ConversationBlock.Text(id = "reply", content = "首", isStreaming = true)))
+        vm.stopAgent()
+        assertEquals(false, (vm.uiState.value.blocks.last() as ConversationBlock.Text).isStreaming)
+        assertFalse((vm.uiState.value.activeSession.conversationBlocks.last() as ConversationBlock.Text).isStreaming)
+    }
+
+    @Test
+    fun contentFirstDeltaAndThrottledTailRenderWithoutAnotherNetworkPacket() = runTest {
+        val gateway = FakeAgentGateway()
+        val vm = viewModel(gateway, clock = { 1_000L + testScheduler.currentTime })
+        vm.triggerAgent("问题")
+        runCurrent()
+        val initial = vm.uiState.value.agentState
+        fun text(value: String) = gateway.emit(initial.copy(
+            conversationBlocks = initial.conversationBlocks + ConversationBlock.Text(
+                id = "stream", content = value, isStreaming = true
+            )
+        ))
+        text("第")
+        assertEquals("第", (vm.uiState.value.blocks.last() as ConversationBlock.Text).content)
+        text("第一")
+        text("第一段")
+        advanceTimeBy(220)
+        runCurrent()
+        assertEquals("第一段", (vm.uiState.value.blocks.last() as ConversationBlock.Text).content)
+        assertTrue(vm.uiState.value.isExecuting)
+        text("第一段后")
+        text("第一段后续")
+        gateway.emit(finishedState("问题", initial.conversationBlocks, "最终答案"))
+        advanceUntilIdle()
+        assertEquals("最终答案", (vm.uiState.value.blocks.last() as ConversationBlock.Text).content)
+    }
+
+    @Test
+    fun thoughtBurstFlushesBeforeTheReplyAndDoesNotReopenAfterStop() = runTest {
+        val gateway = FakeAgentGateway()
+        val vm = viewModel(gateway, clock = { 1_000L + testScheduler.currentTime })
+        vm.triggerAgent("问题")
+        runCurrent()
+        val initial = vm.uiState.value.agentState
+        fun thought(value: String) = gateway.emit(initial.copy(
+            conversationBlocks = initial.conversationBlocks + ConversationBlock.Thought(
+                id = "live", reasoning = value, isStreaming = true
+            )
+        ))
+        thought("摘要")
+        thought("摘要更新")
+        advanceTimeBy(220)
+        runCurrent()
+        assertEquals("摘要更新", (vm.uiState.value.blocks.last() as ConversationBlock.Thought).reasoning)
+        thought("摘要更新二")
+        thought("过期回调")
+        vm.stopAgent()
+        advanceUntilIdle()
+        val stopped = vm.uiState.value.blocks.last() as ConversationBlock.Thought
+        assertEquals("摘要更新二", stopped.reasoning)
+        assertFalse(stopped.isStreaming)
+    }
+
+    @Test
+    fun liveThoughtAppearsImmediatelyAndHonorsManualCollapseDuringStreaming() = runTest {
+        val gateway = FakeAgentGateway()
+        var now = 1_000L
+        val vm = viewModel(gateway, clock = { now })
+        vm.triggerAgent("问题")
+        advanceUntilIdle()
+        val initial = vm.uiState.value.agentState
+        fun stream(text: String, active: Boolean = true) = gateway.emit(initial.copy(
+            conversationBlocks = initial.conversationBlocks + ConversationBlock.Thought(
+                id = "live", reasoning = text, isStreaming = active
+            )
+        ))
+        now++
+        stream("先")
+        assertEquals("先", (vm.uiState.value.blocks.last() as? ConversationBlock.Thought)?.reasoning)
+        assertEquals(true, vm.uiState.value.isCapsuleExpanded("thought:live"))
+        vm.toggleCapsule("thought:live")
+        now += 100L
+        stream("先确认")
+        assertEquals(false, vm.uiState.value.isCapsuleExpanded("thought:live"))
+        assertEquals("先确认", (vm.uiState.value.blocks.last() as ConversationBlock.Thought).reasoning)
+        vm.toggleCapsule("thought:live")
+        now++
+        stream("先确认时间", active = false)
+        val done = vm.uiState.value.blocks.last() as ConversationBlock.Thought
+        assertEquals("先确认时间", done.reasoning)
+        assertEquals(false, done.isStreaming)
+        assertEquals(true, vm.uiState.value.isCapsuleExpanded("thought:live"))
+    }
+
+    @Test
+    fun stoppingFreezesLiveThoughtAndDoesNotInventOneForPlainText() = runTest {
+        val gateway = FakeAgentGateway()
+        var now = 1_000L
+        val vm = viewModel(gateway, clock = { now })
+        vm.triggerAgent("查询")
+        advanceUntilIdle()
+        val initial = vm.uiState.value.agentState
+        assertEquals(true, vm.uiState.value.expandedCapsules.isEmpty())
+        now += 100L
+        gateway.emit(initial.copy(conversationBlocks = initial.conversationBlocks +
+            ConversationBlock.Thought("live", "已收到", isStreaming = true)))
+        vm.stopAgent()
+        val stopped = vm.uiState.value.blocks.last() as ConversationBlock.Thought
+        assertEquals("已收到", stopped.reasoning)
+        assertEquals(false, stopped.isStreaming)
+    }
+
 
     private val matrixDensityRisk = RiskAssessment(
         isHardBlocked = false,

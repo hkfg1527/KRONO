@@ -60,6 +60,7 @@ internal sealed interface M3ERoute {
     data object Sections : M3ERoute
     data class Section(val id: SettingsSectionId) : M3ERoute
     data class Detail(val key: SettingsKey) : M3ERoute
+    data class ModelNumber(val key: SettingsKey, val parentKey: SettingsKey) : M3ERoute
 }
 
 internal fun initialRouteFor(initialSection: SettingsSectionId?): M3ERoute =
@@ -69,6 +70,7 @@ private fun M3ERoute.depth(): Int = when (this) {
     M3ERoute.Sections -> SettingsRouteDepth.Sections
     is M3ERoute.Section -> SettingsRouteDepth.Section
     is M3ERoute.Detail -> SettingsRouteDepth.Detail
+    is M3ERoute.ModelNumber -> SettingsRouteDepth.Detail + 1
 }
 
 /**
@@ -150,6 +152,7 @@ fun M3ESettingsScreen(
             is M3ERoute.Section -> M3ERoute.Sections
             is M3ERoute.Detail -> sections.sectionOfKey(current.key)?.let { M3ERoute.Section(it.id) }
                 ?: M3ERoute.Sections
+            is M3ERoute.ModelNumber -> M3ERoute.Detail(current.parentKey)
         }
     }
     BackHandler(onBack = goBack)
@@ -183,6 +186,8 @@ fun M3ESettingsScreen(
                 pillController = pillController,
                 onOpen = { sectionId, origin ->
                     context.vibrateConfirm()
+                    // 主页打开是新的一次访问。详情返回沿用这次访问的列表位置。
+                    sectionScrollStates[sectionId] = TransformingLazyColumnState()
                     pillOrigin = origin
                     route = M3ERoute.Section(sectionId)
                 },
@@ -314,6 +319,9 @@ fun M3ESettingsScreen(
                                     onOpenNumber = { numberKey ->
                                         route = M3ERoute.Detail(numberKey)
                                     },
+                                    onOpenModelNumber = { numberKey ->
+                                        route = M3ERoute.ModelNumber(numberKey, SettingsKey.MODEL)
+                                    },
                                     onBack = back,
                                 )
                             }
@@ -381,6 +389,9 @@ fun M3ESettingsScreen(
                             onOpenNumber = { numberKey ->
                                 route = M3ERoute.Detail(numberKey)
                             },
+                            onOpenModelNumber = { numberKey ->
+                                route = M3ERoute.ModelNumber(numberKey, SettingsKey.MODEL_CONFIG)
+                            },
                             onBack = back,
                         )
 
@@ -393,6 +404,17 @@ fun M3ESettingsScreen(
                                     val path = store.exportDiagnostics()
                                     refresh()
                                     path
+                                },
+                                onBack = back,
+                            )
+
+                            ACTION_NET_DIAG -> M3ENetDiagPage(
+                                item = item,
+                                control = control,
+                                onRunNetDiag = {
+                                    val out = store.runNetworkDiagnostics()
+                                    refresh()
+                                    out
                                 },
                                 onBack = back,
                             )
@@ -436,6 +458,45 @@ fun M3ESettingsScreen(
                     }
                 }
             }
+
+            is M3ERoute.ModelNumber -> {
+                val baseItem = sections.itemOf(current.key)
+                val baseControl = baseItem?.control as? SettingControl.Number
+                val tuning = sections.itemOf(SettingsKey.MODEL_CONFIG)?.control as? SettingControl.ModelTuning
+                if (baseItem == null || baseControl == null || tuning == null) {
+                    route = M3ERoute.Detail(current.parentKey)
+                } else {
+                    val overrideValue = when (current.key) {
+                        SettingsKey.TEMPERATURE -> tuning.tempOverride
+                        SettingsKey.TOP_P -> tuning.topPOverride
+                        else -> null
+                    }
+                    val effectiveControl = baseControl.copy(value = overrideValue ?: baseControl.value)
+                    val returnBack = {
+                        context.vibrateTick()
+                        route = M3ERoute.Detail(current.parentKey)
+                    }
+                    M3ENumberPage(
+                        item = baseItem,
+                        control = effectiveControl,
+                        onValueChange = { next ->
+                            store.saveModelNumberOverride(current.key, next, tuning.modelId)
+                            refresh()
+                        },
+                        onBack = returnBack,
+                        onResetToGlobal = {
+                            store.saveModelNumberOverride(current.key, null, tuning.modelId)
+                            refresh()
+                            route = M3ERoute.Detail(current.parentKey)
+                        },
+                        globalDefaultLabel = String.format(
+                            java.util.Locale.US,
+                            "%.${baseControl.decimals}f",
+                            baseControl.value,
+                        ),
+                    )
+                }
+            }
         }
     }
 }
@@ -477,7 +538,7 @@ private fun M3ESectionsPage(
         SettingsScreenScaffold(state = state, onBack = onBack, centerFirstItem = true) { motion ->
             item(key = "header") {
                 SettingsRowFrame(index = 0, motion = motion, playEnter = playEnter) {
-                    SettingsGroupLabel(stringResource(R.string.settings_title))
+                    SettingsGroupLabel(stringResource(R.string.settings_title), alignment = Alignment.Center)
                 }
             }
             itemsIndexed(sections, key = { _, section -> section.id.name }) { index, section ->
@@ -485,7 +546,7 @@ private fun M3ESectionsPage(
                 val (badgeBg, badgeTint, accentRing) = resolveMonetColors(visual.tonalRole)
                 val titleText = stringResource(section.titleRes)
                 val subtitleText = sectionSubtitle(section.id, values)
-                val countText = section.items.size.toString()
+                val countText = remember(section) { consolidatedM3eItems(section).size.toString() }
                 val countBadge: @Composable () -> Unit = {
                     Box(
                         modifier = Modifier
@@ -585,7 +646,7 @@ private fun M3ESectionPage(
     onBack: () -> Unit,
 ) {
     val visual = sectionVisualSpec(section.id)
-    val (_, _, accentRing) = resolveMonetColors(visual.tonalRole)
+    val (badge, ink, accentRing) = resolveMonetColors(visual.tonalRole)
     val isSuppressed = pillController.isMorphing && pillController.activeSectionId == section.id
     val type = rememberSettingsType()
     val subtitle = sectionSubtitle(section.id, values)
@@ -618,16 +679,24 @@ private fun M3ESectionPage(
                             fontSize = type.secondary,
                             lineHeight = type.secondaryLineHeight,
                         ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = accentRing,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 6.dp, start = 12.dp, end = 12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
             }
         }
         itemsIndexed(displayItems, key = { _, item -> item.key.name }) { index, item ->
-            SettingsRowFrame(index = index + 1, motion = motion) {
+            val separate = item.control is SettingControl.Action || item.control is SettingControl.Toggle
+            val adjacentAbove = !separate && displayItems.getOrNull(index - 1)?.let {
+                it.control !is SettingControl.Toggle && it.control !is SettingControl.Action
+            } == true
+            val adjacentBelow = !separate && displayItems.getOrNull(index + 1)?.let {
+                it.control !is SettingControl.Toggle && it.control !is SettingControl.Action
+            } == true
+            SettingsRowFrame(index = index + 1, motion = motion, connected = adjacentAbove || adjacentBelow) {
                 when (val control = item.control) {
                     is SettingControl.Toggle -> SettingsToggleRow(
                         title = stringResource(item.titleRes),
@@ -638,13 +707,19 @@ private fun M3ESectionPage(
 
                     else -> {
                         val valueStr = settingValueText(item)
-                        val highlight = item.enabled && valueStr.isNotEmpty() &&
-                            (control is SettingControl.ModelTuning || control is SettingControl.MemoryList || control is SettingControl.Action || item.key == SettingsKey.MODEL)
+                        val top = if (adjacentAbove) 8.dp else 26.dp
+                        val bottom = if (adjacentBelow) 8.dp else 26.dp
                         SettingsNavRow(
                             title = stringResource(item.titleRes),
                             value = valueStr,
                             enabled = item.enabled,
-                            valueColor = if (highlight) accentRing else null,
+                            shape = RoundedCornerShape(top, top, bottom, bottom),
+                            stackValue = true,
+                            leading = {
+                                SettingGlyph(item, badge, ink, accentRing)
+                            },
+                            valueColor = if (item.enabled) accentRing else null,
+                            containerColor = if (separate) MaterialTheme.colorScheme.surfaceContainerHigh else null,
                             onClick = { onOpenDetail(item.key) },
                         )
                     }
@@ -706,7 +781,7 @@ private fun resolveMonetColors(role: MonetTonalRole): Triple<Color, Color, Color
         MaterialTheme.colorScheme.secondary,
     )
     MonetTonalRole.TERTIARY -> Triple(
-        MaterialTheme.colorScheme.tertiaryContainer,
+        MaterialTheme.colorScheme.tertiaryDim,
         MaterialTheme.colorScheme.onTertiaryContainer,
         MaterialTheme.colorScheme.tertiary,
     )
@@ -714,21 +789,22 @@ private fun resolveMonetColors(role: MonetTonalRole): Triple<Color, Color, Color
 
 @Composable
 private fun sectionSubtitle(id: SettingsSectionId, values: SettingsValues): String = when (id) {
-    SettingsSectionId.CONNECTION -> values.modelName.ifBlank { stringResource(R.string.settings_value_empty) }
-    SettingsSectionId.MCP -> if (values.mcpEnabled) "ON" else "OFF"
+    SettingsSectionId.CONNECTION -> values.modelAliases[values.modelName.lowercase()]
+        ?: values.modelName.ifBlank { stringResource(R.string.settings_value_empty) }
+    SettingsSectionId.MCP -> stringResource(if (values.mcpEnabled) R.string.settings_status_on else R.string.settings_status_off)
     SettingsSectionId.GENERATION -> "T=${formatNumber(values.temperature, 1)} · ${values.reasoningEffort.name}"
-    SettingsSectionId.CONTEXT -> "${values.maxContextTurns} turns"
+    SettingsSectionId.CONTEXT -> stringResource(R.string.settings_turn_count, values.maxContextTurns)
     // 分母由真实开关行数决定（toolsToggleSummary），不许在这里手写 4 个字段 + 字面量：
     // 0.0.0.323 加第 5 个开关时，手写版本会继续显示 "x/4"，静默说错话。
-    SettingsSectionId.TOOLS -> toolsToggleSummary(buildSettingsSections(values))
+    SettingsSectionId.TOOLS -> toolsToggleSummary(buildSettingsSections(values), stringResource(R.string.settings_active_label))
     SettingsSectionId.VOICE -> when {
-        values.asr && values.autoSpeak -> "ASR + TTS"
-        values.asr -> "ASR"
-        values.autoSpeak -> "TTS"
-        else -> "OFF"
+        values.asr && values.autoSpeak -> stringResource(R.string.settings_voice_both)
+        values.asr -> stringResource(R.string.settings_row_asr)
+        values.autoSpeak -> stringResource(R.string.settings_row_auto_speak)
+        else -> stringResource(R.string.settings_status_off)
     }
     SettingsSectionId.APPEARANCE -> "${values.fontScaleTier.percent} · ${values.accentPreset}"
-    SettingsSectionId.MEMORY -> "${values.memoryEntryCount} entries"
+    SettingsSectionId.MEMORY -> stringResource(R.string.settings_section_items, values.memoryEntryCount)
 }
 
 @Composable

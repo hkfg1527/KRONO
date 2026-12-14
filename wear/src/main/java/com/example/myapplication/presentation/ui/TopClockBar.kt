@@ -116,6 +116,13 @@ fun TopClockBar(
 ) {
     // CurvedLayout 的 content 是 SubcomposeLayout 的非组合作用域，主题必须在外面读
     val arcStyle = MaterialTheme.typography.arcMedium
+    val maskBrush = remember {
+        Brush.verticalGradient(
+            *TopClockMask.Stops
+                .map { it.fraction to Wear.Palette.Bg.copy(alpha = it.alpha) }
+                .toTypedArray()
+        )
+    }
     Box(modifier = modifier) {
         // 顶部柔和渐变遮罩（36dp 高）：时钟字形本身占 y 12..46px，28dp 时 0.55 处就已衰减到 0.42，
         // 正文从时钟底下滚过时会和时刻叠字。这里把顶端做够实、边缘全透明渐出，
@@ -125,13 +132,7 @@ fun TopClockBar(
                 .fillMaxWidth()
                 .height(TopClockMask.HeightDp.dp)
                 .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(
-                        *TopClockMask.Stops
-                            .map { it.fraction to Wear.Palette.Bg.copy(alpha = it.alpha) }
-                            .toTypedArray()
-                    )
-                )
+                .background(maskBrush)
         )
         CurvedLayout(
             modifier = Modifier.matchParentSize(),

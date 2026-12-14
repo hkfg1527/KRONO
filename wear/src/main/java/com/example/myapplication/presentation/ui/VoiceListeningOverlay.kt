@@ -7,7 +7,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,10 +19,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -47,12 +49,12 @@ fun VoiceListeningOverlay(
     onCancel: () -> Unit
 ) {
     val animationsEnabled = LocalAnimationsEnabled.current
-    val waveScale: Float
-    val ringAlpha: Float
-    val secondaryPhase: Float
+    val waveScaleState: State<Float>
+    val ringAlphaState: State<Float>
+    val secondaryPhaseState: State<Float>
     if (animationsEnabled) {
         val infiniteTransition = rememberInfiniteTransition(label = "voicePulse")
-        waveScale = infiniteTransition.animateFloat(
+        waveScaleState = infiniteTransition.animateFloat(
             initialValue = 0.88f,
             targetValue = 1.24f,
             animationSpec = infiniteRepeatable(
@@ -60,8 +62,8 @@ fun VoiceListeningOverlay(
                 repeatMode = RepeatMode.Reverse
             ),
             label = "waveScale"
-        ).value
-        ringAlpha = infiniteTransition.animateFloat(
+        )
+        ringAlphaState = infiniteTransition.animateFloat(
             initialValue = 0.52f,
             targetValue = 0.14f,
             animationSpec = infiniteRepeatable(
@@ -69,8 +71,8 @@ fun VoiceListeningOverlay(
                 repeatMode = RepeatMode.Reverse
             ),
             label = "ringAlpha"
-        ).value
-        secondaryPhase = infiniteTransition.animateFloat(
+        )
+        secondaryPhaseState = infiniteTransition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -78,11 +80,11 @@ fun VoiceListeningOverlay(
                 repeatMode = RepeatMode.Restart
             ),
             label = "secondaryPhase"
-        ).value
+        )
     } else {
-        waveScale = 1f
-        ringAlpha = 0.36f
-        secondaryPhase = 0f
+        waveScaleState = remember { mutableFloatStateOf(1f) }
+        ringAlphaState = remember { mutableFloatStateOf(0.36f) }
+        secondaryPhaseState = remember { mutableFloatStateOf(0f) }
     }
 
     val cancelLabel = stringResource(R.string.ui_listening_cancel)
@@ -101,44 +103,58 @@ fun VoiceListeningOverlay(
                 verticalArrangement = Arrangement.spacedBy(Wear.Space.Sm)
             ) {
                 Box(
-                    modifier = Modifier.size(84.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val baseRadius = size.minDimension / 2f
-                        // Material You 径向渐变柔晕，随说话节拍轻微呼吸
-                        drawCircle(
-                            brush = Brush.radialGradient(
+                    modifier = Modifier
+                        .size(84.dp)
+                        .drawWithCache {
+                            val baseRadius = size.minDimension / 2f
+                            val haloBrush = Brush.radialGradient(
                                 colors = listOf(
-                                    primary.copy(alpha = 0.24f * ringAlpha * 1.4f),
-                                    tertiary.copy(alpha = 0.10f),
+                                    primary.copy(alpha = 0.28f),
+                                    tertiary.copy(alpha = 0.12f),
                                     Color.Transparent
                                 ),
-                                center = center,
-                                radius = baseRadius * waveScale
-                            ),
-                            radius = baseRadius * waveScale
-                        )
-                        // 主脉冲环 + 次波纹平滑扩展淡出
-                        drawCircle(
-                            color = primary.copy(alpha = ringAlpha),
-                            radius = baseRadius * 0.72f * waveScale,
-                            style = Stroke(width = 1.8.dp.toPx())
-                        )
-                        if (animationsEnabled) {
-                            val outerRadius = baseRadius * (0.64f + 0.36f * secondaryPhase)
-                            val outerAlpha = (1f - secondaryPhase) * 0.34f
-                            drawCircle(
-                                brush = Brush.linearGradient(
-                                    colors = listOf(primary.copy(alpha = outerAlpha), tertiary.copy(alpha = outerAlpha)),
-                                    start = Offset.Zero,
-                                    end = Offset(size.width, size.height)
-                                ),
-                                radius = outerRadius,
-                                style = Stroke(width = 1.4.dp.toPx())
+                                center = Offset(size.width / 2f, size.height / 2f),
+                                radius = baseRadius
                             )
-                        }
-                    }
+                            val ringBrush = Brush.linearGradient(
+                                colors = listOf(primary, tertiary),
+                                start = Offset.Zero,
+                                end = Offset(size.width, size.height)
+                            )
+                            onDrawBehind {
+                                val waveScale = waveScaleState.value
+                                val ringAlpha = ringAlphaState.value
+                                val harmonicPhase = secondaryPhaseState.value
+                                // 绘制期读取并缩放缓存画刷，避免逐帧重建对象与整页重组
+                                drawCircle(
+                                    brush = haloBrush,
+                                    radius = baseRadius * waveScale,
+                                    alpha = (0.55f + ringAlpha).coerceIn(0f, 1f)
+                                )
+                                drawCircle(
+                                    color = primary.copy(alpha = ringAlpha),
+                                    radius = baseRadius * 0.72f * waveScale,
+                                    style = Stroke(width = 1.8.dp.toPx())
+                                )
+                                if (animationsEnabled) {
+                                    for (harmonicIndex in 0..1) {
+                                        val phase = (harmonicPhase + harmonicIndex * 0.5f) % 1f
+                                        val outerRadius = baseRadius * (0.58f + 0.42f * phase)
+                                        val outerAlpha = (1f - phase) * (1f - phase) * 0.40f
+                                        if (outerAlpha > 0.01f) {
+                                            drawCircle(
+                                                brush = ringBrush,
+                                                radius = outerRadius,
+                                                alpha = outerAlpha,
+                                                style = Stroke(width = 1.4.dp.toPx())
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
 
                     // 核心麦克风圆球（渐变与动态声波波形）
                     Box(

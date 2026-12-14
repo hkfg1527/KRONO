@@ -50,8 +50,8 @@ class StreamEmitCharsTest {
         val viewModel = readProjectFile("src/main/java/com/example/myapplication/presentation/ChatViewModel.kt")
         assertTrue(
             "必须把偏好里的阈值交给节流器",
-            viewModel.contains("throttle.updateCharsPerEmitThreshold(displayPreferences().streamEmitChars)") ||
-                viewModel.contains("updateCharsPerEmitThreshold(gateway.displayPreferences().streamEmitChars)")
+            viewModel.substringAfter("fun triggerAgent(").contains("turnDisplay = gateway.displayPreferences()") &&
+                viewModel.contains("throttle.updateCharsPerEmitThreshold(turnDisplay.streamEmitChars)")
         )
     }
 }

@@ -1,6 +1,7 @@
 package com.example.myapplication.presentation.ui.settings
 
 import android.os.SystemClock
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -58,6 +59,7 @@ import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Slider
 import androidx.wear.compose.material3.Text
+import com.example.myapplication.presentation.ui.theme.Wear
 import com.example.myapplication.presentation.ui.theme.dangerButtonColors
 import com.example.myapplication.presentation.ui.theme.dangerCardColors
 import com.example.myapplication.presentation.ui.theme.dangerContainerColor
@@ -86,6 +88,8 @@ fun M3ENumberPage(
     control: SettingControl.Number,
     onValueChange: (Float) -> Unit,
     onBack: () -> Unit,
+    onResetToGlobal: (() -> Unit)? = null,
+    globalDefaultLabel: String? = null,
 ) {
     val context = LocalContext.current
     val latest by rememberUpdatedState(control)
@@ -152,6 +156,12 @@ fun M3ENumberPage(
         }
         item(key = "value") {
             SettingsRowFrame(index = 1, motion = motion) {
+                val animationsEnabled = LocalAnimationsEnabled.current
+                val dialFractionState = animateFloatAsState(
+                    targetValue = fraction,
+                    animationSpec = motionSpec(animationsEnabled, Wear.Motion.quick()),
+                    label = "numberDialFraction",
+                )
                 val trackBg = MaterialTheme.colorScheme.surfaceContainerHigh
                 val trackAccent = MaterialTheme.colorScheme.primary
                 Box(
@@ -159,34 +169,74 @@ fun M3ENumberPage(
                     contentAlignment = Alignment.Center,
                 ) {
                     Canvas(modifier = Modifier.size(width = 132.dp, height = 56.dp)) {
+                        val drawFraction = dialFractionState.value.coerceIn(0f, 1f)
                         val strokeW = 4.dp.toPx()
-                        val pad = strokeW / 2f
+                        // 只画椭圆上半圈，端点与读数都留在本行，不越界盖住滑杆。
+                        val pad = 5.dp.toPx()
+                        val arcSize = androidx.compose.ui.geometry.Size(size.width - 2 * pad, 2 * (size.height - 2 * pad))
+                        val rx = arcSize.width * 0.5f
+                        val ry = arcSize.height * 0.5f
+                        val cy = size.height - pad
+                        for (tick in 0..8) {
+                            val tickFraction = tick / 8f
+                            val tickAngle = kotlin.math.PI.toFloat() * tickFraction
+                            val isMajor = tick % 2 == 0
+                            val outerRatio = 0.79f
+                            val innerRatio = if (isMajor) 0.64f else 0.71f
+                            val cosTick = kotlin.math.cos(tickAngle)
+                            val sinTick = kotlin.math.sin(tickAngle)
+                            drawLine(
+                                color = if (tickFraction <= drawFraction + 0.001f) {
+                                    trackAccent.copy(alpha = 0.72f)
+                                } else {
+                                    trackBg
+                                },
+                                start = androidx.compose.ui.geometry.Offset(
+                                    center.x - rx * innerRatio * cosTick,
+                                    cy - ry * innerRatio * sinTick,
+                                ),
+                                end = androidx.compose.ui.geometry.Offset(
+                                    center.x - rx * outerRatio * cosTick,
+                                    cy - ry * outerRatio * sinTick,
+                                ),
+                                strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                        }
                         drawArc(
                             color = trackBg,
-                            startAngle = 155f,
-                            sweepAngle = 230f,
+                            startAngle = 180f,
+                            sweepAngle = 180f,
                             useCenter = false,
                             topLeft = androidx.compose.ui.geometry.Offset(pad, pad),
-                            size = androidx.compose.ui.geometry.Size(size.width - strokeW, size.width - strokeW),
+                            size = arcSize,
                             style = Stroke(width = strokeW, cap = StrokeCap.Round),
                         )
                         drawArc(
                             color = trackAccent,
-                            startAngle = 155f,
-                            sweepAngle = 230f * fraction,
+                            startAngle = 180f,
+                            sweepAngle = 180f * drawFraction,
                             useCenter = false,
                             topLeft = androidx.compose.ui.geometry.Offset(pad, pad),
-                            size = androidx.compose.ui.geometry.Size(size.width - strokeW, size.width - strokeW),
+                            size = arcSize,
                             style = Stroke(width = strokeW, cap = StrokeCap.Round),
                         )
+                        val angle = kotlin.math.PI.toFloat() * drawFraction
+                        val tip = androidx.compose.ui.geometry.Offset(
+                            center.x - rx * kotlin.math.cos(angle),
+                            cy - ry * kotlin.math.sin(angle),
+                        )
+                        drawCircle(trackAccent.copy(alpha = 0.24f), strokeW * 1.85f, tip)
+                        drawCircle(trackAccent, strokeW, tip)
+                        drawCircle(trackBg, strokeW * 0.45f, tip)
                     }
                     Text(
                         text = numberText(control, displayed),
-                        style = MaterialTheme.typography.displaySmall,
+                        style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.primary,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
-                        modifier = Modifier.padding(top = 8.dp),
+                        modifier = Modifier.padding(top = 14.dp),
                     )
                 }
             }
@@ -225,9 +275,32 @@ fun M3ENumberPage(
                 )
             }
         }
+        if (onResetToGlobal != null) {
+            item(key = "reset_global") {
+                SettingsRowFrame(index = 4, motion = motion) {
+                    FilledTonalButton(
+                        onClick = {
+                            context.vibrateConfirm()
+                            onResetToGlobal()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = {
+                            Text(
+                                text = stringResource(
+                                    R.string.settings_model_reset_global,
+                                    globalDefaultLabel ?: numberText(control, control.value),
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                    )
+                }
+            }
+        }
         if (summary != null) {
             item(key = "summary") {
-                SettingsRowFrame(index = 4, motion = motion) {
+                SettingsRowFrame(index = if (onResetToGlobal != null) 5 else 4, motion = motion) {
                     Text(
                         text = summary,
                         style = MaterialTheme.typography.bodySmall,
@@ -434,6 +507,11 @@ fun M3EChoicePage(
         item(key = "header") {
             SettingsHeaderRow(title = stringResource(item.titleRes), motion = motion, onBack = onBack)
         }
+        item.summaryRes?.let { description ->
+            item(key = "choice-help") {
+                SettingsDetailHint(stringResource(description))
+            }
+        }
         when (item.key) {
             SettingsKey.ACCENT_PRESET -> {
                 itemsIndexed(control.options, key = { _, opt -> opt.value }) { index, option ->
@@ -501,6 +579,21 @@ fun M3EChoicePage(
     }
 }
 
+@Composable
+private fun SettingsDetailHint(text: String, error: Boolean = false) {
+    val type = rememberSettingsType()
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall.copy(
+            fontSize = type.secondary,
+            lineHeight = type.secondaryLineHeight,
+        ),
+        color = if (error) dangerContentColor() else MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = SettingsLayout.RowPadding),
+    )
+}
+
 /** 文本详情页：输入 + 保存。 */
 @Composable
 fun M3ETextPage(
@@ -547,6 +640,11 @@ fun M3ETextPage(
     ) { motion ->
         item(key = "title") {
             SettingsHeaderRow(title = stringResource(item.titleRes), motion = motion, onBack = onBack)
+        }
+        if (hint != null) {
+            item(key = "hint") {
+                SettingsDetailHint(hint, error = problem != null)
+            }
         }
         item(key = "field") {
             SettingsRowFrame(index = 1, motion = motion) {
@@ -645,21 +743,6 @@ fun M3ETextPage(
                 SettingsRowFrame(index = 4, motion = motion) {
                     Text(
                         text = stringResource(R.string.settings_text_web_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        }
-        if (hint != null) {
-            item(key = "hint") {
-                SettingsRowFrame(index = 5, motion = motion) {
-                    Text(
-                        text = hint,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -802,6 +885,7 @@ internal fun M3EModelHubPage(
     onSaveTuning: (SettingControl.ModelTuning) -> Unit,
     onOpenNumber: (SettingsKey) -> Unit,
     onBack: () -> Unit,
+    onOpenModelNumber: (SettingsKey) -> Unit = onOpenNumber,
 ) {
     val context = LocalContext.current
     val state = rememberTransformingLazyColumnState()
@@ -1022,7 +1106,7 @@ internal fun M3EModelHubPage(
                     title = stringResource(R.string.settings_row_temperature),
                     value = tuning.tempOverride?.let { formatNumber(it, 1) }
                         ?: stringResource(R.string.settings_model_global_badge),
-                    onClick = { onOpenNumber(SettingsKey.TEMPERATURE) },
+                    onClick = { onOpenModelNumber(SettingsKey.TEMPERATURE) },
                 )
             }
         }
@@ -1032,7 +1116,7 @@ internal fun M3EModelHubPage(
                     title = stringResource(R.string.settings_row_top_p),
                     value = tuning.topPOverride?.let { formatNumber(it, 2) }
                         ?: stringResource(R.string.settings_model_global_badge),
-                    onClick = { onOpenNumber(SettingsKey.TOP_P) },
+                    onClick = { onOpenModelNumber(SettingsKey.TOP_P) },
                 )
             }
         }
@@ -1099,6 +1183,7 @@ internal fun M3EModelTuningPage(
     onSaveTuning: (SettingControl.ModelTuning) -> Unit,
     onOpenNumber: (SettingsKey) -> Unit = {},
     onBack: () -> Unit,
+    onOpenModelNumber: (SettingsKey) -> Unit = onOpenNumber,
 ) {
     val state = rememberTransformingLazyColumnState()
     var tuning by remember(control.modelId, control) { mutableStateOf(control) }
@@ -1182,7 +1267,7 @@ internal fun M3EModelTuningPage(
                     title = stringResource(R.string.settings_row_temperature),
                     value = tuning.tempOverride?.let { formatNumber(it, 1) }
                         ?: stringResource(R.string.settings_model_global_badge),
-                    onClick = { onOpenNumber(SettingsKey.TEMPERATURE) },
+                    onClick = { onOpenModelNumber(SettingsKey.TEMPERATURE) },
                 )
             }
         }
@@ -1192,7 +1277,7 @@ internal fun M3EModelTuningPage(
                     title = stringResource(R.string.settings_row_top_p),
                     value = tuning.topPOverride?.let { formatNumber(it, 2) }
                         ?: stringResource(R.string.settings_model_global_badge),
-                    onClick = { onOpenNumber(SettingsKey.TOP_P) },
+                    onClick = { onOpenModelNumber(SettingsKey.TOP_P) },
                 )
             }
         }
@@ -1407,6 +1492,83 @@ internal fun M3EDiagExportPage(
                         // 一行：这一页三块（标题 / 触发行 / 说明）已经占满 192dp，
                         // 说明占两行时底部月牙返回键被顶到圆屏外（真机 y=370..378，只剩 8px）
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 网络 9 项自检页（[ACTION_NET_DIAG]）。 */
+@Composable
+internal fun M3ENetDiagPage(
+    item: SettingItem,
+    control: SettingControl.Action,
+    onRunNetDiag: suspend () -> String,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val state = rememberTransformingLazyColumnState()
+    val scope = rememberCoroutineScope()
+    var running by remember(item.key) { mutableStateOf(false) }
+    var reportText by remember(item.key) { mutableStateOf(control.statusLabel) }
+    val summaryText = item.summaryRes?.let { stringResource(it) }
+
+    SettingsScreenScaffold(
+        state = state,
+        onBack = onBack,
+        centered = true,
+        rowSpacing = SettingsLayout.DetailRowSpacing,
+    ) { motion ->
+        item(key = "header") {
+            SettingsHeaderRow(title = stringResource(item.titleRes), motion = motion, onBack = onBack)
+        }
+        item(key = "trigger") {
+            SettingsRowFrame(index = 1, motion = motion) {
+                Card(
+                    onClick = {
+                        if (!running) {
+                            context.vibrateConfirm()
+                            running = true
+                            scope.launch {
+                                reportText = onRunNetDiag()
+                                running = false
+                                context.vibrateConfirm()
+                            }
+                        }
+                    },
+                    enabled = item.enabled && !running,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                    contentPadding = SettingsLayout.RowContentPadding,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                ) {
+                    Text(
+                        text = if (running) {
+                            stringResource(R.string.settings_net_diag_running)
+                        } else {
+                            stringResource(R.string.settings_action_run)
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+        val body = reportText.ifBlank { summaryText.orEmpty() }
+        if (body.isNotBlank()) {
+            item(key = "net_diag_result") {
+                SettingsRowFrame(index = 2, motion = motion) {
+                    Text(
+                        text = body,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        maxLines = 6,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1656,7 +1818,7 @@ internal fun numberText(control: SettingControl.Number, value: Float): String {
 
 @Composable
 internal fun optionLabel(option: ChoiceOption): String =
-    option.labelRes?.let { stringResource(it) } ?: option.value
+    option.labelRes?.let { stringResource(it) } ?: option.label ?: option.value
 
 @Composable
 internal fun settingValueText(item: SettingItem): String = when (val control = item.control) {

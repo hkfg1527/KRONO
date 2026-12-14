@@ -3,8 +3,50 @@ package com.example.myapplication.presentation.ui.settings
 import android.content.Context
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
+
+/** 应用内脱敏诊断日志环形缓冲区（只存最近 warn/error 级别摘要，不申请 READ_LOGS 权限）。 */
+object DiagnosticLogBuffer {
+    private const val MAX_LINES = 40
+    private val buffer = ArrayDeque<String>(MAX_LINES)
+    private val bearerRegex = Regex("""(?i)(Bearer\s+)[^\s,;\"']+""")
+    private val skRegex = Regex("""\bsk-[A-Za-z0-9_-]{6,}""")
+    private val tokenParamRegex = Regex("""([?&](?:token|key|secret|t)=)[^&\s]+""", RegexOption.IGNORE_CASE)
+    private val timeFmt = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+    }
+
+    @Synchronized
+    fun record(level: String, tag: String, message: String) {
+        val clean = sanitize(message)
+        if (clean.isEmpty()) return
+        val stamp = timeFmt.get()!!.format(Date())
+        val line = "$stamp ${level.trim().take(1).uppercase()}/${tag.trim()}: ${clean.take(180)}"
+        while (buffer.size >= MAX_LINES) buffer.removeFirst()
+        buffer.addLast(line)
+    }
+
+    @Synchronized
+    fun recentLines(limit: Int = DIAG_LOG_TAIL_LIMIT): List<String> {
+        if (limit <= 0 || buffer.isEmpty()) return emptyList()
+        val list = buffer.toList()
+        return if (list.size <= limit) list else list.takeLast(limit)
+    }
+
+    @Synchronized
+    fun clear() {
+        buffer.clear()
+    }
+
+    fun sanitize(raw: String): String = raw.trim()
+        .replace('\n', ' ')
+        .replace('\r', ' ')
+        .replace(bearerRegex, "$1[redacted]")
+        .replace(skRegex, "sk-[redacted]")
+        .replace(tokenParamRegex, "$1[redacted]")
+}
 
 /** 摘要末尾最多带多少条日志占位行。 */
 const val DIAG_LOG_TAIL_LIMIT: Int = 20

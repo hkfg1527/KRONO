@@ -1,0 +1,7 @@
+<resources>
+    <string name="settings_turn_count">%1$d turns</string>
+    <string name="settings_status_on">Enabled</string>
+    <string name="settings_status_off">Disabled</string>
+    <string name="settings_voice_both">Input and speech</string>
+    <string name="settings_active_label">active</string>
+</resources>

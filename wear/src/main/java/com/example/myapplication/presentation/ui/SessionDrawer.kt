@@ -2,6 +2,7 @@ package com.example.myapplication.presentation.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,6 +11,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.wear.compose.material3.SwipeToDismissBox
 import kotlin.math.abs
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -24,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -34,15 +39,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -55,10 +62,12 @@ import androidx.compose.ui.zIndex
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import com.example.myapplication.presentation.ui.scroll.SilkyMotion
+import com.example.myapplication.presentation.ui.scroll.SilkyMotions
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import com.example.myapplication.R
 import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.ModelConfigCodec
 import com.example.myapplication.agent.ChatSession
 import com.example.myapplication.agent.ReasoningEffort
 import com.example.myapplication.agent.SandboxLevel
@@ -68,10 +77,12 @@ import com.example.myapplication.presentation.ui.chat.ModalPointerBlockerScrim
 import com.example.myapplication.presentation.ui.chat.WingContainerTransformMath
 import com.example.myapplication.presentation.ui.chat.WingMenuHierarchy
 import com.example.myapplication.presentation.ui.chat.WingMenuPage
+import com.example.myapplication.presentation.ui.chat.WingMenuTransformMath
 import com.example.myapplication.presentation.ui.settings.LocalAnimationsEnabled
 import com.example.myapplication.presentation.ui.settings.SettingsGroupLabel
 import com.example.myapplication.presentation.ui.settings.SettingsHeaderRow
 import com.example.myapplication.presentation.ui.settings.SettingsInfoRow
+import com.example.myapplication.presentation.ui.settings.SettingsLayout
 import com.example.myapplication.presentation.ui.settings.SettingsNavRow
 import com.example.myapplication.presentation.ui.settings.SettingsRowFrame
 import com.example.myapplication.presentation.ui.settings.SettingsScreenScaffold
@@ -91,7 +102,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class DrawerMorphPhase { Hidden, Opening, Open }
+// 切页只驱动一条入场弹簧。复用设置行的收边、表冠曲线，跳过各行自己的延迟淡入。
+private val DrawerMotion = SilkyMotions.M3e.copy(enterMs = 0, enterMaxIndex = 0)
 
 /**
  * 模型与会话管理独立全屏菜单。
@@ -103,7 +115,7 @@ private enum class DrawerMorphPhase { Hidden, Opening, Open }
  * 那些数字的唯一真源是 SettingsLayout / SettingsType，抽屉只做消费者。
  *
  * 层级只有两层：根页 4 行（模型管理 / 会话管理 / Agent 快捷 / 系统设置），三个二级页（模型 / 会话 / Agent 快捷）。
- * 右翼只作入场起点，关闭与返回使用列表末尾的月牙键、系统返回和手势。
+ * 右翼只作入场起点，关闭与返回使用底部月牙键、系统返回和手势。
  */
 @Composable
 fun SessionDrawer(
@@ -127,51 +139,44 @@ fun SessionDrawer(
     val screenMetrics = rememberScreenMetrics()
     val animationsEnabled = LocalAnimationsEnabled.current
 
-    val positionProgress = remember { Animatable(0f) }
-    val sizeProgress = remember { Animatable(0f) }
-    var phase by remember { mutableStateOf(if (isOpen) DrawerMorphPhase.Open else DrawerMorphPhase.Hidden) }
-    val measuredEndRect = remember { mutableStateOf<Rect?>(null) }
+    val positionProgress = remember { Animatable(if (isOpen && !animationsEnabled) 1f else 0f) }
+    val sizeProgress = remember { Animatable(if (isOpen && !animationsEnabled) 1f else 0f) }
 
     LaunchedEffect(isOpen, animationsEnabled) {
         if (isOpen) {
             if (!animationsEnabled) {
                 positionProgress.snapTo(1f)
                 sizeProgress.snapTo(1f)
-                phase = DrawerMorphPhase.Open
                 return@LaunchedEffect
             }
-            phase = DrawerMorphPhase.Opening
-            val posJob = launch {
+            launch {
                 positionProgress.animateTo(
                     1f,
                     M3eMotionRouting.springFor(M3eMotionRole.ElasticDisplacement),
                 )
             }
-            val sizeJob = launch {
+            launch {
                 sizeProgress.animateTo(
                     1f,
                     M3eMotionRouting.springFor(M3eMotionRole.DimensionalScale),
                 )
             }
-            posJob.join()
-            sizeJob.join()
-            phase = DrawerMorphPhase.Open
-        } else if (phase != DrawerMorphPhase.Hidden) {
+        } else {
             // 关闭不留动画：位置与尺寸一次性落到终点，透明度与圆角都从这两条通道派生，
             // 于是位置/尺寸/透明度/圆角"一次到位"。必须 snap 到 0f —— 落到别处会让下次
             // isOpen 从 1f 之外起跳，打开动画直接消失（只剩尾帧重演）。
             positionProgress.snapTo(0f)
             sizeProgress.snapTo(0f)
-            phase = DrawerMorphPhase.Hidden
         }
     }
 
-    if (phase == DrawerMorphPhase.Hidden) return
+    // 必须在关闭的同一帧撤掉模态遮层，不能等下一帧的 LaunchedEffect 再重建一次根页。
+    if (!isOpen) return
 
-    var menu by remember(isOpen) { mutableStateOf(WingMenuHierarchy.initial()) }
+    var menu by remember { mutableStateOf(WingMenuHierarchy.initial()) }
     // Agent 快捷是抽屉自己的二级页：右翼共享的 WingMenuPage 只有根/模型/会话三档。
     // 层级判据仍然只有一个（在根页 / 在子页），所以这里用布尔表达，不另立第三套状态机。
-    var quickPageOpen by remember(isOpen) { mutableStateOf(false) }
+    var quickPageOpen by remember { mutableStateOf(false) }
 
     WearMaterialTheme {
         val motionScheme = MaterialTheme.motionScheme
@@ -185,8 +190,14 @@ fun SessionDrawer(
             motionSpec(animationsEnabled, motionScheme.fastEffectsSpec<Float>())
         }
         val hasModels = !ModelLabels.isEmpty(availableModels)
-        val activeModelLabel = remember(currentModelName, availableModels) {
-            DrawerModelMenuMath.activeModelDisplayLabel(currentModelName, availableModels).orEmpty()
+        val rawConfigs = preferences?.modelConfigsJson
+        val aliases = remember(rawConfigs) {
+            ModelConfigCodec.decode(rawConfigs).configs.filter { it.displayName.isNotBlank() && it.displayName != it.id }
+                .associate { it.id.lowercase() to it.displayName }
+        }
+        val activeModelLabel = remember(currentModelName, availableModels, aliases) {
+            aliases[currentModelName.lowercase()]
+                ?: DrawerModelMenuMath.activeModelDisplayLabel(currentModelName, availableModels).orEmpty()
         }
         val atRoot = WingMenuHierarchy.isRoot(menu) && !quickPageOpen
         var prefRevision by remember { mutableStateOf(0) }
@@ -204,9 +215,11 @@ fun SessionDrawer(
             preferences?.toolApprovalPolicy ?: ToolApprovalPolicy.RISKY
         }
 
-        val goBackOneLevel: () -> Unit = {
+        val onBack: () -> Unit = {
             if (quickPageOpen) {
                 quickPageOpen = false
+            } else if (atRoot) {
+                onClose()
             } else {
                 menu = WingMenuHierarchy.back(menu)
             }
@@ -237,45 +250,44 @@ fun SessionDrawer(
                 val wingStartRect = remember(screenMetrics) {
                     WingContainerTransformMath.rightWingStartRectDp(screenMetrics)
                 }
-                val fallbackEndRect = remember(containerWidthDp, containerHeightDp) {
+                val endRect = remember(containerWidthDp, containerHeightDp) {
                     Rect(0f, 0f, containerWidthDp.value, containerHeightDp.value)
                 }
 
                 fun currentMorph() = WingContainerTransformMath.morphTransformOf(
                     start = wingStartRect,
-                    end = measuredEndRect.value ?: fallbackEndRect,
+                    end = endRect,
                     positionProgress = positionProgress.value,
                     sizeProgress = sizeProgress.value,
                 )
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .onGloballyPositioned { coords ->
-                            val bounds = coords.boundsInRoot()
-                            measuredEndRect.value = Rect(
-                                bounds.left / density.density,
-                                bounds.top / density.density,
-                                bounds.right / density.density,
-                                bounds.bottom / density.density,
-                            )
-                        }
-                ) {
+                Box(Modifier.fillMaxSize()) {
+                    val morphClipPath = remember { Path() }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
                                 val morph = currentMorph()
-                                shape = RoundedCornerShape(
-                                    WingContainerTransformMath.StartArcRadiusDp *
-                                        (1f - sizeProgress.value.coerceIn(0f, 1f))
-                                )
-                                clip = sizeProgress.value < 0.99f
                                 scaleX = morph.scaleX
                                 scaleY = morph.scaleY
                                 transformOrigin = TransformOrigin.Center
                                 translationX = morph.translationX * density.density
                                 translationY = morph.translationY * density.density
+                            }
+                            .drawWithContent {
+                                val sizeP = sizeProgress.value.coerceIn(0f, 1f)
+                                if (sizeP < 0.99f) {
+                                    val cornerPx = (WingContainerTransformMath.StartArcRadiusDp * (1f - sizeP)).toPx()
+                                    morphClipPath.rewind()
+                                    morphClipPath.addRoundRect(
+                                        RoundRect(0f, 0f, size.width, size.height, cornerPx, cornerPx)
+                                    )
+                                    clipPath(morphClipPath) {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                } else {
+                                    drawContent()
+                                }
                             }
                     ) {
                         Box(
@@ -285,8 +297,8 @@ fun SessionDrawer(
                             DrawerPageList(
                                 page = menu.page,
                                 quickPageOpen = quickPageOpen,
-                                onBack = { if (atRoot) onClose() else goBackOneLevel() },
-                            ) { motion, showRoot ->
+                                onBack = onBack,
+                            ) { motion, showRoot, entrance ->
                                 item(key = "title") {
                                     if (showRoot) {
                                         SettingsRowFrame(index = 0, motion = motion, playEnter = false) {
@@ -307,7 +319,7 @@ fun SessionDrawer(
                                             motion = motion,
                                             onBack = {
                                                 context.vibrateTick()
-                                                goBackOneLevel()
+                                                onBack()
                                             },
                                             pillWrapped = true,
                                             pillBorderColor = MaterialTheme.colorScheme.primary,
@@ -443,14 +455,20 @@ fun SessionDrawer(
                                                 selectedIndex = selectedIdx,
                                                 motion = motion,
                                                 keyOf = { "model_$it" },
-                                                labelOf = { ModelLabels.label(it) },
+                                                labelOf = { aliases[it.lowercase()] ?: ModelLabels.label(it) },
                                                 firstFrameIndex = 2,
-                                                itemModifier = { _ ->
+                                                itemModifier = { index ->
                                                     Modifier.animateItem(
                                                         fadeInSpec = itemFadeInSpec,
                                                         placementSpec = itemPlacementSpec,
                                                         fadeOutSpec = itemFadeOutSpec,
-                                                    )
+                                                    ).graphicsLayer {
+                                                        // 首屏候选只轻微错峰位移，首帧保持可读，不重复淡入。
+                                                        val progress = WingMenuTransformMath.childProgress(
+                                                            entrance.value, index, SilkyMotions.M3e.enterMaxIndex,
+                                                        )
+                                                        translationY = WingMenuTransformMath.ChildRiseDp.toPx() * (1f - progress)
+                                                    }
                                                 },
                                                 onPick = { model ->
                                                     onSelectModel?.invoke(model)
@@ -519,8 +537,7 @@ fun SessionDrawer(
                                     }
 
                                     else -> {
-                                        // 根页瘦身：关闭交给列表末尾的返回键，这里剩四个入口（三个二级页 + 系统设置）。
-                                        // 行高由设置页行原语给出。
+                                        // 底部月牙常驻，窄屏只留标题，宽屏把附加信息放在同一行。
                                         val rootRows = DrawerRootRow.entries.filter {
                                             it != DrawerRootRow.AgentQuick || preferences != null
                                         }
@@ -534,10 +551,9 @@ fun SessionDrawer(
                                                     when (row) {
                                                         DrawerRootRow.Models -> SettingsNavRow(
                                                             title = stringResource(R.string.ui_drawer_section_models),
-                                                            subtitle = activeModelLabel.ifBlank {
+                                                            value = if (screenMetrics.rootEntryShowsSubtitle) activeModelLabel.ifBlank {
                                                                 stringResource(R.string.ui_drawer_no_models)
-                                                            },
-                                                            value = "",
+                                                            } else "",
                                                             onClick = {
                                                                 context.vibrateTick()
                                                                 menu = WingMenuHierarchy.enter(menu, WingMenuPage.Model)
@@ -546,11 +562,10 @@ fun SessionDrawer(
 
                                                         DrawerRootRow.Sessions -> SettingsNavRow(
                                                             title = stringResource(R.string.ui_drawer_section_sessions),
-                                                            subtitle = stringResource(
+                                                            value = if (screenMetrics.rootEntryShowsSubtitle) stringResource(
                                                                 R.string.ui_drawer_sessions_count,
                                                                 sessions.size,
-                                                            ),
-                                                            value = "",
+                                                            ) else "",
                                                             onClick = {
                                                                 context.vibrateTick()
                                                                 menu = WingMenuHierarchy.enter(menu, WingMenuPage.Session)
@@ -586,9 +601,7 @@ fun SessionDrawer(
                 }
             }
 
-            BackHandler {
-                if (atRoot) onClose() else goBackOneLevel()
-            }
+            BackHandler(onBack = onBack)
         }
     }
 }
@@ -598,35 +611,50 @@ private fun DrawerPageList(
     page: WingMenuPage,
     quickPageOpen: Boolean,
     onBack: () -> Unit,
-    content: TransformingLazyColumnScope.(SilkyMotion, Boolean) -> Unit,
+    content: TransformingLazyColumnScope.(SilkyMotion, Boolean, State<Float>) -> Unit,
 ) {
     val atRoot = page == WingMenuPage.Root && !quickPageOpen
     val rootState = rememberTransformingLazyColumnState()
-    // 每层独立的手势和列表。只在右滑预览时绘制下层，预览不能夺走表冠焦点。
-    key(page, quickPageOpen) {
-        SwipeToDismissBox(onDismissed = onBack) { isBackground ->
-            if (isBackground && atRoot) return@SwipeToDismissBox
+    val compact = rememberScreenMetrics().isCompact
+    // 手势宿主不随层级重建。根页右滑时透出真实聊天，子页预览同一份根列表位置。
+    SwipeToDismissBox(
+        onDismissed = onBack,
+        backgroundScrimColor = if (atRoot) Color.Transparent else MaterialTheme.colorScheme.background,
+    ) { isBackground ->
+        if (isBackground && atRoot) return@SwipeToDismissBox
+        key(page, quickPageOpen) {
             val showRoot = atRoot || isBackground
+            val compactRoot = compact && showRoot
             val state = if (showRoot) rootState else rememberTransformingLazyColumnState()
             val leftProgress = remember { mutableFloatStateOf(0f) }
             val animate = LocalAnimationsEnabled.current
+            val entrance = remember { Animatable(if (showRoot || !animate) 1f else 0f) }
+            LaunchedEffect(animate, showRoot) {
+                if (animate && !showRoot) entrance.animateTo(1f, WingMenuTransformMath.morphSpring())
+                else entrance.snapTo(1f)
+            }
             Box(
                 Modifier.fillMaxSize()
                     .then(if (showRoot) Modifier else Modifier.drawerLeftBack(leftProgress, onBack))
                     .graphicsLayer {
                         val fraction = if (animate) leftProgress.floatValue else 0f
-                        scaleX = 1f - 0.05f * fraction
+                        val arriving = 1f - entrance.value
+                        scaleX = 1f - 0.05f * fraction - 0.02f * arriving
                         scaleY = scaleX
-                        translationX = -size.width * 0.035f * fraction
+                        translationX = size.width * (0.025f * arriving - 0.035f * fraction)
                     }
                     .background(MaterialTheme.colorScheme.background)
             ) {
                 SettingsScreenScaffold(
                     state = state,
                     onBack = onBack,
+                    pinEdgeButton = true,
+                    showTimeText = !compactRoot,
+                    rowSpacing = if (compactRoot) SettingsLayout.RowSpacing / 2 else SettingsLayout.RowSpacing,
+                    motion = DrawerMotion,
                     rotaryTarget = !isBackground,
                     userScrollEnabled = !isBackground,
-                ) { motion -> content(motion, showRoot) }
+                ) { motion -> content(motion, showRoot, entrance.asState()) }
             }
         }
     }
@@ -637,31 +665,54 @@ private fun Modifier.drawerLeftBack(
     progress: androidx.compose.runtime.MutableFloatState,
     onBack: () -> Unit,
 ) = pointerInput(onBack) {
-    val threshold = 46.dp.toPx()
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        var dragging = false
-        try {
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                val change = event.changes.singleOrNull() ?: break
-                if (change.id != down.id || change.isConsumed) break
-                val delta = change.position - down.position
-                if (!dragging) {
-                    if (!change.pressed) break
-                    if (delta.getDistance() < viewConfiguration.touchSlop) continue
-                    if (!DrawerGestureMath.isLeftSwipe(delta.x, delta.y)) break
-                    dragging = true
+    coroutineScope {
+        var resetJob: Job? = null
+        val threshold = 46.dp.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            resetJob?.cancel()
+            var dragging = false
+            var triggered = false
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.singleOrNull() ?: break
+                    if (change.id != down.id || change.isConsumed) break
+                    val delta = change.position - down.position
+                    if (!dragging) {
+                        if (!change.pressed) break
+                        if (delta.getDistance() < viewConfiguration.touchSlop) continue
+                        if (!DrawerGestureMath.isLeftSwipe(delta.x, delta.y)) break
+                        dragging = true
+                    }
+                    change.consume()
+                    progress.floatValue = DrawerGestureMath.progress(delta.x, threshold)
+                    if (!change.pressed) {
+                        if (progress.floatValue >= 1f) {
+                            triggered = true
+                            onBack()
+                        }
+                        break
+                    }
                 }
-                change.consume()
-                progress.floatValue = DrawerGestureMath.progress(delta.x, threshold)
-                if (!change.pressed) {
-                    if (progress.floatValue >= 1f) onBack()
-                    break
+            } finally {
+                if (triggered) {
+                    progress.floatValue = 0f
+                } else if (progress.floatValue > 0.001f) {
+                    val start = progress.floatValue
+                    resetJob = launch {
+                        animate(
+                            initialValue = start,
+                            targetValue = 0f,
+                            animationSpec = Wear.Motion.quick(),
+                        ) { value, _ ->
+                            progress.floatValue = value
+                        }
+                    }
+                } else {
+                    progress.floatValue = 0f
                 }
             }
-        } finally {
-            progress.floatValue = 0f
         }
     }
 }

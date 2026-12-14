@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +47,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -56,6 +58,7 @@ import androidx.wear.compose.material3.Card
 import androidx.wear.compose.material3.CardDefaults
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
+import com.example.myapplication.R
 import com.example.myapplication.presentation.ui.metrics.ScreenMetrics
 import com.example.myapplication.presentation.ui.metrics.rememberScreenMetrics
 import com.example.myapplication.presentation.ui.scroll.SilkyMotion
@@ -213,6 +216,30 @@ internal fun <T> SettingsRouteHost(
     var forwardMorph by remember { mutableStateOf(true) }
     var runningOrigin by remember { mutableStateOf<PillMorphOrigin?>(null) }
 
+    val currentToSection = sectionIdOf(target)
+    val currentFromSection = sectionIdOf(previousTarget)
+    val pendingEnterOrigin = if (animated && isSectionsRoot(previousTarget) && currentToSection != null) {
+        pillOrigin?.takeIf {
+            it.sectionId == currentToSection &&
+                !it.boundsInRoot.isEmpty &&
+                it.boundsInRoot.bottom > 0f &&
+                it.boundsInRoot.top < screenHeightPx
+        }
+    } else {
+        null
+    }
+    val pendingReturnOrigin = if (animated && currentFromSection != null && isSectionsRoot(target)) {
+        (pillController.liveOriginProvider?.invoke(currentFromSection) ?: pillOrigin)?.takeIf {
+            it.sectionId == currentFromSection &&
+                !it.boundsInRoot.isEmpty &&
+                it.boundsInRoot.bottom > 0f &&
+                it.boundsInRoot.top < screenHeightPx
+        }
+    } else {
+        null
+    }
+    val pendingMorph = pendingEnterOrigin != null || pendingReturnOrigin != null
+
     LaunchedEffect(target, animated) {
         val from = previousTarget
         previousTarget = target
@@ -256,10 +283,16 @@ internal fun <T> SettingsRouteHost(
         AnimatedContent(
             targetState = target,
             transitionSpec = {
+                val activeMorphTransition = pillController.isMorphing ||
+                    pendingMorph ||
+                    (animated && (
+                        (isSectionsRoot(initialState) && sectionIdOf(targetState) != null && pillOrigin?.sectionId == sectionIdOf(targetState)) ||
+                            (sectionIdOf(initialState) != null && isSectionsRoot(targetState))
+                        ))
                 when {
                     !animated -> EnterTransition.None togetherWith ExitTransition.None
 
-                    pillController.isMorphing ->
+                    activeMorphTransition ->
                         fadeIn(tween(durationMillis = 80)) togetherWith fadeOut(tween(durationMillis = 80))
 
                     motionOf(initialState, targetState) == SettingsRouteMotion.Forward ->
@@ -306,10 +339,17 @@ internal fun <T> SettingsRouteHost(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        // 中途返回时仍沿同一曲线退场，避免尚未显现的子列表突然全亮。
-                        val morphing = pillController.isMorphing && isSectionPage
+                        // 中途返回时仍沿同一曲线退场，避免尚未显现的子列表突然全亮；Frame-0 待启动同步以 0 兜底防闪现。
+                        val morphing = (pillController.isMorphing || pendingMorph) && isSectionPage
                         alpha = if (morphing) {
-                            PillTakeoverTimeline.contentRevealAlpha(progress.value)
+                            val effectiveProgress = if (runningOrigin != null) {
+                                progress.value
+                            } else if (pendingEnterOrigin != null) {
+                                0f
+                            } else {
+                                1f
+                            }
+                            PillTakeoverTimeline.contentRevealAlpha(effectiveProgress)
                         } else {
                             1f
                         }
@@ -319,16 +359,27 @@ internal fun <T> SettingsRouteHost(
             }
         }
 
-        val activeOrigin = runningOrigin
-        if (pillController.isMorphing && activeOrigin != null) {
-            val liveOrigin = if (!forwardMorph) {
+        val activeOrigin = runningOrigin ?: pendingEnterOrigin ?: pendingReturnOrigin
+        if ((pillController.isMorphing || pendingMorph) && activeOrigin != null) {
+            val liveOrigin = if (runningOrigin != null && !forwardMorph) {
                 pillController.liveOriginProvider?.invoke(activeOrigin.sectionId) ?: activeOrigin
             } else {
                 activeOrigin
             }
+            val progressProvider = remember(progress, runningOrigin, pendingEnterOrigin) {
+                {
+                    if (runningOrigin != null) {
+                        progress.value
+                    } else if (pendingEnterOrigin != null) {
+                        0f
+                    } else {
+                        1f
+                    }
+                }
+            }
             SinglePillMorphOverlay(
                 origin = liveOrigin,
-                progress = progress.value,
+                progressProvider = progressProvider,
                 targetCenter = pillController.targetPillCenter ?: Offset(screenWidthPx / 2f, topFallbackYPx),
                 targetPillSize = pillController.targetPillSize,
             )
@@ -345,7 +396,7 @@ internal fun <T> SettingsRouteHost(
 @Composable
 private fun SinglePillMorphOverlay(
     origin: PillMorphOrigin,
-    progress: Float,
+    progressProvider: () -> Float,
     targetCenter: Offset,
     targetPillSize: Size?,
 ) {
@@ -356,6 +407,10 @@ private fun SinglePillMorphOverlay(
     val strokePx = with(density) { 1.5.dp.toPx() }
     val badgeLeftPadPx = with(density) { 14.dp.toPx() }
     val badgeRadiusPx = with(density) { 17.dp.toPx() }
+    val subtitleGapPx = with(density) { 2.dp.toPx() }
+    val countRightPadPx = with(density) { 26.dp.toPx() }
+    val countCenterOffsetPx = with(density) { 8.dp.toPx() }
+    val titleVerticalOffsetPx = with(density) { 9.dp.toPx() }
     val visualScale = if (origin.visualScale.isFinite()) {
         origin.visualScale.coerceIn(0.5f, 1.5f)
     } else {
@@ -386,13 +441,18 @@ private fun SinglePillMorphOverlay(
             textMeasurer.measure(text = origin.title, style = endStyle, maxLines = 1).size.width.toFloat()
         }.getOrDefault(0f)
     }
-    val style = SettingsMorphText.transitionTextStyle(origin.startStyle, endStyle, progress)
+    val titleStylePhase by remember(progressProvider) {
+        derivedStateOf { (PillTakeoverTimeline.clampProgress(progressProvider()) * 4f).roundToInt() / 4f }
+    }
+    val collapsedTitleSingleLine by remember(progressProvider) {
+        derivedStateOf { PillTakeoverTimeline.clampProgress(progressProvider()) >= 0.65f }
+    }
+    val style = SettingsMorphText.transitionTextStyle(origin.startStyle, endStyle, titleStylePhase)
     val hasSecondary = origin.subtitle.isNotBlank() || origin.countText.isNotBlank()
 
     var textWidthPx by remember(origin.title) { mutableFloatStateOf(measuredEndTitleWidthPx) }
     var textHeightPx by remember(origin.title) { mutableFloatStateOf(with(density) { 20.dp.toPx() }) }
 
-    val p = PillTakeoverTimeline.clampProgress(progress)
     val minWrappedPx = with(density) { 42.dp.toPx() }
     val maxWrappedPx = start.width.coerceAtLeast(1f)
     val targetMeasuredW = targetPillSize?.width?.takeIf { it > 0f }
@@ -406,38 +466,41 @@ private fun SinglePillMorphOverlay(
         }
     val endHeightDp = targetPillSize?.height?.takeIf { it > 0f }?.let { with(density) { it.toDp().value } }
         ?: ScreenMetrics.SettingsPillHeightDp
-    // 保留 M3E 弹簧位置与宽度的轻回弹（α/圆角/文字淡出走 clamped p，位置与宽走 unclamped progress）
-    val currentW = PillHeaderMorphMath.expressiveWidthPx(start.width, wrappedWidthPx, progress)
-    val currentH = with(density) {
-        PillHeaderMorphMath.boxHeightDp(p, startDp = startHeightDp, endDp = endHeightDp).dp.toPx()
-    }
-    val springPos = progress.coerceIn(-0.18f, 1.18f)
-    val posCenterX = start.center.x + (targetCenter.x - start.center.x) * springPos
-    val posCenterY = start.center.y + (targetCenter.y - start.center.y) * springPos
-
-    // 圆角从卡片的 14dp 连续长到胶囊半高：模具与真卡同形，不是"一个光秃秃的椭圆"
-    val cornerPx = PillTakeoverGeometry.cornerRadiusPx(p, startCornerPx, currentH / 2f)
-    // 起点与终点底色连续插值到 SettingsHeaderRow 的 surfaceContainerHigh，收尾零色差跳变
-    val edgeAlphaBlend = origin.startEdgeAlpha.coerceIn(0.3f, 1f) + (1f - origin.startEdgeAlpha.coerceIn(0.3f, 1f)) * p
-    val containerAlpha = SettingsHeaderMorphMath.containerAlpha(p) * edgeAlphaBlend
     val targetBg = MaterialTheme.colorScheme.surfaceContainerHigh
-    val bgColor = androidx.compose.ui.graphics.lerp(origin.containerColor, targetBg, p)
-        .copy(alpha = containerAlpha.coerceIn(0f, 1f))
-    // 边框顺滑交叉淡入淡出：p=0 完全融入原卡（0），中后段柔顺浮现至 target borderAlpha(1f)
-    val borderRamp = ((p - 0.12f) / 0.78f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
-    val borderColor = origin.accentColor.copy(
-        alpha = SettingsHeaderMorphMath.borderAlpha(p) * borderRamp
-    )
 
-    // 次要元素在前半程按序缩淡退场，而不是帧 0 凭空蒸发
-    val badgeAlpha = PillTakeoverTimeline.elementFade(p, PillTakeoverTimeline.BadgeFadeEnd) * edgeAlphaBlend
-    val subtitleAlpha = PillTakeoverTimeline.elementFade(p, PillTakeoverTimeline.SubtitleFadeEnd) * edgeAlphaBlend
-    val countAlpha = PillTakeoverTimeline.elementFade(p, PillTakeoverTimeline.CountFadeEnd) * edgeAlphaBlend
+    fun computeBoxGeometry(rawProgress: Float): Pair<Offset, Size> {
+        val p = PillTakeoverTimeline.clampProgress(rawProgress)
+        val currentW = PillHeaderMorphMath.expressiveWidthPx(start.width, wrappedWidthPx, rawProgress)
+        val currentH = with(density) {
+            PillHeaderMorphMath.boxHeightDp(p, startDp = startHeightDp, endDp = endHeightDp).dp.toPx()
+        }
+        val springPos = rawProgress.coerceIn(-0.18f, 1.18f)
+        val posCenterX = start.center.x + (targetCenter.x - start.center.x) * springPos
+        val posCenterY = start.center.y + (targetCenter.y - start.center.y) * springPos
+        return Offset(posCenterX, posCenterY) to Size(currentW, currentH)
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .drawBehind {
+                val rawProgress = progressProvider()
+                val p = PillTakeoverTimeline.clampProgress(rawProgress)
+                val currentW = PillHeaderMorphMath.expressiveWidthPx(start.width, wrappedWidthPx, rawProgress)
+                val currentH = PillHeaderMorphMath.boxHeightDp(p, startDp = startHeightDp, endDp = endHeightDp).dp.toPx()
+                val springPos = rawProgress.coerceIn(-0.18f, 1.18f)
+                val posCenterX = start.center.x + (targetCenter.x - start.center.x) * springPos
+                val posCenterY = start.center.y + (targetCenter.y - start.center.y) * springPos
+                val cornerPx = PillTakeoverGeometry.cornerRadiusPx(p, startCornerPx, currentH / 2f)
+                val edgeAlphaBlend = origin.startEdgeAlpha.coerceIn(0.3f, 1f) +
+                    (1f - origin.startEdgeAlpha.coerceIn(0.3f, 1f)) * p
+                val containerAlpha = SettingsHeaderMorphMath.containerAlpha(p) * edgeAlphaBlend
+                val bgColor = androidx.compose.ui.graphics.lerp(origin.containerColor, targetBg, p)
+                    .copy(alpha = containerAlpha.coerceIn(0f, 1f))
+                val borderRamp = ((p - 0.12f) / 0.78f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+                val borderColor = origin.accentColor.copy(
+                    alpha = SettingsHeaderMorphMath.borderAlpha(p) * borderRamp
+                )
                 val left = posCenterX - currentW / 2f
                 val top = posCenterY - currentH / 2f
                 val radius = CornerRadius(cornerPx, cornerPx)
@@ -459,16 +522,24 @@ private fun SinglePillMorphOverlay(
             },
     ) {
         val icon = origin.icon
-        if (icon != null && badgeAlpha > 0.01f) {
+        if (icon != null) {
             Box(
                 modifier = Modifier.graphicsLayer {
-                    translationX = (posCenterX - currentW / 2f) + badgeLeftPadPx * visualScale
-                    translationY = posCenterY - badgeRadiusPx * visualScale
-                    transformOrigin = TransformOrigin(0f, 0f)
+                    val rawProgress = progressProvider()
+                    val p = PillTakeoverTimeline.clampProgress(rawProgress)
+                    val edgeAlphaBlend = origin.startEdgeAlpha.coerceIn(0.3f, 1f) +
+                        (1f - origin.startEdgeAlpha.coerceIn(0.3f, 1f)) * p
+                    val badgeAlpha = PillTakeoverTimeline.elementFade(p, PillTakeoverTimeline.BadgeFadeEnd) * edgeAlphaBlend
                     alpha = badgeAlpha
-                    val badgeScale = (0.82f + 0.18f * badgeAlpha) * visualScale
-                    scaleX = badgeScale
-                    scaleY = badgeScale
+                    if (badgeAlpha > 0.01f) {
+                        val (center, boxSize) = computeBoxGeometry(rawProgress)
+                        translationX = (center.x - boxSize.width / 2f) + badgeLeftPadPx * visualScale
+                        translationY = center.y - badgeRadiusPx * visualScale
+                        transformOrigin = TransformOrigin(0f, 0f)
+                        val badgeScale = (0.82f + 0.18f * badgeAlpha) * visualScale
+                        scaleX = badgeScale
+                        scaleY = badgeScale
+                    }
                 }
             ) {
                 SectionTonalBadge(
@@ -479,7 +550,7 @@ private fun SinglePillMorphOverlay(
             }
         }
 
-        if (origin.subtitle.isNotBlank() && subtitleAlpha > 0.01f) {
+        if (origin.subtitle.isNotBlank()) {
             Text(
                 text = origin.subtitle,
                 style = MaterialTheme.typography.bodySmall,
@@ -487,26 +558,42 @@ private fun SinglePillMorphOverlay(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.graphicsLayer {
-                    translationX = (posCenterX - currentW / 2f) + titleInsetPx
-                    transformOrigin = TransformOrigin(0f, 0f)
-                    scaleX = visualScale
-                    scaleY = visualScale
-                    translationY = posCenterY + with(density) { 2.dp.toPx() } * visualScale
+                    val rawProgress = progressProvider()
+                    val p = PillTakeoverTimeline.clampProgress(rawProgress)
+                    val edgeAlphaBlend = origin.startEdgeAlpha.coerceIn(0.3f, 1f) +
+                        (1f - origin.startEdgeAlpha.coerceIn(0.3f, 1f)) * p
+                    val subtitleAlpha = PillTakeoverTimeline.elementFade(p, PillTakeoverTimeline.SubtitleFadeEnd) * edgeAlphaBlend
                     alpha = subtitleAlpha
+                    if (subtitleAlpha > 0.01f) {
+                        val (center, boxSize) = computeBoxGeometry(rawProgress)
+                        translationX = (center.x - boxSize.width / 2f) + titleInsetPx
+                        transformOrigin = TransformOrigin(0f, 0f)
+                        scaleX = visualScale
+                        scaleY = visualScale
+                        translationY = center.y + subtitleGapPx * visualScale
+                    }
                 },
             )
         }
 
-        if (origin.countText.isNotBlank() && countAlpha > 0.01f) {
+        if (origin.countText.isNotBlank()) {
             Text(
                 text = origin.countText,
                 style = MaterialTheme.typography.bodySmall,
                 color = origin.badgeTint,
                 maxLines = 1,
                 modifier = Modifier.graphicsLayer {
-                    translationX = (posCenterX + currentW / 2f) - with(density) { 26.dp.toPx() }
-                    translationY = posCenterY - with(density) { 8.dp.toPx() }
+                    val rawProgress = progressProvider()
+                    val p = PillTakeoverTimeline.clampProgress(rawProgress)
+                    val edgeAlphaBlend = origin.startEdgeAlpha.coerceIn(0.3f, 1f) +
+                        (1f - origin.startEdgeAlpha.coerceIn(0.3f, 1f)) * p
+                    val countAlpha = PillTakeoverTimeline.elementFade(p, PillTakeoverTimeline.CountFadeEnd) * edgeAlphaBlend
                     alpha = countAlpha
+                    if (countAlpha > 0.01f) {
+                        val (center, boxSize) = computeBoxGeometry(rawProgress)
+                        translationX = (center.x + boxSize.width / 2f) - countRightPadPx
+                        translationY = center.y - countCenterOffsetPx
+                    }
                 },
             )
         }
@@ -514,27 +601,33 @@ private fun SinglePillMorphOverlay(
         Text(
             text = origin.title,
             style = style,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = edgeAlphaBlend),
+            color = MaterialTheme.colorScheme.onSurface,
             // 前半程允许两行兜底，后半程收束为单行居中以与 SettingsHeaderRow 像素对齐
-            maxLines = if (p >= 0.65f) 1 else 2,
+            maxLines = if (collapsedTitleSingleLine) 1 else 2,
             overflow = TextOverflow.Ellipsis,
             onTextLayout = { result ->
                 textWidthPx = result.size.width.toFloat()
                 textHeightPx = result.size.height.toFloat()
             },
             modifier = Modifier.graphicsLayer {
+                val rawProgress = progressProvider()
+                val p = PillTakeoverTimeline.clampProgress(rawProgress)
+                val edgeAlphaBlend = origin.startEdgeAlpha.coerceIn(0.3f, 1f) +
+                    (1f - origin.startEdgeAlpha.coerceIn(0.3f, 1f)) * p
+                val (center, boxSize) = computeBoxGeometry(rawProgress)
+                alpha = edgeAlphaBlend
                 transformOrigin = TransformOrigin(0f, 0.5f)
                 scaleX = visualScale + (1f - visualScale) * p
                 scaleY = scaleX
-                val startY = posCenterY - textHeightPx / 2f - if (hasSecondary) {
-                    with(density) { 9.dp.toPx() } * visualScale
+                val startY = center.y - textHeightPx / 2f - if (hasSecondary) {
+                    titleVerticalOffsetPx * visualScale
                 } else {
                     0f
                 }
-                val endY = posCenterY - textHeightPx / 2f
+                val endY = center.y - textHeightPx / 2f
                 translationX = PillTakeoverGeometry.titleTranslationX(
-                    rowLeftPx = posCenterX - currentW / 2f,
-                    rowWidthPx = currentW,
+                    rowLeftPx = center.x - boxSize.width / 2f,
+                    rowWidthPx = boxSize.width,
                     textWidthPx = textWidthPx,
                     startInsetPx = titleInsetPx,
                     progress = p,
@@ -782,10 +875,23 @@ internal fun SettingsHeaderCard(
         ?: if (light) 36.dp else SettingsLayout.RowMinHeight
     val sizing = modifier.fillMaxWidth().heightIn(min = visualHeight)
     if (light) {
+        val back = stringResource(R.string.settings_detail_back)
+        val accent = MaterialTheme.colorScheme.primary
         Box(
-            modifier = sizing.then(
-                if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick),
-            ),
+            modifier = sizing
+                .clip(RoundedCornerShape(percent = 50))
+                .then(
+                    if (onClick == null) Modifier else Modifier
+                        .clickable(role = Role.Button, onClickLabel = back, onClick = onClick)
+                        .drawBehind {
+                            val at = Offset(16.dp.toPx(), center.y)
+                            val reach = 4.dp.toPx()
+                            val cap = androidx.compose.ui.graphics.StrokeCap.Round
+                            drawLine(accent, at, at + Offset(reach, -reach), 2.dp.toPx(), cap)
+                            drawLine(accent, at, at + Offset(reach, reach), 2.dp.toPx(), cap)
+                        }
+                        .padding(horizontal = 26.dp),
+                ),
             contentAlignment = Alignment.Center,
         ) {
             SettingsHeaderTitle(title, morph)
@@ -823,7 +929,7 @@ private fun SettingsHeaderTitle(title: String, morph: SettingsHeaderMorph? = nul
         Text(
             text = title,
             style = style,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
@@ -869,6 +975,7 @@ internal fun SettingsHeaderRow(
     onPillPositioned: ((center: Offset, size: Size) -> Unit)? = null,
 ) {
     if (pillWrapped) {
+        val back = stringResource(R.string.settings_detail_back)
         val pillShape = RoundedCornerShape(percent = 50)
         val bg = (pillContainerColor ?: MaterialTheme.colorScheme.surfaceContainerHigh)
             .copy(alpha = SettingsHeaderMorphMath.containerAlpha(1f))
@@ -889,7 +996,7 @@ internal fun SettingsHeaderRow(
                     .border(width = 1.5.dp, color = border, shape = pillShape)
                     .then(
                         if (onBack != null) {
-                            Modifier.clickable(role = Role.Button, onClick = onBack)
+                            Modifier.clickable(role = Role.Button, onClickLabel = back, onClick = onBack)
                         } else {
                             Modifier
                         },

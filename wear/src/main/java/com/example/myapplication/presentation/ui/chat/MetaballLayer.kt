@@ -101,6 +101,7 @@ internal fun MetaballLayer(
             .onFailure { android.util.Log.w("Metaball", "RuntimeShader compile failed", it) }
             .getOrNull()
     } ?: return
+    val shaderBrush = remember(shaderState) { ShaderBrush(shaderState) }
 
     Canvas(modifier = modifier) {
         // 所有进度都在这里读：只失效绘制，不推翻组合与布局。
@@ -134,7 +135,7 @@ internal fun MetaballLayer(
             shaderState.setFloatUniform("uSmoothK", snapshot.smoothK)
             shaderState.setColorUniform("uOrbColor", orbColor.toArgb())
             shaderState.setColorUniform("uWingColor", liveWingColor.toArgb())
-            drawRect(brush = ShaderBrush(shaderState), alpha = dissolve)
+            drawRect(brush = shaderBrush, alpha = dissolve)
         }.onFailure { android.util.Log.w("Metaball", "shader draw failed", it) }
         if (drew.isFailure) return@Canvas
     }

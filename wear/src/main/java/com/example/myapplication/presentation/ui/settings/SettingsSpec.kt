@@ -2,11 +2,27 @@ package com.example.myapplication.presentation.ui.settings
 
 import androidx.annotation.StringRes
 import com.example.myapplication.R
+import com.example.myapplication.agent.AgentLoopPolicy
+import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.ApiProtocol
+import com.example.myapplication.agent.GestureAction
 import com.example.myapplication.agent.ReasoningEffort
+import com.example.myapplication.agent.ModelConfigCodec
 import com.example.myapplication.agent.ReplyStyle
+import com.example.myapplication.agent.SandboxLevel
+import com.example.myapplication.agent.ShellPolicy
+import com.example.myapplication.agent.StepBudgetGate
+import com.example.myapplication.agent.SubAgentPolicy
 import com.example.myapplication.agent.TtsQueueMode
+import com.example.myapplication.agent.net.DiagnosticTimeouts
+import com.example.myapplication.agent.net.NetworkDiagnostics
+import com.example.myapplication.agent.net.NetworkGate
+import com.example.myapplication.agent.remote.ConsoleJson
 import com.example.myapplication.agent.remote.ConsoleToken
 import com.example.myapplication.appearance.SettingsStyle
+import com.example.myapplication.presentation.ui.StreamingThrottle
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -116,15 +132,26 @@ enum class SettingsKey {
     BASE_URL,
     API_KEY,
     MODEL,
+    MODEL_ALIAS,
+    MODEL_EFFORT_VALUE,
+    MODEL_PROTOCOL,
     FETCH_MODELS,
     MODEL_CONFIG,
     TIMEOUT,
     REQUEST_RETRIES,
     WIFI_ONLY,
+    RETRY_BACKOFF_MS,
+    PROXY_URL,
+    CUSTOM_HEADERS,
+    NET_DIAG,
+    NET_DIAG_TIMEOUT_MS,
     CONSOLE,
 
     MCP_ENABLED,
     MCP_ENDPOINT,
+    MCP_MAX_TOOL_PAGES,
+    MCP_HEADERS,
+    MCP_DISABLED_TOOLS,
 
     TEMPERATURE,
     TOP_P,
@@ -133,23 +160,52 @@ enum class SettingsKey {
     REPLY_STYLE,
     DEFAULT_THINKING,
     THOUGHT_CHAIN,
+    AUTO_EXPAND_THOUGHT,
+    FOLD_THOUGHT,
     VISION_ENABLED,
+    PROVIDER_SEARCH,
+    IMAGE_DETAIL,
+    STREAM_EMIT_INTERVAL_MS,
+    STREAM_EMIT_CHARS,
 
     CONTEXT_TURNS,
     STREAM,
+    FOLLOW_REPLY,
     AUTO_COMPRESS,
     COMPRESS_THRESHOLD,
+    CONTEXT_WINDOW_TOKENS,
+    KEEP_LAST_TURNS,
+    COMPACT_STRATEGY,
+    SUMMARY_MODEL,
     SESSION_RETENTION_DAYS,
 
+    SECURITY_MODE,
+    APPROVAL_POLICY,
+    SANDBOX_LEVEL,
     TOOL_DEVICE_STATUS,
     TOOL_VIBRATE,
     TOOL_WEATHER,
     TOOL_WEB_SEARCH,
     TOOL_CLOCK,
     TOOL_CALENDAR,
+    TOOL_MATRIX_DENSITY,
+    TOOL_POWER_MODE,
+    PARALLEL_TOOL_CALLS,
+    MAX_AGENT_STEPS,
+    IDLE_SPIN_STOP_AFTER,
+    TOOL_RESULT_MAX_CHARS,
+    SHELL_TIMEOUT_SECONDS,
+    APPROVAL_ALLOW_THRESHOLD,
+    SUBAGENT_ENABLED,
+    SUBAGENT_MAX_DEPTH,
+    SUBAGENT_IDLE_SPIN_LIMIT,
     DIAG_EXPORT,
 
     ASR,
+    ASR_PROVIDER,
+    ASR_LIVE_TRANSCRIPT,
+    BAIDU_API_KEY,
+    BAIDU_SECRET_KEY,
     AUTO_SPEAK,
     TTS_RATE,
     TTS_VOLUME,
@@ -159,16 +215,23 @@ enum class SettingsKey {
     STYLE,
     FONT_SCALE,
     ACCENT_PRESET,
+    MATRIX_SPACING_DP,
     ROTARY_GAIN,
     HAPTICS,
     HAPTIC_STRENGTH,
     ANIMATIONS,
     COMPACT,
+    BAR_HIDE_SECONDS,
     CLOCK_FORMAT,
+    GESTURE_LONG_PRESS,
+    GESTURE_DOUBLE_TAP,
+    SIDE_KEY_SHORT,
+    SIDE_KEY_LONG,
     ONBOARDING_REPLAY,
 
     MEMORY_ENABLED,
     MEMORY_MANAGE,
+    ACTIVE_PROMPT_PRESET,
     SYSTEM_PROMPT,
 }
 
@@ -265,11 +328,15 @@ data class SettingsValues(
     val systemPrompt: String,
     val activeProviderProfileId: String = "",
     val providerProfileOptions: List<ChoiceOption> = emptyList(),
+    val securityMode: String = "STANDARD",
+    val approvalPolicy: String = "RISKY",
     val fetchModelsStatus: String = "",
     val modelSupportsToolCall: Boolean = true,
     val modelSupportsVision: Boolean = false,
     val modelSupportsThinking: Boolean = false,
     val modelReasoningEffort: ReasoningEffort = ReasoningEffort.MEDIUM,
+    val modelAliases: Map<String, String> = emptyMap(),
+    val modelEffortValue: String = "",
     val modelTempOverride: Float? = null,
     val modelTopPOverride: Float? = null,
     val fontScaleTier: FontScaleTier = FontScaleTier.STANDARD,
@@ -287,6 +354,50 @@ data class SettingsValues(
     val ttsInterrupt: TtsInterruptMode = TtsInterruptMode.QUEUE,
     /** 诊断包导出的状态回执（文件名或失败原因）；空白 = 还没导出过。 */
     val diagExportStatus: String = "",
+    val autoExpandThought: Boolean = true,
+    val foldThought: Boolean = true,
+    val followReply: Boolean = true,
+    val barHideSeconds: Int = 3,
+    val modelProtocol: ApiProtocol = ApiProtocol.OPENAI_CHAT,
+    val retryBackoffMs: Int = AgentPreferences.DEFAULT_RETRY_BACKOFF,
+    val proxyUrl: String = "",
+    val customHeadersSet: Boolean = false,
+    val netDiagStatus: String = "",
+    val netDiagTimeoutMs: Int = NetworkDiagnostics.TCP_TIMEOUT_MS,
+    val mcpMaxToolPages: Int = 5,
+    val mcpHeadersSet: Boolean = false,
+    val mcpDisabledToolsDisplay: String = "",
+    val providerManagedSearch: Boolean = false,
+    val imageDetail: String = AgentPreferences.DEFAULT_IMAGE_DETAIL,
+    val streamEmitIntervalMs: Int = AgentPreferences.DEFAULT_STREAM_EMIT_INTERVAL_MS,
+    val streamEmitChars: Int = StreamingThrottle.DEFAULT_CHARS_PER_EMIT_THRESHOLD,
+    val contextWindowTokens: Int = 32768,
+    val keepLastTurns: Int = 6,
+    val compactStrategy: String = "summary",
+    val summaryModel: String = "",
+    val sandboxLevel: SandboxLevel = SandboxLevel.FULL,
+    val toolMatrixDensity: Boolean = true,
+    val toolPowerMode: Boolean = true,
+    val parallelToolCalls: Boolean = AgentPreferences.DEFAULT_PARALLEL_TOOL_CALLS,
+    val maxAgentSteps: Int = StepBudgetGate.DEFAULT_MAX_STEPS,
+    val idleSpinStopAfter: Int = AgentLoopPolicy.IDLE_SPIN_STOP_AFTER,
+    val toolResultMaxChars: Int = AgentPreferences.DEFAULT_TOOL_RESULT_MAX_CHARS,
+    val shellTimeoutSeconds: Int = (ShellPolicy.DEFAULT_TIMEOUT_MS / 1000L).toInt(),
+    val approvalAllowThreshold: Float = AgentPreferences.DEFAULT_APPROVAL_ALLOW_THRESHOLD,
+    val subAgentEnabled: Boolean = AgentPreferences.DEFAULT_SUB_AGENT_ENABLED,
+    val subagentMaxDepth: Int = SubAgentPolicy.MAX_DEPTH,
+    val subagentIdleSpinLimit: Int = AgentPreferences.DEFAULT_SUBAGENT_IDLE_SPIN_LIMIT,
+    val asrProvider: String = "SYSTEM",
+    val asrLiveTranscript: Boolean = AgentPreferences.DEFAULT_ASR_LIVE_TRANSCRIPT,
+    val baiduApiKeySet: Boolean = false,
+    val baiduSecretKeySet: Boolean = false,
+    val matrixSpacingDp: Float = 16f,
+    val gestureLongPress: GestureAction = GestureAction.NONE,
+    val gestureDoubleTap: GestureAction = GestureAction.NONE,
+    val sideKeyShort: GestureAction = GestureAction.NONE,
+    val sideKeyLong: GestureAction = GestureAction.NONE,
+    val activePromptPresetId: String = "",
+    val promptPresetOptions: List<ChoiceOption> = emptyList(),
 )
 
 /** 数值格式化：固定小数位后去掉末尾的 0 与小数点（0.70 → 0.7，1.00 → 1）。 */
@@ -309,7 +420,7 @@ fun stepNumber(current: Float, steps: Int, min: Float, max: Float, step: Float):
 }
 
 /** 端点文本的问题分类：只区分能把用户指向不同修法的几种。 */
-enum class EndpointProblem { EMPTY, SCHEME, HOST, CLEAR_CONFIRM }
+enum class EndpointProblem { EMPTY, SCHEME, HOST, CLEAR_CONFIRM, INVALID_MODEL_VALUE, INVALID_PROXY, INVALID_HEADERS }
 
 /**
  * 接口地址校验：只接受 `http://` 与 `https://`，且主机名非空。
@@ -334,6 +445,9 @@ fun EndpointProblem.messageRes(): Int = when (this) {
     EndpointProblem.SCHEME -> R.string.settings_text_error_scheme
     EndpointProblem.HOST -> R.string.settings_text_error_host
     EndpointProblem.CLEAR_CONFIRM -> R.string.settings_text_error_clear_confirm
+    EndpointProblem.INVALID_MODEL_VALUE -> R.string.settings_text_error_model_value
+    EndpointProblem.INVALID_PROXY -> R.string.settings_text_error_proxy
+    EndpointProblem.INVALID_HEADERS -> R.string.settings_text_error_headers
 }
 
 /**
@@ -355,10 +469,76 @@ fun consoleUrl(address: String, code: String): String =
  * "点保存"与"清空密钥"在界面上是同一个动作，所以空草稿先返回 [EndpointProblem.CLEAR_CONFIRM]，
  * 由编辑器在第二次确认后才写盘（见 M3ETextPage / TerminalTextEditor 的 armed）。
  */
+fun parseHeadersInput(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return "{}"
+    if (trimmed.startsWith("{")) {
+        val parsed = ConsoleJson.parseObject(trimmed) ?: return null
+        val out = linkedMapOf<String, String>()
+        for ((k, v) in parsed) {
+            val key = k.trim()
+            val value = v?.toString()?.trim().orEmpty()
+            if (key.isEmpty() || value.isEmpty() || key.contains('\r') || key.contains('\n') ||
+                value.contains('\r') || value.contains('\n')
+            ) {
+                return null
+            }
+            out[key] = value
+        }
+        return JSONObject(out).toString()
+    }
+    val lines = trimmed.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    if (lines.isEmpty()) return null
+    val out = linkedMapOf<String, String>()
+    for (line in lines) {
+        val sepIdx = when {
+            ':' in line -> line.indexOf(':')
+            '=' in line -> line.indexOf('=')
+            else -> return null
+        }
+        val key = line.substring(0, sepIdx).trim()
+        val value = line.substring(sepIdx + 1).trim()
+        if (key.isEmpty() || value.isEmpty()) return null
+        out[key] = value
+    }
+    return JSONObject(out).toString()
+}
+
+fun parseDisabledToolsInput(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed == "[]") return "[]"
+    if (trimmed.startsWith("[")) {
+        val wrapped = ConsoleJson.parseObject("{\"items\":$trimmed}")
+        val list = (wrapped?.get("items") as? List<*>)
+            ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?.distinct()
+        if (list != null) return JSONArray(list).toString()
+    }
+    val items = trimmed.split(',', '，', '\n', ';')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+    return JSONArray(items).toString()
+}
+
 fun validateSettingText(key: SettingsKey, raw: String): EndpointProblem? = when (key) {
     SettingsKey.BASE_URL -> validateEndpoint(raw)
     SettingsKey.MCP_ENDPOINT -> validateEndpoint(raw, allowEmpty = true)
-    SettingsKey.API_KEY -> if (raw.isBlank()) EndpointProblem.CLEAR_CONFIRM else null
+    SettingsKey.PROXY_URL -> if (raw.isNotBlank() && NetworkGate.parseProxy(raw) == null) {
+        EndpointProblem.INVALID_PROXY
+    } else {
+        null
+    }
+    SettingsKey.API_KEY, SettingsKey.BAIDU_API_KEY, SettingsKey.BAIDU_SECRET_KEY ->
+        if (raw.isBlank()) EndpointProblem.CLEAR_CONFIRM else null
+    SettingsKey.CUSTOM_HEADERS, SettingsKey.MCP_HEADERS -> when {
+        raw.isBlank() -> EndpointProblem.CLEAR_CONFIRM
+        parseHeadersInput(raw) == null -> EndpointProblem.INVALID_HEADERS
+        else -> null
+    }
+    SettingsKey.MODEL_ALIAS -> if (raw.trim().length > 48 || raw.trim().any { it.isISOControl() }) EndpointProblem.INVALID_MODEL_VALUE else null
+    SettingsKey.MODEL_EFFORT_VALUE -> if (raw.isNotBlank() && ModelConfigCodec.customEffort(raw) == null) EndpointProblem.INVALID_MODEL_VALUE else null
+    SettingsKey.SUMMARY_MODEL -> if (raw.trim().length > 64 || raw.trim().any { it.isISOControl() }) EndpointProblem.INVALID_MODEL_VALUE else null
     else -> null
 }
 
@@ -396,7 +576,36 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                 SettingsKey.MODEL,
                 R.string.settings_row_model,
                 R.string.settings_summary_model,
-                SettingControl.Choice(values.modelName, values.modelOptions.map { ChoiceOption(it) }),
+                SettingControl.Choice(values.modelName, values.modelOptions.map { id ->
+                    ChoiceOption(id, label = values.modelAliases[id.lowercase()]?.let { "$it · $id" })
+                }),
+            ),
+            SettingItem(
+                SettingsKey.MODEL_ALIAS,
+                R.string.settings_row_model_alias,
+                R.string.settings_summary_model_alias,
+                SettingControl.Text(values.modelAliases[values.modelName.lowercase()].orEmpty(), secret = false),
+            ),
+            SettingItem(
+                SettingsKey.MODEL_EFFORT_VALUE,
+                R.string.settings_row_model_effort_value,
+                R.string.settings_summary_model_effort_value,
+                SettingControl.Text(values.modelEffortValue, secret = false),
+            ),
+            SettingItem(
+                SettingsKey.MODEL_PROTOCOL,
+                R.string.settings_row_model_protocol,
+                R.string.settings_summary_model_protocol,
+                SettingControl.Choice(
+                    protocolStorageKey(values.modelProtocol),
+                    listOf(
+                        ChoiceOption("OPENAI", R.string.settings_protocol_openai),
+                        ChoiceOption("OPENAI_RESPONSES", R.string.settings_protocol_responses),
+                        ChoiceOption("ANTHROPIC", R.string.settings_protocol_anthropic),
+                        ChoiceOption("GEMINI", R.string.settings_protocol_gemini),
+                        ChoiceOption("AZURE", R.string.settings_protocol_azure),
+                    ),
+                ),
             ),
             SettingItem(
                 SettingsKey.FETCH_MODELS,
@@ -451,6 +660,53 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                 SettingControl.Toggle(values.wifiOnly),
             ),
             SettingItem(
+                SettingsKey.RETRY_BACKOFF_MS,
+                R.string.settings_row_retry_backoff,
+                R.string.settings_summary_retry_backoff,
+                SettingControl.Number(
+                    values.retryBackoffMs.toFloat(),
+                    0f,
+                    AgentPreferences.MaxRetryBackoffMs.toFloat(),
+                    RETRY_BACKOFF_STEP_MS,
+                    decimals = 0,
+                    unitRes = R.string.settings_unit_ms,
+                ),
+            ),
+            SettingItem(
+                SettingsKey.PROXY_URL,
+                R.string.settings_row_proxy_url,
+                R.string.settings_summary_proxy_url,
+                SettingControl.Text(values.proxyUrl, secret = false),
+            ),
+            SettingItem(
+                SettingsKey.CUSTOM_HEADERS,
+                R.string.settings_row_custom_headers,
+                R.string.settings_summary_custom_headers,
+                SettingControl.Text(
+                    display = if (values.customHeadersSet) MASKED_SECRET else UNMASKED_EMPTY,
+                    secret = true,
+                ),
+            ),
+            SettingItem(
+                SettingsKey.NET_DIAG,
+                R.string.settings_row_net_diag,
+                R.string.settings_summary_net_diag,
+                SettingControl.Action(actionId = ACTION_NET_DIAG, statusLabel = values.netDiagStatus),
+            ),
+            SettingItem(
+                SettingsKey.NET_DIAG_TIMEOUT_MS,
+                R.string.settings_row_net_diag_timeout,
+                R.string.settings_summary_net_diag_timeout,
+                SettingControl.Number(
+                    values.netDiagTimeoutMs.toFloat(),
+                    DiagnosticTimeouts.MIN_MS.toFloat(),
+                    DiagnosticTimeouts.MAX_MS.toFloat(),
+                    NET_DIAG_TIMEOUT_STEP_MS,
+                    decimals = 0,
+                    unitRes = R.string.settings_unit_ms,
+                ),
+            ),
+            SettingItem(
                 SettingsKey.CONSOLE,
                 R.string.settings_row_console,
                 R.string.settings_summary_console,
@@ -476,6 +732,36 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                 R.string.settings_row_mcp_endpoint,
                 R.string.settings_summary_mcp_endpoint,
                 SettingControl.Text(values.mcpEndpoint, secret = false),
+                enabled = values.mcpEnabled,
+            ),
+            SettingItem(
+                SettingsKey.MCP_MAX_TOOL_PAGES,
+                R.string.settings_row_mcp_max_pages,
+                R.string.settings_summary_mcp_max_pages,
+                SettingControl.Number(
+                    values.mcpMaxToolPages.toFloat(),
+                    MCP_PAGES_MIN,
+                    MCP_PAGES_MAX,
+                    1f,
+                    decimals = 0,
+                ),
+                enabled = values.mcpEnabled,
+            ),
+            SettingItem(
+                SettingsKey.MCP_HEADERS,
+                R.string.settings_row_mcp_headers,
+                R.string.settings_summary_mcp_headers,
+                SettingControl.Text(
+                    display = if (values.mcpHeadersSet) MASKED_SECRET else UNMASKED_EMPTY,
+                    secret = true,
+                ),
+                enabled = values.mcpEnabled,
+            ),
+            SettingItem(
+                SettingsKey.MCP_DISABLED_TOOLS,
+                R.string.settings_row_mcp_disabled_tools,
+                R.string.settings_summary_mcp_disabled_tools,
+                SettingControl.Text(values.mcpDisabledToolsDisplay, secret = false),
                 enabled = values.mcpEnabled,
             ),
         ),
@@ -552,10 +838,72 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                 SettingControl.Toggle(values.showThoughtChain),
             ),
             SettingItem(
+                SettingsKey.AUTO_EXPAND_THOUGHT,
+                R.string.settings_row_auto_expand_thought,
+                R.string.settings_summary_auto_expand_thought,
+                SettingControl.Toggle(values.autoExpandThought),
+                enabled = values.showThoughtChain,
+            ),
+            SettingItem(
+                SettingsKey.FOLD_THOUGHT,
+                R.string.settings_row_fold_thought,
+                R.string.settings_summary_fold_thought,
+                SettingControl.Toggle(values.foldThought),
+                enabled = values.showThoughtChain && values.autoExpandThought,
+            ),
+            SettingItem(
                 SettingsKey.VISION_ENABLED,
                 R.string.settings_row_vision_enabled,
                 R.string.settings_summary_vision_enabled,
                 SettingControl.Toggle(values.visionEnabled),
+            ),
+            SettingItem(
+                SettingsKey.PROVIDER_SEARCH,
+                R.string.settings_row_provider_search,
+                R.string.settings_summary_provider_search,
+                SettingControl.Toggle(values.providerManagedSearch),
+            ),
+            SettingItem(
+                SettingsKey.IMAGE_DETAIL,
+                R.string.settings_row_image_detail,
+                R.string.settings_summary_image_detail,
+                SettingControl.Choice(
+                    values.imageDetail,
+                    listOf(
+                        ChoiceOption("auto", R.string.settings_image_detail_auto),
+                        ChoiceOption("low", R.string.settings_image_detail_low),
+                        ChoiceOption("high", R.string.settings_image_detail_high),
+                    ),
+                ),
+                enabled = values.visionEnabled,
+            ),
+            SettingItem(
+                SettingsKey.STREAM_EMIT_INTERVAL_MS,
+                R.string.settings_row_stream_interval,
+                R.string.settings_summary_stream_interval,
+                SettingControl.Number(
+                    values.streamEmitIntervalMs.toFloat(),
+                    AgentPreferences.MinStreamEmitIntervalMs.toFloat(),
+                    AgentPreferences.MaxStreamEmitIntervalMs.toFloat(),
+                    STREAM_INTERVAL_STEP_MS,
+                    decimals = 0,
+                    unitRes = R.string.settings_unit_ms,
+                ),
+                enabled = values.stream,
+            ),
+            SettingItem(
+                SettingsKey.STREAM_EMIT_CHARS,
+                R.string.settings_row_stream_chars,
+                R.string.settings_summary_stream_chars,
+                SettingControl.Number(
+                    values.streamEmitChars.toFloat(),
+                    StreamingThrottle.MIN_STREAM_EMIT_CHARS.toFloat(),
+                    StreamingThrottle.MAX_STREAM_EMIT_CHARS.toFloat(),
+                    STREAM_CHARS_STEP,
+                    decimals = 0,
+                    unitRes = R.string.settings_unit_chars,
+                ),
+                enabled = values.stream,
             ),
         ),
     ),
@@ -581,6 +929,12 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                 SettingControl.Toggle(values.stream),
             ),
             SettingItem(
+                SettingsKey.FOLLOW_REPLY,
+                R.string.settings_row_follow_reply,
+                R.string.settings_summary_follow_reply,
+                SettingControl.Toggle(values.followReply),
+            ),
+            SettingItem(
                 SettingsKey.AUTO_COMPRESS,
                 R.string.settings_row_auto_compress,
                 R.string.settings_summary_auto_compress,
@@ -602,6 +956,54 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                 enabled = values.autoCompress,
             ),
             SettingItem(
+                SettingsKey.CONTEXT_WINDOW_TOKENS,
+                R.string.settings_row_context_window,
+                R.string.settings_summary_context_window,
+                SettingControl.Choice(
+                    values.contextWindowTokens.toString(),
+                    listOf(
+                        ChoiceOption("8192", label = "8K"),
+                        ChoiceOption("16384", label = "16K"),
+                        ChoiceOption("32768", label = "32K"),
+                        ChoiceOption("65536", label = "64K"),
+                        ChoiceOption("131072", label = "128K"),
+                        ChoiceOption("262144", label = "256K"),
+                    ),
+                ),
+            ),
+            SettingItem(
+                SettingsKey.KEEP_LAST_TURNS,
+                R.string.settings_row_keep_last_turns,
+                R.string.settings_summary_keep_last_turns,
+                SettingControl.Number(
+                    values.keepLastTurns.toFloat(),
+                    KEEP_TURNS_MIN,
+                    KEEP_TURNS_MAX,
+                    1f,
+                    decimals = 0,
+                ),
+            ),
+            SettingItem(
+                SettingsKey.COMPACT_STRATEGY,
+                R.string.settings_row_compact_strategy,
+                R.string.settings_summary_compact_strategy,
+                SettingControl.Choice(
+                    values.compactStrategy,
+                    listOf(
+                        ChoiceOption("summary", R.string.settings_compact_summary),
+                        ChoiceOption("trim", R.string.settings_compact_trim),
+                    ),
+                ),
+                enabled = values.autoCompress,
+            ),
+            SettingItem(
+                SettingsKey.SUMMARY_MODEL,
+                R.string.settings_row_summary_model,
+                R.string.settings_summary_summary_model,
+                SettingControl.Text(values.summaryModel, secret = false),
+                enabled = values.autoCompress,
+            ),
+            SettingItem(
                 SettingsKey.SESSION_RETENTION_DAYS,
                 R.string.settings_row_session_retention,
                 R.string.settings_summary_session_retention,
@@ -615,6 +1017,43 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
     SettingSection(
         SettingsSectionId.TOOLS,
         listOf(
+            SettingItem(
+                SettingsKey.SECURITY_MODE,
+                R.string.settings_review_level,
+                when (values.approvalPolicy) {
+                    "ALWAYS" -> R.string.settings_review_always_hint
+                    "NEVER" -> R.string.settings_review_never_hint
+                    else -> R.string.settings_review_hint
+                },
+                SettingControl.Choice(values.securityMode, listOf(
+                    ChoiceOption("NOVICE", R.string.settings_review_strict),
+                    ChoiceOption("STANDARD", R.string.settings_review_standard),
+                    ChoiceOption("EXPERT", R.string.settings_review_expert),
+                )),
+            ),
+            SettingItem(
+                SettingsKey.APPROVAL_POLICY,
+                R.string.settings_review_policy,
+                R.string.settings_review_policy_hint,
+                SettingControl.Choice(values.approvalPolicy, listOf(
+                    ChoiceOption("ALWAYS", R.string.settings_review_always),
+                    ChoiceOption("RISKY", R.string.settings_review_risk),
+                    ChoiceOption("NEVER", R.string.settings_review_never),
+                )),
+            ),
+            SettingItem(
+                SettingsKey.SANDBOX_LEVEL,
+                R.string.settings_row_sandbox_level,
+                R.string.settings_summary_sandbox_level,
+                SettingControl.Choice(
+                    values.sandboxLevel.storageKey,
+                    listOf(
+                        ChoiceOption(SandboxLevel.READ_ONLY.storageKey, R.string.settings_sandbox_readonly),
+                        ChoiceOption(SandboxLevel.WORKSPACE.storageKey, R.string.settings_sandbox_workspace),
+                        ChoiceOption(SandboxLevel.FULL.storageKey, R.string.settings_sandbox_full),
+                    ),
+                ),
+            ),
             SettingItem(
                 SettingsKey.TOOL_DEVICE_STATUS,
                 R.string.settings_row_tool_device_status,
@@ -648,6 +1087,120 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                 control = SettingControl.Toggle(values.toolCalendar),
             ),
             SettingItem(
+                SettingsKey.TOOL_MATRIX_DENSITY,
+                R.string.settings_row_tool_matrix_density,
+                control = SettingControl.Toggle(values.toolMatrixDensity),
+            ),
+            SettingItem(
+                SettingsKey.TOOL_POWER_MODE,
+                R.string.settings_row_tool_power_mode,
+                control = SettingControl.Toggle(values.toolPowerMode),
+            ),
+            SettingItem(
+                SettingsKey.PARALLEL_TOOL_CALLS,
+                R.string.settings_row_parallel_tools,
+                R.string.settings_summary_parallel_tools,
+                SettingControl.Toggle(values.parallelToolCalls),
+            ),
+            SettingItem(
+                SettingsKey.MAX_AGENT_STEPS,
+                R.string.settings_row_max_agent_steps,
+                R.string.settings_summary_max_agent_steps,
+                SettingControl.Number(
+                    values.maxAgentSteps.toFloat(),
+                    StepBudgetGate.MIN_MAX_STEPS.toFloat(),
+                    StepBudgetGate.MAX_MAX_STEPS.toFloat(),
+                    1f,
+                    decimals = 0,
+                ),
+            ),
+            SettingItem(
+                SettingsKey.IDLE_SPIN_STOP_AFTER,
+                R.string.settings_row_idle_spin_stop,
+                R.string.settings_summary_idle_spin_stop,
+                SettingControl.Number(
+                    values.idleSpinStopAfter.toFloat(),
+                    AgentLoopPolicy.MIN_IDLE_SPIN_STOP.toFloat(),
+                    AgentLoopPolicy.MAX_IDLE_SPIN_STOP.toFloat(),
+                    1f,
+                    decimals = 0,
+                    unitRes = R.string.settings_unit_times,
+                ),
+            ),
+            SettingItem(
+                SettingsKey.TOOL_RESULT_MAX_CHARS,
+                R.string.settings_row_tool_result_chars,
+                R.string.settings_summary_tool_result_chars,
+                SettingControl.Number(
+                    values.toolResultMaxChars.toFloat(),
+                    AgentPreferences.MIN_TOOL_RESULT_CHARS.toFloat(),
+                    AgentPreferences.MAX_TOOL_RESULT_CHARS.toFloat(),
+                    TOOL_RESULT_STEP_CHARS,
+                    decimals = 0,
+                    unitRes = R.string.settings_unit_chars,
+                ),
+            ),
+            SettingItem(
+                SettingsKey.SHELL_TIMEOUT_SECONDS,
+                R.string.settings_row_shell_timeout,
+                R.string.settings_summary_shell_timeout,
+                SettingControl.Number(
+                    values.shellTimeoutSeconds.toFloat(),
+                    SHELL_TIMEOUT_MIN_SECONDS,
+                    SHELL_TIMEOUT_MAX_SECONDS,
+                    TIMEOUT_STEP_SECONDS,
+                    decimals = 0,
+                    unitRes = R.string.settings_unit_seconds,
+                ),
+            ),
+            SettingItem(
+                SettingsKey.APPROVAL_ALLOW_THRESHOLD,
+                R.string.settings_row_allow_threshold,
+                R.string.settings_summary_allow_threshold,
+                SettingControl.Number(
+                    values.approvalAllowThreshold,
+                    AgentPreferences.MinApprovalAllowThreshold,
+                    ALLOW_THRESHOLD_MAX,
+                    ALLOW_THRESHOLD_STEP,
+                    decimals = 0,
+                    unitRes = R.string.settings_unit_percent,
+                    percent = true,
+                ),
+            ),
+            SettingItem(
+                SettingsKey.SUBAGENT_ENABLED,
+                R.string.settings_row_subagent_enabled,
+                R.string.settings_summary_subagent_enabled,
+                SettingControl.Toggle(values.subAgentEnabled),
+            ),
+            SettingItem(
+                SettingsKey.SUBAGENT_MAX_DEPTH,
+                R.string.settings_row_subagent_max_depth,
+                R.string.settings_summary_subagent_max_depth,
+                SettingControl.Number(
+                    values.subagentMaxDepth.toFloat(),
+                    0f,
+                    SubAgentPolicy.MAX_DEPTH.toFloat(),
+                    1f,
+                    decimals = 0,
+                ),
+                enabled = values.subAgentEnabled,
+            ),
+            SettingItem(
+                SettingsKey.SUBAGENT_IDLE_SPIN_LIMIT,
+                R.string.settings_row_subagent_spin,
+                R.string.settings_summary_subagent_spin,
+                SettingControl.Number(
+                    values.subagentIdleSpinLimit.toFloat(),
+                    AgentLoopPolicy.MIN_IDLE_SPIN_STOP.toFloat(),
+                    AgentLoopPolicy.MAX_IDLE_SPIN_STOP.toFloat(),
+                    1f,
+                    decimals = 0,
+                    unitRes = R.string.settings_unit_times,
+                ),
+                enabled = values.subAgentEnabled,
+            ),
+            SettingItem(
                 SettingsKey.DIAG_EXPORT,
                 R.string.settings_row_diag_export,
                 R.string.settings_summary_diag_export,
@@ -666,6 +1219,46 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                 R.string.settings_row_asr,
                 R.string.settings_summary_asr,
                 SettingControl.Toggle(values.asr),
+            ),
+            SettingItem(
+                SettingsKey.ASR_PROVIDER,
+                R.string.settings_row_asr_provider,
+                R.string.settings_summary_asr_provider,
+                SettingControl.Choice(
+                    values.asrProvider,
+                    listOf(
+                        ChoiceOption("SYSTEM", R.string.settings_asr_system),
+                        ChoiceOption("BAIDU", R.string.settings_asr_baidu),
+                    ),
+                ),
+                enabled = values.asr,
+            ),
+            SettingItem(
+                SettingsKey.ASR_LIVE_TRANSCRIPT,
+                R.string.settings_row_asr_live,
+                R.string.settings_summary_asr_live,
+                SettingControl.Toggle(values.asrLiveTranscript),
+                enabled = values.asr,
+            ),
+            SettingItem(
+                SettingsKey.BAIDU_API_KEY,
+                R.string.settings_row_baidu_ak,
+                R.string.settings_summary_baidu_ak,
+                SettingControl.Text(
+                    display = if (values.baiduApiKeySet) MASKED_SECRET else UNMASKED_EMPTY,
+                    secret = true,
+                ),
+                enabled = values.asr && values.asrProvider == "BAIDU",
+            ),
+            SettingItem(
+                SettingsKey.BAIDU_SECRET_KEY,
+                R.string.settings_row_baidu_sk,
+                R.string.settings_summary_baidu_sk,
+                SettingControl.Text(
+                    display = if (values.baiduSecretKeySet) MASKED_SECRET else UNMASKED_EMPTY,
+                    secret = true,
+                ),
+                enabled = values.asr && values.asrProvider == "BAIDU",
             ),
             SettingItem(
                 SettingsKey.AUTO_SPEAK,
@@ -756,6 +1349,19 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                 ),
             ),
             SettingItem(
+                SettingsKey.MATRIX_SPACING_DP,
+                R.string.settings_row_matrix_spacing,
+                R.string.settings_summary_matrix_spacing,
+                SettingControl.Number(
+                    values.matrixSpacingDp,
+                    MATRIX_SPACING_MIN_DP,
+                    MATRIX_SPACING_MAX_DP,
+                    MATRIX_SPACING_STEP_DP,
+                    decimals = 0,
+                    unitRes = R.string.settings_unit_dp,
+                ),
+            ),
+            SettingItem(
                 SettingsKey.ROTARY_GAIN,
                 R.string.settings_row_rotary_gain,
                 R.string.settings_summary_rotary_gain,
@@ -794,6 +1400,15 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                 SettingControl.Toggle(values.compact),
             ),
             SettingItem(
+                SettingsKey.BAR_HIDE_SECONDS,
+                R.string.settings_row_bar_hide_seconds,
+                R.string.settings_summary_bar_hide_seconds,
+                SettingControl.Number(
+                    values.barHideSeconds.toFloat(), 1f, 8f, 1f,
+                    decimals = 0, unitRes = R.string.settings_unit_seconds,
+                ),
+            ),
+            SettingItem(
                 SettingsKey.CLOCK_FORMAT,
                 R.string.settings_row_clock_format,
                 R.string.settings_summary_clock_format,
@@ -801,6 +1416,30 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                     values.clockFormat.name,
                     ClockFormat.entries.map { ChoiceOption(it.name, it.labelRes) },
                 ),
+            ),
+            SettingItem(
+                SettingsKey.GESTURE_LONG_PRESS,
+                R.string.settings_row_gesture_long_press,
+                R.string.settings_summary_hardware_action,
+                SettingControl.Choice(values.gestureLongPress.storageKey, gestureActionOptions()),
+            ),
+            SettingItem(
+                SettingsKey.GESTURE_DOUBLE_TAP,
+                R.string.settings_row_gesture_double_tap,
+                R.string.settings_summary_hardware_action,
+                SettingControl.Choice(values.gestureDoubleTap.storageKey, gestureActionOptions()),
+            ),
+            SettingItem(
+                SettingsKey.SIDE_KEY_SHORT,
+                R.string.settings_row_side_key_short,
+                R.string.settings_summary_hardware_action,
+                SettingControl.Choice(values.sideKeyShort.storageKey, gestureActionOptions()),
+            ),
+            SettingItem(
+                SettingsKey.SIDE_KEY_LONG,
+                R.string.settings_row_side_key_long,
+                R.string.settings_summary_hardware_action,
+                SettingControl.Choice(values.sideKeyLong.storageKey, gestureActionOptions()),
             ),
             // 动作行：引导页只有首启才会自动出现，没有这条入口就再也看不到它
             // （验它也得先清应用数据清掉连接配置，代价太大）
@@ -826,6 +1465,16 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                 R.string.settings_row_memory_manage,
                 R.string.settings_summary_memory_manage,
                 SettingControl.MemoryList(count = values.memoryEntryCount),
+            ),
+            SettingItem(
+                SettingsKey.ACTIVE_PROMPT_PRESET,
+                R.string.settings_row_prompt_preset,
+                R.string.settings_summary_prompt_preset,
+                SettingControl.Choice(
+                    values.activePromptPresetId,
+                    listOf(ChoiceOption("", R.string.settings_prompt_preset_none)) +
+                        values.promptPresetOptions,
+                ),
             ),
             SettingItem(
                 SettingsKey.SYSTEM_PROMPT,
@@ -877,6 +1526,41 @@ const val ACTION_FETCH_MODELS: String = "fetch_models"
 /** 诊断摘要导出（[SettingsKey.DIAG_EXPORT]）。 */
 const val ACTION_DIAG_EXPORT: String = "diag_export"
 
+/** 网络自检（[SettingsKey.NET_DIAG]）。 */
+const val ACTION_NET_DIAG: String = "net_diag"
+
+private fun gestureActionOptions(): List<ChoiceOption> = listOf(
+    ChoiceOption(GestureAction.NONE.storageKey, R.string.settings_gesture_none),
+    ChoiceOption(GestureAction.STOP_TURN.storageKey, R.string.settings_gesture_stop),
+    ChoiceOption(GestureAction.SWITCH_MODEL.storageKey, R.string.settings_gesture_switch_model),
+    ChoiceOption(GestureAction.FORGET_REMEMBERED.storageKey, R.string.settings_gesture_forget_shell),
+)
+
+internal fun protocolStorageKey(protocol: ApiProtocol): String = when (protocol) {
+    ApiProtocol.OPENAI_CHAT -> "OPENAI"
+    ApiProtocol.OPENAI_RESPONSES -> "OPENAI_RESPONSES"
+    ApiProtocol.ANTHROPIC_MESSAGES -> "ANTHROPIC"
+    ApiProtocol.GEMINI_NATIVE -> "GEMINI"
+    ApiProtocol.AZURE_OPENAI -> "AZURE"
+}
+
+const val RETRY_BACKOFF_STEP_MS = 500f
+const val NET_DIAG_TIMEOUT_STEP_MS = 1000f
+const val MCP_PAGES_MIN = 1f
+const val MCP_PAGES_MAX = 10f
+const val STREAM_INTERVAL_STEP_MS = 8f
+const val STREAM_CHARS_STEP = 4f
+const val KEEP_TURNS_MIN = 1f
+const val KEEP_TURNS_MAX = 50f
+const val TOOL_RESULT_STEP_CHARS = 500f
+const val SHELL_TIMEOUT_MIN_SECONDS = 5f
+const val SHELL_TIMEOUT_MAX_SECONDS = 120f
+const val ALLOW_THRESHOLD_MAX = 0.95f
+const val ALLOW_THRESHOLD_STEP = 0.05f
+const val MATRIX_SPACING_MIN_DP = 4f
+const val MATRIX_SPACING_MAX_DP = 32f
+const val MATRIX_SPACING_STEP_DP = 2f
+
 /** 重看新手引导（[SettingsKey.ONBOARDING_REPLAY]）：把"已看过"置回 false，主界面随即切回引导页。 */
 const val ACTION_REPLAY_ONBOARDING: String = "replay_onboarding"
 
@@ -886,13 +1570,13 @@ const val ACTION_REPLAY_ONBOARDING: String = "replay_onboarding"
  * 分母**必须从真实开关行数出来**：0.0.0.323 新增「闹钟与倒计时」时，这里原先手写了四个字段 +
  * 字面量 "4"，于是根页静默显示 "2/4 active" 而分区里其实有 5 个开关 —— 数字看着没坏， * 但已经不对了。改成从 [buildSettingsSections] 的 TOOLS 分区里数，以后加开关不需要人记得改这里。
  */
-fun toolsToggleSummary(sections: List<SettingSection>): String {
+fun toolsToggleSummary(sections: List<SettingSection>, activeLabel: String = "active"): String {
     val toggles = sections
         .firstOrNull { it.id == SettingsSectionId.TOOLS }
         ?.items
         ?.mapNotNull { it.control as? SettingControl.Toggle }
         .orEmpty()
-    return toggles.count { it.on }.toString() + "/" + toggles.size + " active"
+    return "${toggles.count { it.on }}/${toggles.size} $activeLabel"
 }
 
 /** 密钥掩码：固定八个中点，长度不泄露真实位数。 */

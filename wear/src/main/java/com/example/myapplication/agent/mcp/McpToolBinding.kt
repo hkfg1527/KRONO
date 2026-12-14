@@ -57,8 +57,10 @@ class McpToolBinding(
     private val now: () -> Long = { System.currentTimeMillis() },
     /** tasks/list 分页上限，来自设置项 mcp_max_tool_pages。 */
     private val maxToolPages: Int = McpClient.MAX_TOOL_PAGES,
+    private val extraHeadersSource: () -> Map<String, String> = { emptyMap() },
+    private val wifiAllowedSource: () -> Boolean = { true },
     private val clientFactory: (McpEndpoint) -> McpClient = { endpoint ->
-        McpClient(endpoint, timeouts, maxToolPages = maxToolPages)
+        McpClient(endpoint, timeouts, maxToolPages = maxToolPages, extraHeadersSource = extraHeadersSource)
     },
     /**
      * 工具调用的接缝：默认真打远端，测试可注入一个**必定抛异常**的实现。
@@ -109,6 +111,7 @@ class McpToolBinding(
     /** 后台刷新：过期 + 开关打开 + 不在失败冷却期 + 没有并发的刷新，四个条件同时满足才发起。 */
     fun ensureFresh() {
         if (!enabledSource()) return
+        if (!wifiAllowedSource()) return
         if (now() < retryAtMs) return
         val snapshot = snapshotValue
         val fresh = snapshot.fetchedAtMs > 0L && now() - snapshot.fetchedAtMs < staleAfterMs
@@ -139,6 +142,9 @@ class McpToolBinding(
         if (!enabledSource()) {
             return McpRefreshReport("disabled", "", emptyList(), "", "", "disabled", "MCP 开关已关闭：不会发起任何连接")
         }
+        if (!wifiAllowedSource()) {
+            return McpRefreshReport("wifi_only", endpointSource(), emptyList(), "", "", "wifi_only", com.example.myapplication.agent.net.NetworkGate.WIFI_ONLY_ERROR)
+        }
         val endpoint = when (val verdict = McpEndpointPolicy.parse(endpointSource())) {
             is McpEndpointVerdict.Accept -> verdict.endpoint
             is McpEndpointVerdict.Reject ->
@@ -161,6 +167,9 @@ class McpToolBinding(
     suspend fun toolResult(callId: String, localName: String, argumentsJson: String): ToolResult {
         if (!enabledSource()) {
             return failure(callId, localName, "mcp_disabled", "MCP 开关已关闭：远端工具不会注册，也不会被调用")
+        }
+        if (!wifiAllowedSource()) {
+            return failure(callId, localName, "mcp_wifi_only", com.example.myapplication.agent.net.NetworkGate.WIFI_ONLY_ERROR)
         }
         val endpoint = when (val verdict = McpEndpointPolicy.parse(endpointSource())) {
             is McpEndpointVerdict.Accept -> verdict.endpoint
@@ -331,7 +340,12 @@ class McpToolBinding(
         } else {
             existing?.close()
             val created = if (maxToolPagesSource != null) {
-                McpClient(endpoint, timeouts, maxToolPages = targetPages)
+                McpClient(
+                    endpoint,
+                    timeouts,
+                    maxToolPages = targetPages,
+                    extraHeadersSource = extraHeadersSource,
+                )
             } else {
                 clientFactory(endpoint)
             }

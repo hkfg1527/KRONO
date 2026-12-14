@@ -43,7 +43,8 @@ class McpClient(
     private val timeouts: McpTimeouts = McpTimeouts(),
     private val transport: McpHttpTransport = McpHttpTransport(timeouts),
     /** tools/list 分页上限，来自设置项 mcp_max_tool_pages；越界在构造时就夹好。 */
-    maxToolPages: Int = MAX_TOOL_PAGES
+    maxToolPages: Int = MAX_TOOL_PAGES,
+    private val extraHeadersSource: () -> Map<String, String> = { emptyMap() }
 ) : Closeable {
 
     private val toolPageLimit: Int = maxToolPages.coerceIn(MIN_TOOL_PAGES, MAX_TOOL_PAGE_LIMIT)
@@ -196,7 +197,13 @@ class McpClient(
     }
 
     private fun requestHeaders(): Map<String, String> {
-        val headers = linkedMapOf("MCP-Protocol-Version" to PROTOCOL_VERSION)
+        val headers = LinkedHashMap<String, String>()
+        extraHeadersSource().forEach { (k, v) ->
+            if (!k.equals("content-type", ignoreCase = true) && !k.equals("mcp-protocol-version", ignoreCase = true)) {
+                headers[k] = v
+            }
+        }
+        headers["MCP-Protocol-Version"] = PROTOCOL_VERSION
         sessionId?.let { headers[McpHttpTransport.SESSION_HEADER] = it }
         return headers
     }

@@ -187,7 +187,7 @@ class GestureDrainConsumptionTest {
         )
         assertTrue(
             "停止的判据仍然来自执行器的 stopTurn",
-            dispatcher.contains("if (isCancelled || gestures.stopTurn)")
+            dispatcher.contains("if (isCancelled || gestures.stopTurn || sessionGeneration.get() != turnGeneration)")
         )
     }
 }

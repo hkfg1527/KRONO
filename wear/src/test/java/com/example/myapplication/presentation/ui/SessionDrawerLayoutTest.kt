@@ -157,6 +157,29 @@ class SessionDrawerLayoutTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "zh-rCN-w192dp-h192dp-mdpi")
+    fun edgeBackHasItsOwnSpaceAndReturnsExactlyOneLevelWithoutScrolling() {
+        showDrawer(preferences(), sessions = manySessions)
+        fun edgeBack() = composeRule.onNodeWithContentDescription("返回").assertIsDisplayed()
+        val edge = edgeBack().fetchSemanticsNode().boundsInRoot
+        assertTrue("根页月牙需要完整点击高度", edge.height >= 32f * composeRule.density.density)
+        for (page in listOf("模型管理", "会话管理")) {
+            composeRule.onNodeWithText(page).performClick()
+            composeRule.waitForIdle()
+            val back = edgeBack()
+            assertEquals("切页不能使月牙移动", edge, back.fetchSemanticsNode().boundsInRoot)
+            back.performClick()
+            composeRule.waitForIdle()
+            assertFalse("子页返回只应退到根页", closed)
+            composeRule.onNodeWithText("模型与会话管理").assertIsDisplayed()
+            edgeBack()
+        }
+        edgeBack().performClick()
+        composeRule.waitForIdle()
+        assertTrue("根页返回才关闭抽屉", closed)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "zh-rCN-w192dp-h192dp-mdpi")
     fun theLastSessionRowClearsTheEdgeButton() {
         showDrawer(sessions = manySessions)
         composeRule.onNodeWithText("会话管理").performClick()
@@ -228,7 +251,7 @@ class SessionDrawerLayoutTest {
         composeRule.onNodeWithText("工具审批").assertIsDisplayed()
         composeRule.onNodeWithText("子代理协同").assertIsDisplayed()
         // 与设置页同义的词只留一个：推理努力（不再有「推理深度」）
-        composeRule.onNodeWithText("推理努力").assertExists()
+        composeRule.onNodeWithText("思考强度").assertExists()
         composeRule.onNodeWithText("推理深度").assertDoesNotExist()
     }
 

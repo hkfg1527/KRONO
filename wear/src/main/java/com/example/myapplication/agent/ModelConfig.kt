@@ -1,5 +1,7 @@
 package com.example.myapplication.agent
 
+import com.example.myapplication.agent.remote.ConsoleJson
+
 /**
  * Supported LLM API transport/payload protocols.
  */
@@ -37,7 +39,8 @@ data class ModelConfig(
     val maxOutputTokensOverride: Int? = null,
     val temperatureOverride: Double? = null,
     val topPOverride: Double? = null,
-    val reasoningEffortOverride: ReasoningEffort? = null
+    val reasoningEffortOverride: ReasoningEffort? = null,
+    val customReasoningEffort: String? = null
 )
 
 /**
@@ -88,6 +91,56 @@ object ModelConfigCodec {
     private const val RECORD_SEP = '\u001E'
     private const val FIELD_SEP = '\u001F'
     private const val FIELD_COUNT = 12
+    private val effortToken = Regex("[a-zA-Z0-9][a-zA-Z0-9_. -]{0,47}")
+
+    fun customEffort(raw: String?): String? = raw?.trim()?.takeIf(effortToken::matches)
+
+    /** Older watch builds persist mc1. The web editor needs a JSON object keyed by API ID. */
+    fun forConsole(raw: String): String {
+        if (!raw.startsWith(VERSION)) return raw
+        return ConsoleJson.write(decode(raw).configs.associate { c ->
+            c.id to mapOf(
+                "displayName" to c.displayName, "protocol" to c.protocol.name,
+                "supportsToolCall" to c.supportsToolCall, "supportsVision" to c.supportsVision,
+                "supportsThinking" to c.supportsThinking, "thinkingBudgetTokens" to c.thinkingBudgetTokens,
+                "contextWindowTokens" to c.contextWindowTokens, "maxOutputTokensOverride" to c.maxOutputTokensOverride,
+                "temperatureOverride" to c.temperatureOverride, "topPOverride" to c.topPOverride,
+                "reasoningEffortOverride" to c.reasoningEffortOverride?.name,
+                "customReasoningEffort" to c.customReasoningEffort
+            )
+        })
+    }
+
+    private fun fromConsole(raw: String): ModelConfigBook {
+        val entries = if (raw.startsWith("[")) {
+            val list = ConsoleJson.parseObject("{\"items\":$raw}")?.get("items") as? List<*>
+            list.orEmpty().mapNotNull {
+                val item = it as? Map<*, *> ?: return@mapNotNull null
+                val id = (item["modelId"] ?: item["id"]) as? String ?: return@mapNotNull null
+                id to item
+            }
+        } else ConsoleJson.parseObject(raw).orEmpty().toList()
+        return ModelConfigBook(entries.mapNotNull { (key, value) ->
+            val id = key.trim().ifEmpty { return@mapNotNull null }
+            val cfg = value as? Map<*, *> ?: return@mapNotNull null
+            fun positive(field: String) = (cfg[field] as? Number)?.toInt()?.takeIf { it > 0 }
+            ModelConfig(
+                id = id,
+                displayName = (cfg["displayName"] as? String)?.ifBlank { id } ?: id,
+                protocol = parseProtocol(cfg["protocol"] as? String ?: ""),
+                supportsToolCall = cfg["supportsToolCall"] as? Boolean,
+                supportsThinking = cfg["supportsThinking"] as? Boolean,
+                supportsVision = cfg["supportsVision"] as? Boolean,
+                thinkingBudgetTokens = positive("thinkingBudgetTokens"),
+                contextWindowTokens = positive("contextWindowTokens"),
+                maxOutputTokensOverride = positive("maxOutputTokensOverride"),
+                temperatureOverride = (cfg["temperatureOverride"] as? Number)?.toDouble(),
+                topPOverride = (cfg["topPOverride"] as? Number)?.toDouble(),
+                reasoningEffortOverride = parseEffortOrNull(cfg["reasoningEffortOverride"] as? String ?: ""),
+                customReasoningEffort = customEffort(cfg["customReasoningEffort"] as? String)
+            )
+        })
+    }
 
     fun encode(book: ModelConfigBook): String = buildString {
         append(VERSION)
@@ -105,7 +158,8 @@ object ModelConfigCodec {
                 config.maxOutputTokensOverride?.toString().orEmpty(),
                 config.temperatureOverride?.toString().orEmpty(),
                 config.topPOverride?.toString().orEmpty(),
-                config.reasoningEffortOverride?.name.orEmpty()
+                config.reasoningEffortOverride?.name.orEmpty(),
+                customEffort(config.customReasoningEffort).orEmpty()
             )
             fields.forEachIndexed { index, value ->
                 if (index > 0) append(FIELD_SEP)
@@ -116,6 +170,7 @@ object ModelConfigCodec {
 
     fun decode(raw: String?): ModelConfigBook {
         if (raw.isNullOrEmpty()) return ModelConfigBook()
+        if (raw.trimStart().firstOrNull() in listOf('{', '[')) return fromConsole(raw.trim())
         val records = raw.split(RECORD_SEP)
         if (records.firstOrNull() != VERSION) return ModelConfigBook()
         val configs = records.drop(1).mapNotNull { record ->
@@ -138,14 +193,22 @@ object ModelConfigCodec {
                 maxOutputTokensOverride = unescape(parts[8]).toIntOrNull(),
                 temperatureOverride = unescape(parts[9]).toDoubleOrNull(),
                 topPOverride = unescape(parts[10]).toDoubleOrNull(),
-                reasoningEffortOverride = parseEffortOrNull(unescape(parts[11]))
+                reasoningEffortOverride = parseEffortOrNull(unescape(parts[11])),
+                customReasoningEffort = customEffort(parts.getOrNull(12))
             )
         }
         return ModelConfigBook(configs)
     }
 
-    private fun parseProtocol(raw: String): ApiProtocol =
-        ApiProtocol.values().firstOrNull { it.name == raw } ?: ApiProtocol.OPENAI_CHAT
+    internal fun parseProtocol(raw: String): ApiProtocol = when (raw.trim().uppercase()) {
+        "OPENAI", "OPENAI_CHAT", "CHAT" -> ApiProtocol.OPENAI_CHAT
+        "OPENAI_RESPONSES", "RESPONSES" -> ApiProtocol.OPENAI_RESPONSES
+        "ANTHROPIC", "ANTHROPIC_MESSAGES", "CLAUDE" -> ApiProtocol.ANTHROPIC_MESSAGES
+        "GEMINI", "GEMINI_NATIVE", "GOOGLE" -> ApiProtocol.GEMINI_NATIVE
+        "AZURE", "AZURE_OPENAI" -> ApiProtocol.AZURE_OPENAI
+        else -> ApiProtocol.values().firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
+            ?: ApiProtocol.OPENAI_CHAT
+    }
 
     private fun parseBooleanOrNull(raw: String): Boolean? = when (raw) {
         "true" -> true

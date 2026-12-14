@@ -30,15 +30,21 @@
     'ttsSpeechRate', 'ttsVolume', 'ttsQueueMode', 'rotaryGain', 'hapticAmplitude',
     'fontScale', 'accentPreset', 'modelConfigsJson', 'contextWindowTokens',
     'keepLastTurns', 'compactStrategy', 'summaryModel', 'maxAgentSteps',
-    'toolRulesJson', 'mcpHeadersJson', 'mcpDisabledToolsJson', 'promptPresetsJson',
-    'activePromptPresetId', 'subagentMaxDepth', 'subagentIdleSpinLimit', 'imageDetail', 'parallelToolCalls'
+    'toolRulesJson', 'mcpHeadersJson', 'mcpDisabledToolsJson', 'customHeaders', 'proxyUrl', 'promptPresetsJson',
+    'activePromptPresetId', 'subagentMaxDepth', 'subagentIdleSpinLimit', 'imageDetail', 'parallelToolCalls',
+    'autoExpandThought', 'foldThought', 'followReply', 'bottomBarAutoHideMs', 'clockFormat', 'sessionRetentionDays',
+    'ttsInterruptMode', 'streamEmitIntervalMs', 'streamEmitChars', 'mcpMaxToolPages', 'toolResultMaxChars',
+    'shellCommandTimeoutMs', 'approvalAllowThreshold', 'netDiagTimeoutMs',
+    'longPressAction', 'doubleTapAction', 'sideKeyShortAction', 'sideKeyLongAction'
   ];
 
   var SKIN_WATCH_MAX = 420;
   var SKIN_PHONE_MAX = 900;
   var KNOWN_TOOLS = [
-    'device_status', 'vibrate', 'matrix_density', 'power_mode',
-    'weather', 'web_search', 'shell_exec', 'read_file', 'write_file'
+    'get_device_status', 'vibrate_device', 'adjust_matrix_density', 'set_system_power_mode',
+    'query_time_weather', 'web_search', 'provider_web_search', 'set_alarm', 'start_timer',
+    'create_calendar_event', 'remember_fact', 'run_shell', 'define_tool', 'list_tools',
+    'remove_tool', 'run_subagent'
   ];
 
   var SVG = 'fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"';
@@ -1070,10 +1076,10 @@
 
     function loadItems() {
       var parsed = parseJsonValue(readValue(row), {});
-      if (Array.isArray(parsed)) return JSON.parse(JSON.stringify(parsed));
+      if (Array.isArray(parsed)) return parsed.map(function (it) { return Object.assign({}, it, { modelId: it.modelId || it.id }); });
       if (parsed && typeof parsed === 'object') {
         return Object.keys(parsed).map(function (id) {
-          var cfg = Object.assign({ modelId: id }, parsed[id] || {});
+          var cfg = Object.assign({}, parsed[id] || {}, { modelId: id });
           return cfg;
         });
       }
@@ -1081,14 +1087,21 @@
     }
 
     function commitItems() {
-      var out = {};
+      var out = Object.create(null);
+      var ids = items.map(function (it) { return String(it.modelId || '').trim().toLowerCase(); });
+      if (ids.indexOf('') !== -1 || new Set(ids).size !== ids.length) {
+        showToast('模型 ID 不能为空或重复，当前编辑尚未保存', 'error');
+        return;
+      }
       items.forEach(function (it) {
         var id = String(it.modelId || '').trim();
-        if (!id) return;
         out[id] = {
-          supportsToolCall: it.supportsToolCall !== false,
-          supportsVision: !!it.supportsVision,
-          supportsThinking: !!it.supportsThinking,
+          displayName: (it.displayName || '').trim() || id,
+          protocol: it.protocol || 'OPENAI_CHAT',
+          customReasoningEffort: (it.customReasoningEffort || '').trim(),
+          supportsToolCall: it.supportsToolCall,
+          supportsVision: it.supportsVision,
+          supportsThinking: it.supportsThinking,
           reasoningEffortOverride: it.reasoningEffortOverride || '',
           thinkingBudgetTokens: Number(it.thinkingBudgetTokens) || 0,
           contextWindowTokens: Number(it.contextWindowTokens) || 0,
@@ -1101,15 +1114,20 @@
     }
 
     function checkToggle(label, checked, onChange) {
-      var cb = h('input', { type: 'checkbox', checked: !!checked });
-      cb.addEventListener('change', function () { onChange(cb.checked); });
-      return h('label', { class: 'cap-check' }, [cb, h('span', { text: label })]);
+      var cb = h('select', { class: 'select select--sm' }, [
+        h('option', { value: '', text: '自动' }),
+        h('option', { value: 'true', text: '开启' }),
+        h('option', { value: 'false', text: '关闭' })
+      ]);
+      cb.value = checked == null ? '' : String(checked);
+      cb.addEventListener('change', function () { onChange(cb.value === '' ? null : cb.value === 'true'); });
+      return h('label', { class: 'list-field' }, [h('span', { class: 'list-field-k', text: label }), cb]);
     }
 
     function numField(label, val, placeholder, onInput) {
       var inp = h('input', {
         class: 'input input--sm', type: 'number', step: 'any',
-        value: val === null || val === undefined || val === 0 ? '' : String(val),
+        value: val == null || (val === 0 && label !== 'temperatureOverride' && label !== 'topPOverride') ? '' : String(val),
         placeholder: placeholder || '默认'
       });
       inp.addEventListener('input', function () { onInput(inp.value); });
@@ -1125,10 +1143,34 @@
       items.forEach(function (it, idx) {
         var card = h('div', { class: 'list-item' });
         var idInp = h('input', { class: 'input input--sm', type: 'text', value: it.modelId || '', placeholder: '如 deepseek-reasoner / gpt-4o' });
-        idInp.addEventListener('input', function () { it.modelId = idInp.value; commitItems(); });
+        idInp.addEventListener('change', function () { it.modelId = idInp.value; commitItems(); });
+        var alias = h('input', { class: 'input input--sm', type: 'text', maxlength: '48', value: it.displayName === it.modelId ? '' : (it.displayName || ''), placeholder: '仅显示，留空使用 API ID' });
+        alias.addEventListener('change', function () { it.displayName = alias.value; commitItems(); });
+        var custom = h('input', { class: 'input input--sm', type: 'text', maxlength: '48', value: it.customReasoningEffort || '', placeholder: 'max / ultra_max，留空使用预设' });
+        custom.addEventListener('change', function () {
+          var value = custom.value.trim();
+          if (value && !/^[a-zA-Z0-9][a-zA-Z0-9_. -]{0,47}$/.test(value)) {
+            showToast('等级须以英文或数字开头，最多 48 个字符', 'error');
+            custom.value = it.customReasoningEffort || '';
+            return;
+          }
+          it.customReasoningEffort = value;
+          commitItems();
+        });
+
+        var protoSel = h('select', { class: 'select select--sm' }, [
+          h('option', { value: 'OPENAI_CHAT', text: 'OpenAI Chat' }),
+          h('option', { value: 'OPENAI_RESPONSES', text: 'OpenAI Responses' }),
+          h('option', { value: 'ANTHROPIC_MESSAGES', text: 'Anthropic Messages' }),
+          h('option', { value: 'GEMINI_NATIVE', text: 'Google Gemini' }),
+          h('option', { value: 'AZURE_OPENAI', text: 'Azure OpenAI' })
+        ]);
+        protoSel.value = it.protocol || 'OPENAI_CHAT';
+        protoSel.addEventListener('change', function () { it.protocol = protoSel.value; commitItems(); });
 
         var effSel = h('select', { class: 'select select--sm' }, [
           h('option', { value: '', text: '跟随全局' }),
+          h('option', { value: 'NONE', text: '关闭' }),
           h('option', { value: 'LOW', text: 'LOW' }),
           h('option', { value: 'MEDIUM', text: 'MEDIUM' }),
           h('option', { value: 'HIGH', text: 'HIGH' })
@@ -1137,14 +1179,17 @@
         effSel.addEventListener('change', function () { it.reasoningEffortOverride = effSel.value; commitItems(); });
 
         var toggles = h('div', { class: 'cap-toggles' }, [
-          checkToggle('supportsToolCall（工具调用）', it.supportsToolCall !== false, function (v) { it.supportsToolCall = v; commitItems(); }),
-          checkToggle('supportsVision（多模态识图）', !!it.supportsVision, function (v) { it.supportsVision = v; commitItems(); }),
-          checkToggle('supportsThinking（深度思考）', !!it.supportsThinking, function (v) { it.supportsThinking = v; commitItems(); })
+          checkToggle('工具调用', it.supportsToolCall, function (v) { it.supportsToolCall = v; commitItems(); }),
+          checkToggle('识图', it.supportsVision, function (v) { it.supportsVision = v; commitItems(); }),
+          checkToggle('深度思考', it.supportsThinking, function (v) { it.supportsThinking = v; commitItems(); })
         ]);
 
         var grid = h('div', { class: 'list-grid' }, [
           h('label', { class: 'list-field' }, [h('span', { class: 'list-field-k', text: '模型 ID' }), idInp]),
-          h('label', { class: 'list-field' }, [h('span', { class: 'list-field-k', text: 'reasoningEffortOverride' }), effSel]),
+          h('label', { class: 'list-field' }, [h('span', { class: 'list-field-k', text: '显示名称' }), alias]),
+          h('label', { class: 'list-field' }, [h('span', { class: 'list-field-k', text: '请求协议' }), protoSel]),
+          h('label', { class: 'list-field' }, [h('span', { class: 'list-field-k', text: '思考预设' }), effSel]),
+          h('label', { class: 'list-field' }, [h('span', { class: 'list-field-k', text: '自定义等级 · 优先于预设，需开启思考' }), custom]),
           numField('thinkingBudgetTokens', it.thinkingBudgetTokens, '如 4096', function (v) { it.thinkingBudgetTokens = Number(v) || 0; commitItems(); }),
           numField('contextWindowTokens', it.contextWindowTokens, '如 65536', function (v) { it.contextWindowTokens = Number(v) || 0; commitItems(); }),
           numField('temperatureOverride', it.temperatureOverride, '0.0~2.0', function (v) { it.temperatureOverride = v === '' ? null : Number(v); commitItems(); }),
@@ -1166,10 +1211,10 @@
     paint();
     addBtn.addEventListener('click', function () {
       items.push({
-        modelId: (state.settings && state.settings.modelName) || 'deepseek-chat',
-        supportsToolCall: true,
-        supportsVision: false,
-        supportsThinking: false,
+        modelId: items.length ? '' : ((state.settings && state.settings.modelName) || ''),
+        supportsToolCall: null,
+        supportsVision: null,
+        supportsThinking: null,
         reasoningEffortOverride: '',
         thinkingBudgetTokens: 0,
         contextWindowTokens: 0,
@@ -1178,12 +1223,13 @@
         maxOutputTokensOverride: 0
       });
       paint();
-      commitItems();
+      box.lastElementChild.querySelector('input').focus();
     });
 
     el.appendChild(h('div', { class: 'row-control' }, [box, h('div', { class: 'list-foot' }, [addBtn])]));
     registry.push({
       sync: function () {
+        if (box.contains(document.activeElement)) return;
         var fresh = loadItems();
         if (JSON.stringify(fresh) === JSON.stringify(items)) return;
         items = fresh;
@@ -1502,7 +1548,7 @@
       }, {
         title: '视觉参数', rows: [
           { id: 'visionEnabled', type: 'switch', label: '图片识图', hint: '允许模型接收多模态图片输入', keys: ['visionEnabled'], def: true, kw: 'vision image 识图 图片 多模态' },
-          { id: 'imageDetail', type: 'segmented', label: '识图清晰度', hint: '控制视觉模型的图像解析精度', keys: ['imageDetail'], def: 'AUTO', options: [{ v: 'AUTO', t: '自动' }, { v: 'LOW', t: '省流量' }, { v: 'HIGH', t: '高精' }], kw: 'imageDetail 清晰度 识图 分辨率' }
+          { id: 'imageDetail', type: 'segmented', label: '识图清晰度', hint: '控制视觉模型的图像解析精度', keys: ['imageDetail'], def: 'auto', options: [{ v: 'auto', t: '自动' }, { v: 'low', t: '省流量' }, { v: 'high', t: '高精' }], kw: 'imageDetail 清晰度 识图 分辨率' }
         ]
       }]
     },
@@ -1524,8 +1570,12 @@
           { id: 'streamMode', type: 'switch', label: '流式输出', hint: '边生成边回传，首字更快', keys: ['streamMode'], def: true, kw: 'stream 流式 sse' },
           { id: 'defaultThinkingEnabled', type: 'switch', label: '默认深度思考', hint: '新会话默认开启推理思考链', keys: ['defaultThinkingEnabled'], def: true, kw: 'think 思考 推理 reasoning' },
           { id: 'showThoughtChain', type: 'switch', label: '展示思考链', hint: '在手表对话气泡中展开或折叠思考过程', keys: ['showThoughtChain'], def: true, kw: 'showThoughtChain 思考链 推理过程' },
+          { id: 'autoExpandThought', type: 'switch', label: '自动展开思考', hint: '收到首段思考摘要时自动展开胶囊', keys: ['autoExpandThought'], def: true, kw: 'autoExpandThought 自动展开 思考' },
+          { id: 'foldThought', type: 'switch', label: '思考后自动收起', hint: '仅收起自动展开的摘要，保留手动打开项', keys: ['foldThought'], def: true, kw: 'foldThought 收起 思考' },
+          { id: 'streamEmitIntervalMs', type: 'slider', label: '流式合帧间隔', hint: '流式吐字合并刷新的最小间隔（8–200ms）', min: 8, max: 200, step: 8, int: true, unit: 'ms', keys: ['streamEmitIntervalMs'], def: 32, kw: 'streamEmitIntervalMs 流式 合帧 帧率' },
+          { id: 'streamEmitChars', type: 'slider', label: '突发字符阈值', hint: '单包超过该字数时按突发刷新（4–40）', min: 4, max: 40, step: 4, int: true, unit: '字', keys: ['streamEmitChars'], def: 12, kw: 'streamEmitChars 突发 阈值' },
           { id: 'reasoningEffort', type: 'segmented', label: '推理强度', hint: '控制推理模型的思考预算等级', keys: ['reasoningEffort'], def: 'MEDIUM', options: [{ v: 'LOW', t: '低' }, { v: 'MEDIUM', t: '中' }, { v: 'HIGH', t: '高' }], kw: 'reasoningEffort 推理 强度 思考' },
-          { id: 'samplingTopP', type: 'slider', label: 'topP 核采样', hint: '累积概率上限，1.0 表示不裁剪', min: 0, max: 1, step: 0.05, int: false, round: 2, fmt: function (v) { return Number(v).toFixed(2); }, keys: ['samplingTopP'], def: 1.0, kw: 'samplingTopP topP 核采样 概率' },
+          { id: 'samplingTopP', type: 'slider', label: 'topP 核采样', hint: '累积概率上限，1.0 表示不裁剪', min: 0.05, max: 1, step: 0.05, int: false, round: 2, fmt: function (v) { return Number(v).toFixed(2); }, keys: ['samplingTopP'], def: 1.0, kw: 'samplingTopP topP 核采样 概率' },
           { id: 'providerManagedSearchEnabled', type: 'switch', label: '供应商托管搜索', hint: '由服务商执行联网检索', keys: ['providerManagedSearchEnabled'], def: false, kw: 'search 搜索 联网 托管' }
         ]
       }]
@@ -1556,6 +1606,7 @@
                 def: 'OPENAI',
                 options: [
                   { v: 'OPENAI', t: 'OpenAI 兼容' },
+                  { v: 'OPENAI_RESPONSES', t: 'OpenAI Responses' },
                   { v: 'ANTHROPIC', t: 'Anthropic Messages' },
                   { v: 'GEMINI', t: 'Google Gemini' }
                 ]
@@ -1573,9 +1624,9 @@
           }
         ]
       }, {
-        title: '全局请求头与代理（草稿辅助）', rows: [
-          { id: 'customHeaders', type: 'json', label: '全局自定义请求头', hint: 'JSON 对象格式，附加至兼容调试请求', rows: 3, keys: ['customHeaders'], def: {}, kw: 'customHeaders 请求头 json' },
-          { id: 'proxyUrl', type: 'text', label: '全局代理地址', hint: 'HTTP 代理地址，留空表示直连', placeholder: 'http://127.0.0.1:7890', inputmode: 'url', keys: ['proxyUrl'], def: '', kw: 'proxyUrl 代理 直连' }
+        title: '全局请求头与网络代理', rows: [
+          { id: 'customHeaders', type: 'json', label: '全局自定义请求头', hint: '随手表每次模型请求下发（含网关鉴权或路由头，敏感值保存后自动脱敏）', rows: 3, keys: ['customHeaders'], def: {}, kw: 'customHeaders 请求头 json' },
+          { id: 'proxyUrl', type: 'text', label: '全局代理地址', hint: '支持 http:// 或 socks5:// 代理地址，留空则直连', placeholder: 'http://127.0.0.1:7890', inputmode: 'url', keys: ['proxyUrl'], def: '', kw: 'proxyUrl 代理 直连' }
         ]
       }]
     },
@@ -1621,8 +1672,10 @@
           { id: 'contextWindowTokens', type: 'slider', label: '上下文窗口 (contextWindowTokens)', hint: '模型单次可携带的最大上下文 Token 容量', steps: [4096, 8192, 16384, 32768, 65536, 131072, 262144], fmt: function (v) { return Math.round(Number(v) / 1024) + 'k'; }, unit: 'tokens', keys: ['contextWindowTokens'], def: 32768, kw: 'contextWindowTokens 上下文 窗口 tokens' },
           { id: 'keepLastTurns', type: 'slider', label: '压缩保留近期轮数', hint: '执行摘要或截断时始终完整保留的最新轮数', min: 1, max: 50, step: 1, unit: '轮', keys: ['keepLastTurns'], def: 6, kw: 'keepLastTurns 保留 轮数 压缩' },
           { id: 'autoCompressContext', type: 'switch', label: '自动压缩上下文', hint: '超出阈值后自动触发上下文裁剪或摘要', keys: ['autoCompressContext'], def: true, kw: 'autoCompressContext 自动压缩 上下文' },
+          { id: 'followReply', type: 'switch', label: '自动跟随回复', hint: '流式回答时随新内容滚动，手动回翻时暂停', keys: ['followReply'], def: true, kw: 'followReply 跟随 滚动' },
+          { id: 'sessionRetentionDays', type: 'slider', label: '历史保留天数', hint: '0 表示永不清理；超时旧非活跃会话启动时自动清除', steps: [0, 7, 30, 90], fmt: function (v) { return Number(v) === 0 ? '永不' : v + ' 天'; }, keys: ['sessionRetentionDays'], def: 0, kw: 'sessionRetentionDays 会话 清理 保留 天数' },
           { id: 'historyCompressThreshold', type: 'slider', label: '压缩触发阈值', hint: '占用超过该比例后开始压缩历史', min: 0.3, max: 0.95, step: 0.05, int: false, round: 2, fmt: function (v) { return Math.round(Number(v) * 100) + '%'; }, keys: ['historyCompressThreshold'], def: 0.8, kw: 'historyCompressThreshold 压缩 阈值' },
-          { id: 'compactStrategy', type: 'segmented', label: '压缩策略', hint: '超出窗口时采用截断或 AI 摘要', keys: ['compactStrategy'], def: 'SUMMARY', options: [{ v: 'TRUNCATE_TAIL', t: '丢早期' }, { v: 'TRUNCATE_HEAD', t: '丢近期' }, { v: 'SUMMARY', t: '摘要 (SUMMARY)' }], kw: 'compactStrategy SUMMARY 压缩 策略 摘要' },
+          { id: 'compactStrategy', type: 'segmented', label: '压缩策略', hint: '超出窗口时采用截断或 AI 摘要', keys: ['compactStrategy'], def: 'summary', options: [{ v: 'trim', t: '裁剪历史' }, { v: 'summary', t: '生成摘要' }], kw: 'compactStrategy SUMMARY 压缩 策略 摘要' },
           { id: 'summaryModel', type: 'text', label: '摘要专用模型 (summaryModel)', hint: '留空则复用当前主模型生成上下文摘要', placeholder: '如 deepseek-chat', keys: ['summaryModel'], def: '', kw: 'summaryModel 摘要 模型' },
           { id: 'actCompactNow', type: 'action', label: '立即压缩当前上下文', hint: '调用 /api/action/compact-now 立即对当前会话生成摘要压缩', actionName: 'compact-now', actionLabel: '立即压缩', kw: 'compact-now 立即压缩 摘要 上下文' }
         ]
@@ -1638,11 +1691,11 @@
         ]
       }, {
         title: '安全与子代理', rows: [
-          { id: 'securityMode', type: 'segmented', label: '安全模式', hint: '严格：全部确认；标准：只读放行；专家：高危外直接执行', keys: ['securityMode'], def: 'STANDARD', options: [{ v: 'NOVICE', t: '严格' }, { v: 'STANDARD', t: '标准' }, { v: 'EXPERT', t: '专家' }], kw: 'securityMode 安全 模式 严格 标准 专家' },
+          { id: 'securityMode', type: 'segmented', label: '安全模式', hint: '选择风险确认后生效。严格逐次确认，标准放行低风险，专家减少确认。特权操作单独审批', keys: ['securityMode'], def: 'STANDARD', options: [{ v: 'NOVICE', t: '严格' }, { v: 'STANDARD', t: '标准' }, { v: 'EXPERT', t: '专家' }], kw: 'securityMode 安全 模式 严格 标准 专家' },
           { id: 'sandboxLevel', type: 'segmented', label: '沙箱等级', hint: '限制工具调用可触碰的文件与系统范围', keys: ['sandboxLevel'], def: 'FULL', options: [{ v: 'READ_ONLY', t: '只读' }, { v: 'WORKSPACE', t: '工作区' }, { v: 'FULL', t: '全权限' }], kw: 'sandboxLevel 沙箱 权限' },
           { id: 'subAgentEnabled', type: 'switch', label: '启用子代理', hint: '允许主代理派发独立子任务', keys: ['subAgentEnabled'], def: false, kw: 'subAgentEnabled 子代理' },
-          { id: 'subagentMaxDepth', type: 'slider', label: '子代理最大嵌套深度', hint: '防止子代理无限递归派发', min: 1, max: 5, step: 1, unit: '层', keys: ['subagentMaxDepth'], def: 2, kw: 'subagentMaxDepth 子代理 深度' },
-          { id: 'subagentIdleSpinLimit', type: 'slider', label: '子代理空转步数上限', hint: '连续无进展步数达到上限后强制终止', min: 1, max: 30, step: 1, unit: '步', keys: ['subagentIdleSpinLimit'], def: 8, kw: 'subagentIdleSpinLimit 子代理 空转' }
+          { id: 'subagentMaxDepth', type: 'slider', label: '子代理最大嵌套深度', hint: '0 关闭派发，1 允许一层子代理', min: 0, max: 1, step: 1, unit: '层', keys: ['subagentMaxDepth'], def: 1, kw: 'subagentMaxDepth 子代理 深度' },
+          { id: 'subagentIdleSpinLimit', type: 'slider', label: '子代理空转步数上限', hint: '子代理连续重复相同调用达到该次数后自动熔断（2–8）', min: 2, max: 8, step: 1, unit: '步', keys: ['subagentIdleSpinLimit'], def: 4, kw: 'subagentIdleSpinLimit 子代理 空转' }
         ]
       }]
     },
@@ -1661,17 +1714,21 @@
         ]
       }, {
         title: 'Agent 调度与权限矩阵', rows: [
-          { id: 'toolApprovalPolicy', type: 'segmented', label: '全局审批策略', hint: '默认工具调用确认策略', keys: ['toolApprovalPolicy'], def: 'RISKY', options: [{ v: 'ALWAYS', t: '全部确认' }, { v: 'RISKY', t: '风险确认' }, { v: 'NEVER', t: '不确认' }], kw: 'toolApprovalPolicy 审批 策略' },
+          { id: 'toolApprovalPolicy', type: 'segmented', label: '全局审批策略', hint: '全部确认或不确认会覆盖普通工具的审查等级。建议保留风险确认', keys: ['toolApprovalPolicy'], def: 'RISKY', options: [{ v: 'ALWAYS', t: '全部确认' }, { v: 'RISKY', t: '风险确认' }, { v: 'NEVER', t: '不确认' }], kw: 'toolApprovalPolicy 审批 策略' },
           { id: 'parallelToolCalls', type: 'switch', label: '并行工具调用', hint: '允许模型单轮同时发起多个无依赖工具', keys: ['parallelToolCalls'], def: true, kw: 'parallelToolCalls 并行 工具' },
-          { id: 'maxAgentSteps', type: 'slider', label: '单轮最大推理步数', hint: '限制 Agent 单次任务最多连续执行的工具步数', min: 1, max: 50, step: 1, unit: '步', keys: ['maxAgentSteps'], def: 12, kw: 'maxAgentSteps 步数 上限' },
-          { id: 'idleSpinStopAfter', type: 'slider', label: '空转熔断步数', hint: '连续重复相同调用达到该次数后中断（0 表示关闭）', min: 0, max: 30, step: 1, unit: '次', keys: ['idleSpinStopAfter'], def: 5, kw: 'idleSpinStopAfter 空转 熔断' },
+          { id: 'maxAgentSteps', type: 'slider', label: '单轮最大推理步数', hint: '限制 Agent 单次任务最多连续执行的工具步数', min: 1, max: 100, step: 1, unit: '步', keys: ['maxAgentSteps'], def: 24, kw: 'maxAgentSteps 步数 上限' },
+          { id: 'idleSpinStopAfter', type: 'slider', label: '空转熔断步数', hint: '连续重复相同调用达到该次数后中断', min: 2, max: 8, step: 1, unit: '次', keys: ['idleSpinStopAfter'], def: 5, kw: 'idleSpinStopAfter 空转 熔断' },
+          { id: 'toolResultMaxChars', type: 'slider', label: '工具返回字符上限', hint: '单次工具结果注入上下文的最大长度', min: 500, max: 50000, step: 500, int: true, unit: '字', keys: ['toolResultMaxChars'], def: 8000, kw: 'toolResultMaxChars 工具 结果 上限' },
+          { id: 'shellCommandTimeoutMs', type: 'slider', label: 'Shell 默认超时', hint: '特权命令默认超时毫秒数（1000–120000）', min: 1000, max: 120000, step: 1000, int: true, fmt: function (v) { return Math.round(Number(v) / 1000) + 's'; }, keys: ['shellCommandTimeoutMs'], def: 15000, kw: 'shellCommandTimeoutMs 命令 超时' },
+          { id: 'approvalAllowThreshold', type: 'slider', label: '审批滑动阈值', hint: '高危审批滑块滑过该比例即放行', min: 0.5, max: 0.98, step: 0.05, int: false, round: 2, fmt: function (v) { return Math.round(Number(v) * 100) + '%'; }, keys: ['approvalAllowThreshold'], def: 0.85, kw: 'approvalAllowThreshold 审批 滑块 阈值' },
           { id: 'toolRulesJson', type: 'toolRules', label: '每工具权限矩阵 (toolRulesJson)', hint: '为每个工具单独指定 allow / ask / deny 规则', keys: ['toolRulesJson'], def: '{}', jsonString: true, defFallback: {}, kw: 'toolRulesJson allow ask deny 工具 权限 矩阵' }
         ]
       }, {
         title: 'MCP 外部服务', rows: [
           { id: 'isMcpEnabled', type: 'switch', label: '启用 MCP', hint: '接入 Model Context Protocol 服务', keys: ['isMcpEnabled'], def: true, kw: 'isMcpEnabled mcp 开关' },
           { id: 'mcpEndpoint', type: 'text', label: 'MCP 端点', hint: 'SSE 服务地址', placeholder: 'http://127.0.0.1:8000/sse', inputmode: 'url', keys: ['mcpEndpoint'], def: 'http://127.0.0.1:8000/sse', kw: 'mcpEndpoint 端点 sse' },
-          { id: 'mcpHeadersJson', type: 'json', label: 'MCP 请求头 (mcpHeadersJson)', hint: 'JSON 对象，连接 MCP 服务端时附加的鉴权或自定义请求头', rows: 3, jsonString: true, defFallback: {}, keys: ['mcpHeadersJson'], def: '{}', kw: 'mcpHeadersJson 请求头 mcp' },
+          { id: 'mcpMaxToolPages', type: 'slider', label: 'MCP 工具分页上限', hint: 'tools/list 最多抓取的分页数量（1–10）', min: 1, max: 10, step: 1, int: true, unit: '页', keys: ['mcpMaxToolPages'], def: 5, kw: 'mcpMaxToolPages 分页 mcp' },
+          { id: 'mcpHeadersJson', type: 'json', label: 'MCP 请求头 (mcpHeadersJson)', hint: '随 MCP 初始化及工具调用下发的自定义请求头 JSON（敏感值保存后自动脱敏）', rows: 3, jsonString: true, defFallback: {}, keys: ['mcpHeadersJson'], def: '{}', kw: 'mcpHeadersJson 请求头 mcp' },
           { id: 'mcpDisabledToolsJson', type: 'json', expectArray: true, label: '禁用 MCP 工具列表 (mcpDisabledToolsJson)', hint: 'JSON 字符串数组，如 ["delete_file", "drop_table"]', rows: 3, jsonString: true, defFallback: [], keys: ['mcpDisabledToolsJson'], def: '[]', kw: 'mcpDisabledToolsJson 禁用 mcp 工具' }
         ]
       }]
@@ -1690,8 +1747,9 @@
         title: '语音朗读 (TTS)', rows: [
           { id: 'autoSpeakReplies', type: 'switch', label: '自动朗读回复', hint: '回答结束后自动语音播报', keys: ['autoSpeakReplies'], def: false, kw: 'autoSpeakReplies 自动朗读 tts' },
           { id: 'ttsSpeechRate', type: 'slider', label: '朗读语速', hint: '调节语音播报速度（0.5x–2.0x）', min: 0.5, max: 2.0, step: 0.1, int: false, round: 1, fmt: function (v) { return Number(v).toFixed(1) + 'x'; }, keys: ['ttsSpeechRate'], def: 1.0, kw: 'ttsSpeechRate 语速 朗读' },
-          { id: 'ttsVolume', type: 'slider', label: '朗读音量', hint: '控制 TTS 播报相对音量', min: 0, max: 1, step: 0.05, int: false, round: 2, fmt: function (v) { return Math.round(Number(v) * 100) + '%'; }, keys: ['ttsVolume'], def: 1.0, kw: 'ttsVolume 音量 tts' },
-          { id: 'ttsQueueMode', type: 'segmented', label: '播报队列模式', hint: 'FLUSH 打断当前播报，ADD 顺序排队', keys: ['ttsQueueMode'], def: 'INTERRUPT', options: [{ v: 'INTERRUPT', t: '插播 (FLUSH)' }, { v: 'QUEUE', t: '排队 (ADD)' }], kw: 'ttsQueueMode 队列 播报' }
+          { id: 'ttsVolume', type: 'slider', label: '朗读音量', hint: '控制 TTS 播报相对音量', min: 0.1, max: 1, step: 0.05, int: false, round: 2, fmt: function (v) { return Math.round(Number(v) * 100) + '%'; }, keys: ['ttsVolume'], def: 1.0, kw: 'ttsVolume 音量 tts' },
+          { id: 'ttsQueueMode', type: 'segmented', label: '播报队列模式', hint: 'FLUSH 打断当前播报，ADD 顺序排队', keys: ['ttsQueueMode'], def: 'INTERRUPT', options: [{ v: 'INTERRUPT', t: '插播 (FLUSH)' }, { v: 'QUEUE', t: '排队 (ADD)' }], kw: 'ttsQueueMode 队列 播报' },
+          { id: 'ttsInterruptMode', type: 'segmented', label: '句间打断策略', hint: '多句朗读或重叠到达时的衔接方式', keys: ['ttsInterruptMode'], def: 'QUEUE', options: [{ v: 'QUEUE', t: '顺序接续' }, { v: 'RESTART', t: '立即打断' }], kw: 'ttsInterruptMode 句间 打断 朗读' }
         ]
       }]
     },
@@ -1702,16 +1760,25 @@
           { id: 'settingsStyle', type: 'segmented', label: '设置页风格', hint: '手表端设置页外壳样式', keys: ['settingsStyle'], def: 'M3E', options: [{ v: 'M3E', t: 'Material 3 Expressive' }, { v: 'TERMINAL', t: '终端风格' }], kw: 'settingsStyle M3E TERMINAL 风格' },
           { id: 'accentPreset', type: 'segmented', label: '强调色预设', hint: '同步应用至手表端与网页控制台', keys: ['accentPreset'], def: 'MONET', options: [{ v: 'MONET', t: '莫奈蓝' }, { v: 'CYAN', t: '青釉' }, { v: 'MINT', t: '薄荷' }, { v: 'VIOLET', t: '紫罗兰' }, { v: 'ROSE', t: '蔷薇' }, { v: 'AMBER', t: '琥珀' }], kw: 'accentPreset 强调色 主题 颜色' },
           { id: 'replyStyle', type: 'segmented', label: '回答风格', hint: '注入系统提示词的表达约束', keys: ['replyStyle'], def: 'BALANCED', options: [{ v: 'CONCISE', t: '精炼' }, { v: 'BALANCED', t: '平衡' }, { v: 'DETAILED', t: '详尽' }], kw: 'replyStyle 回答风格' },
-          { id: 'fontScale', type: 'slider', label: '字体缩放', hint: '调整手表端文本显示倍率', min: 0.85, max: 1.40, step: 0.05, int: false, round: 2, fmt: function (v) { return Math.round(Number(v) * 100) + '%'; }, keys: ['fontScale'], def: 1.0, kw: 'fontScale 字体 缩放 字号' },
+          { id: 'fontScale', type: 'slider', label: '字体缩放', hint: '调整手表端文本显示倍率', min: 0.85, max: 1.45, step: 0.05, int: false, round: 2, fmt: function (v) { return Math.round(Number(v) * 100) + '%'; }, keys: ['fontScale'], def: 1.0, kw: 'fontScale 字体 缩放 字号' },
           { id: 'compactMode', type: 'switch', label: '紧凑排版', hint: '缩小行距，表盘单屏容纳更多信息', keys: ['compactMode'], def: false, kw: 'compactMode 紧凑' },
           { id: 'animationsEnabled', type: 'switch', label: '动画效果', hint: '关闭后减少动效并降低功耗', keys: ['animationsEnabled'], def: true, kw: 'animationsEnabled 动画' },
-          { id: 'matrixSpacingDp', type: 'slider', label: '点阵间距', hint: '点阵信息密度，越大越疏', min: 0, max: 64, step: 1, unit: 'dp', keys: ['matrixSpacingDp'], def: 16, kw: 'matrixSpacingDp 点阵 间距' }
+          { id: 'matrixSpacingDp', type: 'slider', label: '点阵间距', hint: '点阵信息密度，越大越疏', min: 0, max: 64, step: 1, unit: 'dp', keys: ['matrixSpacingDp'], def: 16, kw: 'matrixSpacingDp 点阵 间距' },
+          { id: 'clockFormat', type: 'segmented', label: '时钟制式', hint: '顶部弧形时间显示格式', keys: ['clockFormat'], def: 'H24', options: [{ v: 'H24', t: '24 小时' }, { v: 'H12', t: '12 小时' }], kw: 'clockFormat 时钟 制式' }
         ]
       }, {
         title: '表冠与触觉', rows: [
           { id: 'rotaryGain', type: 'slider', label: '表冠滚动增益', hint: '调节旋转表冠滚动灵敏度', min: 0.5, max: 3.0, step: 0.1, int: false, round: 1, fmt: function (v) { return Number(v).toFixed(1) + 'x'; }, keys: ['rotaryGain'], def: 1.0, kw: 'rotaryGain 表冠 灵敏度 滚动' },
+          { id: 'bottomBarAutoHideMs', type: 'slider', label: '底栏收起延时', hint: '滚动变淡后多久自动收成弧条', min: 1000, max: 8000, step: 1000, int: true, fmt: function (v) { return Math.round(Number(v) / 1000) + 's'; }, keys: ['bottomBarAutoHideMs'], def: 3000, kw: 'bottomBarAutoHideMs 底栏 收起 延时' },
           { id: 'hapticsEnabled', type: 'switch', label: '触觉反馈', hint: '点按与确认时触发震动反馈', keys: ['hapticsEnabled'], def: true, kw: 'hapticsEnabled 触觉 震动' },
-          { id: 'hapticAmplitude', type: 'slider', label: '震动强度', hint: '控制马达振幅（0–255）', min: 0, max: 255, step: 5, int: true, keys: ['hapticAmplitude'], def: 128, kw: 'hapticAmplitude 震动 强度' }
+          { id: 'hapticAmplitude', type: 'segmented', label: '震动强度', hint: '调整手表操作时的触觉反馈力度', keys: ['hapticAmplitude'], def: 'STANDARD', options: [{ v: 'LIGHT', t: '轻柔' }, { v: 'STANDARD', t: '标准' }, { v: 'STRONG', t: '强烈' }], kw: 'hapticAmplitude 震动 强度' }
+        ]
+      }, {
+        title: '硬件手势与侧键', rows: [
+          { id: 'longPressAction', type: 'segmented', label: '屏幕长按', hint: '聊天界面长按触发动作', keys: ['longPressAction'], def: 'NONE', options: [{ v: 'NONE', t: '无' }, { v: 'STOP_TURN', t: '停止' }, { v: 'SWITCH_MODEL', t: '切模型' }, { v: 'FORGET_REMEMBERED', t: '清记住' }], kw: 'longPressAction 手势 长按' },
+          { id: 'doubleTapAction', type: 'segmented', label: '双击动作', hint: '聊天界面双击快捷动作', keys: ['doubleTapAction'], def: 'NONE', options: [{ v: 'NONE', t: '无' }, { v: 'STOP_TURN', t: '停止' }, { v: 'SWITCH_MODEL', t: '切模型' }, { v: 'FORGET_REMEMBERED', t: '清记住' }], kw: 'doubleTapAction 手势 双击' },
+          { id: 'sideKeyShortAction', type: 'segmented', label: '侧键短按', hint: '物理侧键短按映射', keys: ['sideKeyShortAction'], def: 'NONE', options: [{ v: 'NONE', t: '无' }, { v: 'STOP_TURN', t: '停止' }, { v: 'SWITCH_MODEL', t: '切模型' }, { v: 'FORGET_REMEMBERED', t: '清记住' }], kw: 'sideKeyShortAction 侧键 短按' },
+          { id: 'sideKeyLongAction', type: 'segmented', label: '侧键长按', hint: '物理侧键长按映射', keys: ['sideKeyLongAction'], def: 'NONE', options: [{ v: 'NONE', t: '无' }, { v: 'STOP_TURN', t: '停止' }, { v: 'SWITCH_MODEL', t: '切模型' }, { v: 'FORGET_REMEMBERED', t: '清记住' }], kw: 'sideKeyLongAction 侧键 长按' }
         ]
       }]
     },
@@ -1722,6 +1789,7 @@
           { id: 'requestTimeoutSeconds', type: 'slider', label: '请求超时', hint: '单次请求最长等待时间（10–180 秒）', min: 10, max: 180, step: 10, int: true, fmt: function (v) { return Math.round(Number(v)) + 's'; }, keys: ['requestTimeoutSeconds'], def: 40, kw: 'requestTimeoutSeconds 超时' },
           { id: 'requestRetries', type: 'slider', label: '自动重试次数', hint: '网络波动或限流时自动重试次数（0–3）', min: 0, max: 3, step: 1, int: true, fmt: function (v) { return Math.round(Number(v)) + ' 次'; }, keys: ['requestRetries'], def: 1, kw: 'requestRetries 重试' },
           { id: 'retryBackoffMs', type: 'slider', label: '重试退避时间', hint: '重试前等待的基础毫秒数（0–5000）', min: 0, max: 5000, step: 200, int: true, fmt: function (v) { return Math.round(Number(v)) + 'ms'; }, keys: ['retryBackoffMs'], def: 800, kw: 'retryBackoffMs 退避' },
+          { id: 'netDiagTimeoutMs', type: 'slider', label: '网络自检超时', hint: '单步网络诊断的 Socket 超时时间（1000–10000ms）', min: 1000, max: 10000, step: 500, int: true, unit: 'ms', keys: ['netDiagTimeoutMs'], def: 3000, kw: 'netDiagTimeoutMs 诊断 超时' },
           { id: 'wifiOnlyRequests', type: 'switch', label: '仅 Wi-Fi 请求', hint: '蜂窝网络下不发出模型请求', keys: ['wifiOnlyRequests'], def: false, kw: 'wifiOnlyRequests wifi 蜂窝' }
         ]
       }]
@@ -1737,8 +1805,9 @@
       }, {
         title: '控制台诊断与备份', rows: [
           { id: 'actProbe', type: 'action', label: '运行提权探针', hint: '检测执行后端与 Root/Shizuku 可用性', actionName: 'probe-privilege', actionLabel: '运行探针', kw: 'probe-privilege 探针 诊断' },
+          { id: 'actNetDiag', type: 'action', label: '运行网络自检', hint: '立即探测 DNS / TCP / TLS 与目标端点延迟', actionName: 'net-diag', actionLabel: '网络自检', kw: 'net-diag 网络 自检 诊断' },
           { id: 'actAsr', type: 'action', label: '测试语音链路', hint: '发起一次语音识别自检', actionName: 'test-asr', actionLabel: '测试语音', kw: 'test-asr 语音 测试' },
-          { id: 'actExport', type: 'action', label: '导出配置快照', hint: '输出当前全部配置快照', actionName: 'export-settings', actionLabel: '导出配置', kw: 'export-settings 导出 备份' },
+          { id: 'actExport', type: 'action', label: '导出配置快照', hint: '不含密钥、请求头、代理和地址中的登录信息、查询参数。仍含服务路径和自定义提示词，分享前请检查。', actionName: 'export-settings', actionLabel: '导出配置', kw: 'export-settings 导出 备份' },
           { id: 'actResetSettings', type: 'action', danger: true, label: '恢复出厂设置', hint: '调用 /api/action/reset-settings 重置全部配置（谨慎操作）', actionName: 'reset-settings', actionLabel: '重置设置', kw: 'reset-settings 重置 恢复 出厂' }
         ]
       }]
