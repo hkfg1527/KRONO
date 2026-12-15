@@ -365,7 +365,7 @@ internal fun ConversationListScaffold(
             // 审批沉浸：整列正文退到 35% 并轻度模糊（只糊列表图层，点阵画布保持清晰）
             .graphicsLayer {
                 alpha = listAlpha
-                renderEffect = if (isApprovalFocus || listAlpha < 0.85f) listBlurEffect else null
+                renderEffect = if (listAlpha < 0.78f) listBlurEffect else null
                 if (emptyStateLiftActive) translationY = -emptyStateLiftPx
             },
         horizontalAlignment = Alignment.Start,
@@ -383,6 +383,7 @@ internal fun ConversationListScaffold(
             val continuesGroup = item is RenderableConversationItem.AssistantTurn &&
                 items.getOrNull(index + 1) is RenderableConversationItem.AssistantTurn
             val transformation = SurfaceTransformation(transformationSpec)
+            val hasNextSibling = index < items.lastIndex || !errorMessage.isNullOrBlank()
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -397,7 +398,7 @@ internal fun ConversationListScaffold(
                 AnimatedMessageCard(
                     key = itemKey,
                     enterAnimated = itemKey in entrancePendingKeys,
-                    modifier = Modifier.padding(bottom = if (continuesGroup) 0.dp else GroupGapDp)
+                    modifier = Modifier.padding(bottom = if (continuesGroup || !hasNextSibling) 0.dp else GroupGapDp)
                 ) {
                     renderItem(index, item, hasUserPrompt, transformation)
                 }

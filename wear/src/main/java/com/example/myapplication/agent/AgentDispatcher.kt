@@ -683,10 +683,11 @@ class AgentDispatcher(
                                 preferences.rememberedShellCommandList()
                             )
                             gate = ShellPolicy.gate(ShellPolicy.dangerOf(shellCommand), remembered)
-                            // 破坏性命令用确定性文案（不为一次审批多等 4 秒 AI 定级），其余让 AI 补一段更贴切的影响说明
+                            // 破坏性与已知只读命令用确定性文案（免去额外往返延时），仅高风险/未知动作让 AI 补说明
                             evaluatedRisk = if (
                                 gate == ApprovalGate.Decision.REQUIRE_APPROVAL &&
-                                baseRisk.aiRiskLevel != RiskLevel.CRITICAL
+                                baseRisk.aiRiskLevel != RiskLevel.CRITICAL &&
+                                baseRisk.aiRiskLevel != RiskLevel.LOW
                             ) {
                                 ShellPolicy.enforceRiskFloor(
                                     baseRisk,
@@ -767,23 +768,20 @@ class AgentDispatcher(
                         }
 
                         if (allowed) {
-                            // 批准转绿
+                            // 批准转绿即刻进入工具执行：仅置位绿脉视觉态，不再阻塞 260ms 延后启动工具
                             currentState = currentState.copy(
                                 approvalVisualState = ApprovalVisualState.APPROVED_GREEN,
                                 pendingRiskAssessment = null
                             )
                             onStateUpdate(currentState)
-                            delay(260)
-                            currentState = currentState.copy(approvalVisualState = ApprovalVisualState.NONE)
-                            onStateUpdate(currentState)
                         } else {
-                            // 拒绝退潮
+                            // 拒绝退潮：轻量退场后立即落地拒绝气泡
                             currentState = currentState.copy(
                                 approvalVisualState = ApprovalVisualState.REJECTED_EBB,
                                 pendingRiskAssessment = null
                             )
                             onStateUpdate(currentState)
-                            delay(220)
+                            delay(60)
                             currentState = currentState.copy(approvalVisualState = ApprovalVisualState.NONE)
                             onStateUpdate(currentState)
 
@@ -870,6 +868,7 @@ class AgentDispatcher(
 
                     currentState = currentState.copy(
                         isExecutingTool = false,
+                        approvalVisualState = ApprovalVisualState.NONE,
                         conversationBlocks = blocks.toList()
                     )
                     onStateUpdate(currentState)
@@ -1167,7 +1166,7 @@ class AgentDispatcher(
             fallbackNarration
         } else {
             try {
-                val raw = withTimeoutOrNull(NARRATION_TIMEOUT_MS) {
+                val raw = withTimeoutOrNull(RISK_NARRATION_TIMEOUT_MS) {
                     requestNarration(RiskNarrator.buildPrompt(toolName, actionText))
                 }
                 raw?.let { RiskNarrator.parse(it) } ?: fallbackNarration
@@ -1950,9 +1949,10 @@ class AgentDispatcher(
     }
 
     companion object {
-        // 审批说明的轻量调用上限：整体 4 秒，套接字单次 3.5 秒，超时即回退启发式
+        // 上下文摘要上限 4 秒；审批风险说明收紧到 1.8 秒避免弹出延迟过久
         private const val NARRATION_TIMEOUT_MS = 4000L
-        private const val NARRATION_SOCKET_TIMEOUT_MS = 3500
+        private const val RISK_NARRATION_TIMEOUT_MS = 1800L
+        private const val NARRATION_SOCKET_TIMEOUT_MS = 1600
 
         // 子代理单次请求的连接 / 读取上限；整体时限由 SubAgentRunner.DEFAULT_TIMEOUT_MS 兜底
         private const val SUB_AGENT_CONNECT_TIMEOUT_MS = 15000

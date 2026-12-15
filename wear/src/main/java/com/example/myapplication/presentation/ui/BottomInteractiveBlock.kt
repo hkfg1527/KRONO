@@ -66,7 +66,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import com.example.myapplication.presentation.ApprovalCollapseDurationMs
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -248,6 +251,7 @@ fun BottomInteractiveBlock(
     onAllow: () -> Unit,
     onReject: () -> Unit,
     onSwipeUpSettings: () -> Unit,           // 阻尼跟手上滑进设置
+    isApprovalCollapsing: Boolean = false,  // 放行塌缩中：底栏与中央浮层同步缩小退场
     onApprovalProgress: (Float) -> Unit = {}, // 审批滑块当前进度（0 拒绝红 → 1 放行绿），退出审批时回调 0f
     approvalTone: Color = Wear.Palette.Danger, // 审批强调色：随 AI 风险等级变化（调用方传入等级色）
     // 放行阈值：来自设置项 approval_allow_threshold，滑到多少算放行由它决定
@@ -527,35 +531,46 @@ fun BottomInteractiveBlock(
         }
     }
 
-    // 胶囊形变：待机 52dp 圆 -> 思考 88dp -> 审批态拉长到弦安全宽度
-    val targetWidth = when (mode) {
-        BottomBlockMode.ACTION_ALLOW -> approvalCapsuleWidth
-        BottomBlockMode.THINKING_STOP -> ScreenMetrics.ThinkingStopCapsuleWidthDp.dp
-        else -> Wear.Size.Orb
+    val isThinkingStop = mode == BottomBlockMode.THINKING_STOP
+    // 停止胶囊宽：只在待机 52dp 与停止 88dp 之间插值，绝不吃进审批宽 172dp 再回缩
+    val stopWidth by animateDpAsState(
+        targetValue = if (isThinkingStop) ScreenMetrics.ThinkingStopCapsuleWidthDp.dp else Wear.Size.Orb,
+        animationSpec = motionSpec(animationsEnabled, Wear.Motion.micro()),
+        label = "stopCapsuleWidth"
+    )
+
+    // 审批滑轨容器统一走图形层缩放与显隐：测量宽恒为目标弦长，入场不挤扁文字，放行塌缩与浮层同步退场
+    val approvalRevealAnim = remember { Animatable(if (isApproval && !isApprovalCollapsing) 1f else 0f) }
+    LaunchedEffect(isApproval, isApprovalCollapsing, animationsEnabled) {
+        when {
+            isApproval && isApprovalCollapsing -> {
+                approvalRevealAnim.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = if (animationsEnabled) ApprovalCollapseDurationMs else 0)
+                )
+            }
+            isApproval -> {
+                approvalRevealAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = motionSpec(animationsEnabled, Wear.Motion.micro())
+                )
+            }
+            else -> approvalRevealAnim.snapTo(0f)
+        }
     }
 
-    // 审批态按设计稿用 Wear.Motion.micro() 变形；其余态保留原有弹簧参数
-    val morphSpring: AnimationSpec<Dp> = motionSpec(
-        animationsEnabled,
-        if (isApproval) {
-            Wear.Motion.micro()
-        } else {
-            Wear.Motion.micro()
+    // 从停止/审批退回待机主键时的微缩入场（0.86 -> 1.0，damping 1.0 无过冲），避免硬切或巨球闪现
+    var wasBusyMode by remember { mutableStateOf(isBusy) }
+    val orbReturnScale = remember { Animatable(1f) }
+    LaunchedEffect(isBusy, animationsEnabled) {
+        if (!isBusy && wasBusyMode && animationsEnabled) {
+            orbReturnScale.snapTo(0.86f)
+            orbReturnScale.animateTo(1f, Wear.Motion.micro())
+        } else if (!animationsEnabled || isBusy) {
+            orbReturnScale.snapTo(1f)
         }
-    )
-
-    val capsuleWidth by animateDpAsState(
-        targetValue = targetWidth,
-        animationSpec = morphSpring,
-        label = "capsuleStretchWidth"
-    )
-
-    // 主键高度 52dp -> 36dp：变形成横向扁胶囊，比触控热区更扁
-    val capsuleHeight by animateDpAsState(
-        targetValue = if (isApproval) ApprovalCapsuleHeight else Wear.Size.Orb,
-        animationSpec = motionSpec(animationsEnabled, Wear.Motion.micro()),
-        label = "capsuleStretchHeight"
-    )
+        wasBusyMode = isBusy
+    }
 
     // 底栏高度：常驻 [IdleBlockHeight]；审批态取 [ApprovalBlockHeight]，让滑块落在圆心下方约 48dp 处
     val blockHeight by animateDpAsState(
@@ -627,15 +642,8 @@ fun BottomInteractiveBlock(
                     collapsing = !isSplitExpanded,
                 )
             }
-            // 主球可见直径（不含整簇 graphicsLayer 上的按压缩放与静息微放）。
-            // 胶囊宽度在思考/审批态会变，主球视觉直径要跟着它走。
-            val orbVisualTargetWidth = (capsuleWidth - (Wear.Size.Orb - BottomBarVisualMetrics.OrbVisualDiameter))
-                .coerceAtLeast(BottomBarVisualMetrics.OrbVisualDiameter)
-            // 实心主球盘的可见半径倍率（不含整簇 graphicsLayer 上的按压缩放与静息微放）：
-            // 基准直径 48dp 被胶囊宽度（思考/审批态会变宽）与本帧液态形变共同缩放。
-            val solidOrbDiameterScaleFor: () -> Float = {
-                orbVisualTargetWidth.value / BottomBarVisualMetrics.OrbVisualDiameter.value
-            }
+            // 待机/录音主球视觉直径恒定锁在 48dp（OrbVisualDiameter），绝不跟随停止(88dp)/审批(172dp)宽度膨胀。
+            val solidOrbDiameterScaleFor: () -> Float = { orbReturnScale.value }
             // 液桥层里那颗主球的半径倍率：把实心盘身上的**全部**缩放项乘回同一份，
             // 两端半径逐帧相等（收起进度让液桥层跟着弧条形变一起缩）。
             val orbRadiusScaleFor: () -> Float = {
@@ -820,7 +828,7 @@ fun BottomInteractiveBlock(
                     metrics = screenMetrics,
                     blockCenterYDp = blockCenterYDp,
                     morph = collapseMorphFor(),
-                    orbDiameterDp = orbVisualTargetWidth.value * orbDeformFor(),
+                    orbDiameterDp = BottomBarVisualMetrics.OrbVisualDiameter.value * orbReturnScale.value * orbDeformFor(),
                     stripLengthDp = CollapsedStripWidth.value,
                     stripThicknessDp = CollapsedStripHeight.value,
                 )
@@ -829,7 +837,7 @@ fun BottomInteractiveBlock(
             // 尺寸/位移全部在 measure 阶段读：读 state 只失效布局，不推翻组合。
             val hitAreaLayout = Modifier.layout { measurable, _ ->
                 val fraction = collapseFractionFor()
-                val touchWidth = lerpDp(CollapsedStripWidth, capsuleWidth, fraction)
+                val touchWidth = lerpDp(CollapsedStripWidth, Wear.Size.Orb, fraction)
                 val touchHeight = lerpDp(CollapsedStripHeight, Wear.Size.Orb, fraction)
                 val hitWidth = lerpDp(CollapsedStripWidth + Wear.Space.Lg, touchWidth, fraction)
                 val hitHeight = lerpDp(Wear.Size.ChipHeight, touchHeight, fraction)
@@ -1092,17 +1100,26 @@ fun BottomInteractiveBlock(
             } // ← 底栏簇容器（整簇唯一一次纵向位移）到此结束
         } else if (isApproval) {
             // ================= 审批拦截：主机一行滑块，单击=拒绝 / 左滑=放行 =================
-            // 记住入口排在滑轨正下方那 20dp 空档：不抬高底栏、不压缩滑轨，也不碰上方审批文案。
+            // 滑轨测量宽锁定目标弦长，入场/塌缩全走 graphicsLayer 零重排同步退场
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .width(capsuleWidth),
+                    .width(approvalCapsuleWidth)
+                    .graphicsLayer {
+                        val p = approvalRevealAnim.value
+                        val sx = if (isApprovalCollapsing) 0.52f + 0.48f * p else 0.56f + 0.44f * p
+                        val sy = if (isApprovalCollapsing) 0.65f + 0.35f * p else 0.86f + 0.14f * p
+                        scaleX = sx
+                        scaleY = sy
+                        alpha = if (isApprovalCollapsing) (p * 1.15f).coerceIn(0f, 1f) else p
+                        transformOrigin = if (isApprovalCollapsing) TransformOrigin(0.5f, 1f) else TransformOrigin.Center
+                    },
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 ApprovalTrack(
                     modifier = Modifier.fillMaxWidth(),
-                    trackWidth = capsuleWidth,
-                    trackHeight = capsuleHeight,
+                    trackWidth = approvalCapsuleWidth,
+                    trackHeight = ApprovalCapsuleHeight,
                     cooldownSeconds = cooldownSeconds,
                     approvalTone = approvalTone,
                     allowThreshold = approvalAllowThreshold,
@@ -1125,7 +1142,7 @@ fun BottomInteractiveBlock(
             val stopShape = RoundedCornerShape(Wear.Radius.Control)
             Box(
                 modifier = Modifier
-                    .size(capsuleWidth, Wear.Size.Touch)
+                    .size(stopWidth, Wear.Size.Touch)
                     .clip(stopShape)
                     .background(Wear.Palette.Orb)
                     .clickable { onStopClick() },
@@ -1176,8 +1193,14 @@ private fun RememberAndAllowBand(
     val hold = remember { Animatable(0f) }
     val latestAllow by rememberUpdatedState(onRememberAndAllow)
 
+    val bandShape = CircleShape
     Box(
-        modifier = modifier.pointerInput(Unit) {
+        modifier = modifier
+            .padding(vertical = 1.dp)
+            .clip(bandShape)
+            .background(Wear.Palette.SurfaceAlt.copy(alpha = 0.52f))
+            .border(1.dp, Wear.Palette.Border.copy(alpha = 0.45f), bandShape)
+            .pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 // 动画倍速不能改变实际确认时长。移出、多指和系统取消均撤销。
@@ -1369,48 +1392,53 @@ private fun ApprovalTrack(
                 .onGloballyPositioned { coords -> trackPx = coords.size.width.toFloat() },
             contentAlignment = Alignment.Center
         ) {
-            // 着色层：未滑过区该等级的淡调 + 已滑过区 等级色 → 放行绿 的连续插值
+            // 着色层：边界精确落在拇指圆心，圆心两侧完整被白色圆形拇指盖住，消掉左缘竖直切缝
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val p = dragProgress.value
-                val thumbLeftPx = (size.width - thumbSlotPx + insetPx - p * travelPx)
-                    .coerceIn(0f, size.width)
+                val splitX = ApprovalSliderLogic.thumbCenterX(size.width, thumbSlotPx, p)
                 drawRect(
                     color = approvalTone.copy(alpha = ApprovalTrackUnswipedAlpha),
-                    size = Size(thumbLeftPx, size.height)
+                    size = Size(splitX, size.height)
                 )
                 drawRect(
                     color = ApprovalTrackTone.colorOf(approvalTone, p)
                         .copy(alpha = ApprovalTrackSwipedAlpha),
-                    topLeft = Offset(thumbLeftPx, 0f),
-                    size = Size(size.width - thumbLeftPx, size.height)
+                    topLeft = Offset(splitX, 0f),
+                    size = Size(size.width - splitX, size.height)
                 )
             }
 
-            // 文案：锁定倒计时优先；解锁后两个 label 叠在同一位置，随进度交叉淡化
+            // 文案：拖动只经 derivedStateOf 在 50% 临界点切换一次，不在每像素拖动时重组整条滑轨
+            val pastMidpoint by remember {
+                derivedStateOf { dragProgress.value >= ApprovalSliderLogic.LABEL_SWITCH_PROGRESS }
+            }
+            val reachedAllow by remember(allowThreshold) {
+                derivedStateOf { dragProgress.value >= allowThreshold }
+            }
             if (isLocked) {
                 BasicText(
-                    text = stringResource(ApprovalTextRes.sliderLabelResOf(dragProgress.value, isLocked = true)),
+                    text = stringResource(ApprovalTextRes.sliderLabelResOf(0f, isLocked = true)),
                     style = Wear.TextCaption.copy(color = Wear.Palette.Bg),
                     maxLines = 1
                 )
             } else {
                 Box(contentAlignment = Alignment.Center) {
-                    // 只放一个文案，在 50% 处换词：两个 label 叠放交叉淡化会在中途糊成"点放行绝"。
-                    // 颜色渐变由图层的红→绿着色表达，文字保持深色以保证对比度。
                     BasicText(
-                        text = stringResource(ApprovalTextRes.actionLabelResOf(dragProgress.value)),
+                        text = stringResource(ApprovalTextRes.actionLabelResOf(if (pastMidpoint) 1f else 0f)),
                         style = Wear.TextCaption.copy(color = Wear.Palette.Bg),
                         maxLines = 1
                     )
                 }
             }
 
-            // 拇指：白色圆，1.5dp 白描边 + 3dp 阴影把它从着色的滑轨上托起来；锁定时停在右端并显示剩余秒数
+            // 拇指：位移动画走 graphicsLayer { translationX } 零重排，未锁定时显示清晰左滑引导箭 ‹ / 放行对勾 ✓
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .offset { IntOffset(-(dragProgress.value * travelPx).roundToInt(), 0) }
                     .padding(end = ApprovalThumbInset)
+                    .graphicsLayer {
+                        translationX = -(dragProgress.value * travelPx)
+                    }
                     .size(thumbDiameter)
                     .shadow(elevation = 3.dp, shape = CircleShape)
                     .clip(CircleShape)
@@ -1424,6 +1452,42 @@ private fun ApprovalTrack(
                         style = Wear.TextCaption.copy(color = Wear.Palette.Bg),
                         maxLines = 1
                     )
+                } else {
+                    val thumbGlyphColor = if (reachedAllow) Wear.Palette.Success else Wear.Palette.Bg
+                    Canvas(modifier = Modifier.size(12.dp)) {
+                        val strokePx = 1.8.dp.toPx()
+                        if (reachedAllow) {
+                            drawLine(
+                                color = thumbGlyphColor,
+                                start = Offset(size.width * 0.2f, size.height * 0.54f),
+                                end = Offset(size.width * 0.42f, size.height * 0.76f),
+                                strokeWidth = strokePx,
+                                cap = StrokeCap.Round
+                            )
+                            drawLine(
+                                color = thumbGlyphColor,
+                                start = Offset(size.width * 0.42f, size.height * 0.76f),
+                                end = Offset(size.width * 0.82f, size.height * 0.26f),
+                                strokeWidth = strokePx,
+                                cap = StrokeCap.Round
+                            )
+                        } else {
+                            drawLine(
+                                color = thumbGlyphColor,
+                                start = Offset(size.width * 0.62f, size.height * 0.22f),
+                                end = Offset(size.width * 0.30f, size.height * 0.50f),
+                                strokeWidth = strokePx,
+                                cap = StrokeCap.Round
+                            )
+                            drawLine(
+                                color = thumbGlyphColor,
+                                start = Offset(size.width * 0.30f, size.height * 0.50f),
+                                end = Offset(size.width * 0.62f, size.height * 0.78f),
+                                strokeWidth = strokePx,
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
                 }
             }
         }

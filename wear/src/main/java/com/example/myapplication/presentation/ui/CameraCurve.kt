@@ -103,6 +103,45 @@ object CameraCurve {
         return if (targetBelow) distance else -distance
     }
 
+    /**
+     * 聊天/思考实时追焦的带符号目标距离（px）。
+     */
+    fun followDistancePx(
+        viewportHeightPx: Int,
+        safeTopPx: Int,
+        safeBottomPx: Int,
+        totalItemsCount: Int,
+        lastVisibleIndex: Int?,
+        lastBottomPx: Int?,
+        lastTopPx: Int?,
+        promptTopPx: Int?,
+        promptVisible: Boolean,
+        canScrollForward: Boolean,
+        canScrollBackward: Boolean,
+    ): Int {
+        if (lastVisibleIndex == null || lastBottomPx == null) return 0
+        if (lastVisibleIndex < totalItemsCount - 1) return if (canScrollForward) viewportHeightPx else 0
+        val safeBottomLimit = viewportHeightPx - safeBottomPx
+        val overflow = (lastBottomPx - safeBottomLimit).coerceAtLeast(0)
+        val promptGap = if (promptVisible && promptTopPx != null) promptTopPx - safeTopPx else 0
+        val forward = maxOf(promptGap, overflow)
+        if (forward > 0 && canScrollForward) return forward
+        if (overflow == 0 && canScrollBackward) {
+            val slack = (safeBottomLimit - lastBottomPx).coerceAtLeast(0)
+            if (slack > 0) {
+                val hiddenTop = when {
+                    promptVisible && promptTopPx != null && promptTopPx < safeTopPx ->
+                        safeTopPx - promptTopPx
+                    !promptVisible && lastTopPx != null ->
+                        (safeTopPx - lastTopPx).coerceAtLeast(0) + safeTopPx
+                    else -> 0
+                }
+                if (hiddenTop > 0) return -minOf(hiddenTop, slack)
+            }
+        }
+        return 0
+    }
+
     // ---------------------------------------------------------------------
     // 底栏形变 → 可读区变化：按钮长成完整主键、扁审批条、还是收成贴底弧条，
     // 它遮住的屏幕底部高度完全不同。镜头必须知道这件事，否则"按钮在变形、

@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -131,8 +132,8 @@ internal const val DOT_RADIUS_BUCKETS = 5
 internal const val DOT_GROUPS_PER_CATEGORY = DOT_ALPHA_BUCKETS * DOT_RADIUS_BUCKETS
 internal const val DOT_GROUP_COUNT = DOT_CATEGORY_COUNT * DOT_GROUPS_PER_CATEGORY
 
-/** 空闲纯呼吸时呼吸相位的量化步数：1/24 步长，约 2800ms/24 ≈ 117ms 一档。 */
-internal const val IDLE_BREATH_STEPS = 24
+/** 空闲纯呼吸时呼吸相位的量化步数：1/14 步长，约 2800ms/14 ≈ 200ms 一档，降低表端低频无效重绘。 */
+internal const val IDLE_BREATH_STEPS = 14
 
 /** alpha(0~1) → 量化桶号。NaN / 越界一律收敛到合法桶，绝不逸出 [0, DOT_ALPHA_BUCKETS)。 */
 internal fun dotAlphaBucket(alpha: Float): Int =
@@ -463,7 +464,7 @@ fun UnifiedMatrixCanvas(
             googleDotShockColor(accent).toArgb() and 0x00FFFFFF
         }
 
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        Canvas(modifier = Modifier.fillMaxSize().graphicsLayer {}) {
             val count = grid.count
             if (count == 0) return@Canvas
 

@@ -26,7 +26,9 @@ import androidx.compose.runtime.LaunchedEffect
 import com.example.myapplication.presentation.ui.settings.LocalAnimationsEnabled
 import com.example.myapplication.presentation.ui.settings.motionSpec
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -129,9 +131,9 @@ private const val ApprovalScrimAlpha = 0.22f
 private const val ApprovalHaloCenterAlpha = 0.82f
 private val ApprovalHaloRadius = 150.dp
 
-/** 文案入场：每块从 +48dp 浮上来并淡入，四块依次错开 60ms（标题 → 调用 → 改动 → 最坏情况）。 */
-private val ApprovalTextFloatDistance = 48.dp
-private const val ApprovalTextStaggerMs = 60L
+/** 文案入场：每块从 +20dp 浮上来并淡入，依次错开 28ms，与底栏滑轨同拍到位。 */
+private val ApprovalTextFloatDistance = 20.dp
+private const val ApprovalTextStaggerMs = 28L
 
 /** 危险条：3 段 32×8dp，按等级点亮。条高与 [ApprovalBandMetrics.HEADER_BARS_DP] 同源。 */
 private val ApprovalBarWidth = 32.dp
@@ -382,13 +384,22 @@ internal fun ApprovalFloatingLayer(
         label = "approvalScrimAlpha"
     )
 
-    val level = risk?.aiRiskLevel ?: RiskLevel.MEDIUM
+    var latchedToolName by remember { mutableStateOf(toolName) }
+    var latchedRisk by remember { mutableStateOf(risk) }
+    if (visible && (toolName.isNotEmpty() || risk != null)) {
+        latchedToolName = toolName
+        latchedRisk = risk
+    }
+    val activeToolName = if (visible) toolName else latchedToolName
+    val activeRisk = if (visible) risk else latchedRisk
+
+    val level = activeRisk?.aiRiskLevel ?: RiskLevel.MEDIUM
     val accent = ApprovalTone.accentOf(level)
-    val toolMeta = ToolVisualMeta.resolve(toolName)
+    val toolMeta = ToolVisualMeta.resolve(activeToolName)
     val toolDisplayName = toolMeta.displayNameRes?.let { stringResource(it) } ?: toolMeta.toolName
-    val whatItDoes = risk?.whatItDoes.orEmpty()
-    val worstCase = risk?.worstCase.orEmpty()
-    val commandText = risk?.commandText.orEmpty()
+    val whatItDoes = activeRisk?.whatItDoes.orEmpty()
+    val worstCase = activeRisk?.worstCase.orEmpty()
+    val commandText = activeRisk?.commandText.orEmpty()
     // 屏幕度量只取一次：文案宽与分带计划必须来自同一份实测值（两个 rememberScreenMetrics 也行，但没必要）
     val screenMetrics = rememberScreenMetrics()
     // 分带计划：宽档 = 原来的 58/88/46；紧凑档 = 压缩固定头 + 命令行独立槽位（见 ApprovalCompactLayout）
@@ -400,26 +411,26 @@ internal fun ApprovalFloatingLayer(
         fontSize = Wear.TextCaption.fontSize,
         lineHeight = Wear.TextCaption.lineHeight
     )
+    val commandStyle = Wear.TextMono.copy(
+        color = Wear.Palette.TextPrimary,
+        textAlign = TextAlign.Center
+    )
     val centeredBody = bodyStyle.copy(textAlign = TextAlign.Center)
     val worstCaseStyle = bodyStyle.copy(color = Wear.Palette.Danger)
     val centeredWorstCase = worstCaseStyle.copy(textAlign = TextAlign.Center)
+    val commandInSlot = layoutPlan.commandSlotHeightDp > 0f && commandText.isNotBlank()
 
     // 整层不透明度：与压暗层同一条曲线，常驻组合（= 提前预合成）靠它显隐。
-    // 原来用 AnimatedVisibility：visible 变 true 的那一帧才开始建这棵子树，
-    // "组合 + 布局 + 建径向渐变画刷"三笔成本全压在首帧上，真表上就是一次轻微闪切。
-    // 现在整层一直挂在这棵树里，切换那一帧不再有组合与布局开销；不可见时 alpha 为 0，绘制整体跳过。
     val layerAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = motionSpec(animationsEnabled, Wear.Motion.quick()),
         label = "approvalLayerAlpha"
     )
+    val semanticsPresent = visible || layerAlpha > 0.01f
 
-    // 内容带的滚动位置：三块正文比带子高时钉在底部 —— 「最坏情况」永远紧贴滑轨上方那 12dp 间隙可见，
-    // 用户不必先猜"要不要滚一下才能看到最坏后果"。固定头不在这条滚动线上，钉底也裁不到标题。
-    // 内容变短（maxValue 变化）时自动重新钉一次。
     val contentScroll = rememberScrollState()
-    LaunchedEffect(contentScroll.maxValue) {
-        contentScroll.scrollTo(contentScroll.maxValue)
+    LaunchedEffect(contentScroll.maxValue, commandInSlot) {
+        contentScroll.scrollTo(if (commandInSlot) 0 else contentScroll.maxValue)
     }
 
     ApprovalModalHost(
@@ -430,8 +441,8 @@ internal fun ApprovalFloatingLayer(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = layerAlpha }
-                // 透明度只影响绘制。隐藏时还要移除语义和下方两个滚动节点。
-                .then(if (visible) Modifier else Modifier.clearAndSetSemantics { })
+                // 透明度只影响绘制。彻底隐去后移除语义和下方两个滚动节点；退场淡出中保留当前锁存语义。
+                .then(if (semanticsPresent) Modifier else Modifier.clearAndSetSemantics { })
         ) {
         Box(
             modifier = Modifier
@@ -444,6 +455,22 @@ internal fun ApprovalFloatingLayer(
                     .fillMaxSize()
                     .background(Wear.Palette.Bg.copy(alpha = scrimAlpha))
             )
+            // 径向暗晕铺满全屏层：位于底部预留区裁切之外，150dp 处归零透明，不在 104dp 处切出水平硬边。
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val halo = Brush.radialGradient(
+                            0.0f to Wear.Palette.Bg.copy(alpha = 0.86f),
+                            0.62f to Wear.Palette.Bg.copy(alpha = 0.72f),
+                            0.86f to accent.copy(alpha = 0.08f),
+                            1.0f to Color.Transparent,
+                            center = Offset(size.width / 2f, size.height * 0.42f),
+                            radius = ApprovalHaloRadius.toPx()
+                        )
+                        onDrawBehind { drawRect(brush = halo) }
+                    }
+            )
             // 分带容器：底边钉在滑轨上方 [ApprovalBandMetrics.CONTENT_TO_TRACK_GAP_DP]。
             // 里面只有两条兄弟带：固定头 + 可滚动内容带；头高从内容带里扣（见 ApprovalBandMetrics 的守恒式）。
             Box(
@@ -452,23 +479,6 @@ internal fun ApprovalFloatingLayer(
                     .padding(bottom = ApprovalContentBandReserve),
                 contentAlignment = Alignment.Center
             ) {
-                // 径向暗晕：中心浓、150dp 处已透明，没有边界没有轮廓，文字像从背景里浮出来。
-                // 画刷交给 drawWithCache：只在尺寸变化时重建，渐显那几帧不再每帧新建一个 Brush。
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .drawWithCache {
-                            val halo = Brush.radialGradient(
-                                colors = listOf(
-                                    Wear.Palette.Bg.copy(alpha = ApprovalHaloCenterAlpha),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width / 2f, size.height / 2f),
-                                radius = ApprovalHaloRadius.toPx()
-                            )
-                            onDrawBehind { drawRect(brush = halo) }
-                        }
-                )
                 // 文案宽：屏宽 × 0.80，夹在 [148, 190] —— 全部由唯一真源算（ApprovalTextWidth 是同值上限）
                 val safeApprovalWidth = screenMetrics.approvalTextWidthDp
                     .coerceAtMost(ApprovalTextWidth.value).dp
@@ -492,24 +502,20 @@ internal fun ApprovalFloatingLayer(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                // 上 8dp 圆屏留白（y<12dp 处弦长比标题窄），下 10dp 是到内容带的间距：
-                                // 两段都算进 [ApprovalBandMetrics.HEADER_HEIGHT_DP]，内容带高度已扣掉
                                 .padding(
                                     top = ApprovalBandMetrics.HEADER_TOP_PAD_DP.dp,
-                                    bottom = ApprovalTextBlockGap
+                                    bottom = if (layoutPlan.showsRiskBars) ApprovalTextBlockGap else Wear.Space.Xs
                                 ),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(Wear.Space.Sm)
+                            verticalArrangement = Arrangement.spacedBy(
+                                if (layoutPlan.showsRiskBars) Wear.Space.Sm else 3.dp
+                            )
                         ) {
                             BasicText(
                                 text = stringResource(ApprovalTextRes.headlineResOf(level)),
                                 style = Wear.TextTitle.copy(color = accent),
                                 maxLines = 1
                             )
-                            // 紧凑档不画危险条：192dp 圆屏在标题行（y≈11..32dp）的弦长只有 89..128dp，
-                            // 而「高风险操作」18sp 本身占 90dp —— 3 段危险条横排 106dp 放不进这一行，
-                            // 它现在是单独一行 8dp 加 8dp 间距（共 16dp）。这 16dp 在紧凑档让给命令行槽位；
-                            // 风险等级仍由标题文案 + 标题强调色 + 滑轨着色三处表达（见 ApprovalLayoutPlan）。
                             if (layoutPlan.showsRiskBars) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                     repeat(3) { index ->
@@ -517,6 +523,21 @@ internal fun ApprovalFloatingLayer(
                                             modifier = Modifier
                                                 .size(ApprovalBarWidth, ApprovalBarHeight)
                                                 .clip(RoundedCornerShape(Wear.Space.Xs))
+                                                .background(
+                                                    if (index < riskBarsLit(level)) accent
+                                                    else Wear.Palette.Border.copy(alpha = 0.45f)
+                                                )
+                                        )
+                                    }
+                                }
+                            } else {
+                                // 紧凑档（192dp）在原 42dp 头高内嵌 3 段微晶风险刻度点，不挤占命令行高度
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    repeat(3) { index ->
+                                        Box(
+                                            modifier = Modifier
+                                                .size(18.dp, 3.dp)
+                                                .clip(RoundedCornerShape(Wear.Radius.Pill))
                                                 .background(
                                                     if (index < riskBarsLit(level)) accent
                                                     else Wear.Palette.Border.copy(alpha = 0.45f)
@@ -534,11 +555,12 @@ internal fun ApprovalFloatingLayer(
                     if (layoutPlan.commandSlotHeightDp > 0f) {
                         val commandScroll = rememberScrollState()
                         FloatingApprovalText(
-                            slot = 2,
+                            slot = 1,
                             visible = visible,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(layoutPlan.commandSlotHeightDp.dp)
+                                .padding(bottom = 2.dp)
                                 .drawWithCache {
                                     val maskHeightPx = ApprovalCommandOverflowMaskHeight.toPx()
                                     val mask = Brush.verticalGradient(
@@ -570,10 +592,10 @@ internal fun ApprovalFloatingLayer(
                                 text = approvalParagraph(
                                     stringResource(R.string.wearchat_approval_label_command),
                                     commandText,
-                                    centeredBody,
+                                    commandStyle,
                                     Wear.TextCaption
                                 ),
-                                style = centeredBody,
+                                style = commandStyle,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .then(if (visible) Modifier.verticalScroll(commandScroll) else Modifier)
@@ -597,10 +619,9 @@ internal fun ApprovalFloatingLayer(
                             .drawWithCache {
                                 val maskHeightPx = ApprovalTopMaskHeight.toPx()
                                 val mask = Brush.verticalGradient(
-                                    colors = listOf(
-                                        Wear.Palette.Bg,
-                                        Wear.Palette.Bg.copy(alpha = 0f)
-                                    ),
+                                    0.0f to Wear.Palette.Bg,
+                                    0.45f to Wear.Palette.Bg.copy(alpha = 0.35f),
+                                    1.0f to Wear.Palette.Bg.copy(alpha = 0f),
                                     startY = 0f,
                                     endY = maskHeightPx
                                 )
@@ -621,55 +642,76 @@ internal fun ApprovalFloatingLayer(
                         verticalArrangement = Arrangement.spacedBy(ApprovalTextBlockGap),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        // 块二：调用了什么（工具显示名，无 emoji）
-                        FloatingApprovalText(slot = 1, visible = visible) {
-                            BasicText(
-                                text = approvalParagraph(
-                                    stringResource(R.string.wearchat_approval_label_call),
-                                    toolDisplayName,
-                                    centeredBody,
-                                    Wear.TextCaption
-                                ),
-                                style = centeredBody
-                            )
-                        }
-
-                        // 块三：特权工具直接展示命令原文（审批的依据就是这条命令），其余工具展示"改动了什么"。
-                        // 紧凑档的命令原文已经升级成上面的独立槽位（永远可见），这里就不再重复一遍 ——
-                        // 否则同一段文字既在被切的滚动带里、又在槽位里，"改动"那块还挤不进 30dp 的带子。
-                        val commandInSlot = layoutPlan.commandSlotHeightDp > 0f && commandText.isNotBlank()
                         val blockThreeLabelRes = if (commandText.isNotBlank()) {
                             R.string.wearchat_approval_label_command
                         } else {
                             R.string.wearchat_approval_label_change
                         }
                         val blockThreeText = if (commandText.isNotBlank()) commandText else whatItDoes
-                        if (!commandInSlot && blockThreeText.isNotBlank()) {
-                            FloatingApprovalText(slot = 2, visible = visible) {
+
+                        if (commandInSlot) {
+                            // 紧凑档有独立命令槽时：最坏情况优先置顶（scroll=0，不被顶缘遮罩压暗），调用工具紧随其后可滚查看
+                            if (worstCase.isNotBlank()) {
+                                FloatingApprovalText(slot = 2, visible = visible) {
+                                    BasicText(
+                                        text = approvalParagraph(
+                                            stringResource(R.string.wearchat_approval_label_worst_case),
+                                            worstCase,
+                                            centeredWorstCase,
+                                            Wear.TextCaption
+                                        ),
+                                        style = centeredWorstCase
+                                    )
+                                }
+                            }
+                            FloatingApprovalText(slot = 3, visible = visible) {
                                 BasicText(
                                     text = approvalParagraph(
-                                        stringResource(blockThreeLabelRes),
-                                        blockThreeText,
+                                        stringResource(R.string.wearchat_approval_label_call),
+                                        toolDisplayName,
                                         centeredBody,
                                         Wear.TextCaption
                                     ),
                                     style = centeredBody
                                 )
                             }
-                        }
-
-                        // 块四：最坏情况（空文案整块不占位）
-                        if (worstCase.isNotBlank()) {
-                            FloatingApprovalText(slot = 3, visible = visible) {
+                        } else {
+                            FloatingApprovalText(slot = 1, visible = visible) {
                                 BasicText(
                                     text = approvalParagraph(
-                                        stringResource(R.string.wearchat_approval_label_worst_case),
-                                        worstCase,
-                                        centeredWorstCase,
+                                        stringResource(R.string.wearchat_approval_label_call),
+                                        toolDisplayName,
+                                        centeredBody,
                                         Wear.TextCaption
                                     ),
-                                    style = centeredWorstCase
+                                    style = centeredBody
                                 )
+                            }
+                            if (blockThreeText.isNotBlank()) {
+                                FloatingApprovalText(slot = 2, visible = visible) {
+                                    BasicText(
+                                        text = approvalParagraph(
+                                            stringResource(blockThreeLabelRes),
+                                            blockThreeText,
+                                            centeredBody,
+                                            Wear.TextCaption
+                                        ),
+                                        style = centeredBody
+                                    )
+                                }
+                            }
+                            if (worstCase.isNotBlank()) {
+                                FloatingApprovalText(slot = 3, visible = visible) {
+                                    BasicText(
+                                        text = approvalParagraph(
+                                            stringResource(R.string.wearchat_approval_label_worst_case),
+                                            worstCase,
+                                            centeredWorstCase,
+                                            Wear.TextCaption
+                                        ),
+                                        style = centeredWorstCase
+                                    )
+                                }
                             }
                         }
                     }

@@ -23,8 +23,8 @@ const val SESSION_SAVE_FAILED_HINT = "会话没能写入本机，重启后可能
 /** 瞬时提示可见时长。 */
 const val NOTICE_VISIBLE_MS = 2600L
 
-/** 放行塌缩动画时长：动画走完才把结论交回 Agent。 */
-const val ApprovalCollapseDurationMs = 220
+/** 放行塌缩动画时长：轻快收拢后立即交回结论并开始执行。 */
+const val ApprovalCollapseDurationMs = 150
 
 /** 审批挂起项：文案浮层与底栏滑轨共用同一份风险评估。 */
 data class PendingApproval(

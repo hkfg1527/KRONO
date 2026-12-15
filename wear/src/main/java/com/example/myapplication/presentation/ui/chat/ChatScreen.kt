@@ -225,10 +225,11 @@ fun ChatScreen(
 
     val isApprovalFocus = state.isApprovalFocus
 
-    // 列表退场渐变：审批态 1f -> 35%，与遮罩同一条 180ms 曲线，不做硬切
+    // 列表退场渐变：放行塌缩开始时同步恢复背景对话列表可见度，消除塌缩结束后的黑屏断层
+    val approvalBackdropActive = isApprovalFocus && !state.isApprovalCollapsing
     val listAlpha by animateFloatAsState(
-        targetValue = if (isApprovalFocus) ApprovalListAlpha else 1f,
-        animationSpec = Wear.Motion.base(),
+        targetValue = if (approvalBackdropActive) ApprovalListAlpha else 1f,
+        animationSpec = if (approvalBackdropActive) Wear.Motion.base() else Wear.Motion.quick(),
         label = "conversationListAlpha"
     )
 
@@ -594,38 +595,57 @@ fun ChatScreen(
 
         fun distance(): Int {
             if (touchingList.value || userScrolledAway || blockedNow ||
-                listState.isScrollInProgress || !listState.canScrollForward) return 0
+                listState.isScrollInProgress) return 0
             val info = listState.layoutInfo
             val last = info.visibleItems.lastOrNull() ?: return 0
             if (info.totalItemsCount != itemCountNow) return 0
-            if (last.index < itemCountNow - 1) return info.viewportSize.height
-            val promptTop = info.visibleItems.firstOrNull { it.index == promptIndex }?.offset ?: safeTopPx
-            val overflow = ConversationFollowPolicy.tailDelta(
-                last.offset + last.transformedHeight, info.viewportSize.height - safeBottomPx, paused = false
+            val promptItem = info.visibleItems.firstOrNull { it.index == promptIndex }
+            return CameraCurve.followDistancePx(
+                viewportHeightPx = info.viewportSize.height,
+                safeTopPx = safeTopPx,
+                safeBottomPx = safeBottomPx,
+                totalItemsCount = itemCountNow,
+                lastVisibleIndex = last.index,
+                lastBottomPx = last.offset + last.transformedHeight,
+                lastTopPx = last.offset,
+                promptTopPx = promptItem?.offset,
+                promptVisible = promptItem != null,
+                canScrollForward = listState.canScrollForward,
+                canScrollBackward = listState.canScrollBackward,
             )
-            return maxOf(promptTop - safeTopPx, overflow)
         }
 
-        // 距离为零时只等待布局变化，不空跑帧循环。每帧重新测量，避免按旧卡片高度多滚一截。
+        // 距离落入死区时只等待布局变化，不空跑帧循环；支持思考折叠后反向平滑拉回并首帧立即推进
         val deadZonePx = 2f
         var speed = 0f
         snapshotFlow { distance() to settled.value }.first { (gap, done) ->
-            if (gap > deadZonePx) {
+            if (abs(gap) > deadZonePx) {
                 val lastVisible = listState.layoutInfo.visibleItems.lastOrNull()?.index ?: promptIndex
-                if (lastVisible < promptIndex - 1) {
+                if (gap > 0 && lastVisible < promptIndex - 1) {
                     // 从很早的历史主动发新消息时跳过屏外部分，只播放最后一屏。
                     listState.requestScrollToItem(promptIndex)
                 }
-                var previous = withFrameNanos { it }
+                var previousNanos = System.nanoTime()
+                var firstStep = true
                 while (true) {
-                    val frame = withFrameNanos { it }
+                    val dt: Float
+                    if (firstStep) {
+                        firstStep = false
+                        dt = 0.016f
+                    } else {
+                        val frame = withFrameNanos { it }
+                        dt = ((frame - previousNanos) / 1_000_000_000f).coerceIn(0.001f, 0.04f)
+                        previousNanos = frame
+                    }
                     val remaining = distance().toFloat()
-                    if (remaining <= deadZonePx) break
-                    val dt = ((frame - previous) / 1_000_000_000f).coerceIn(0.001f, 0.04f)
-                    previous = frame
+                    if (abs(remaining) <= deadZonePx) break
+                    if (speed == 0f && executingNow && remaining > deadZonePx) {
+                        speed = minOf(CameraCurve.targetSpeed(remaining) * 0.55f, 480f)
+                    }
                     speed = CameraCurve.nextSpeed(speed, CameraCurve.targetSpeed(remaining), dt)
                     val step = if (animationsEnabled) CameraCurve.stepPx(speed, dt, remaining) else remaining
-                    if (listState.dispatchRawDelta(step) <= 0f) break
+                    val consumed = listState.dispatchRawDelta(step)
+                    if (consumed == 0f || (step > 0f && consumed < 0f) || (step < 0f && consumed > 0f)) break
                 }
             } else {
                 speed = 0f
@@ -698,7 +718,9 @@ fun ChatScreen(
         // 审批期间点阵直接让位成纯色底，把首帧的绘制预算全部留给遮罩，弹出不再卡一下。
         // 点阵常驻：滚动期间不再冻结。曾试过 isScrollInProgress 门控，实测 janky 只从
         // 69.8% 降到 66.3%（收益边际），但滚动时背景突然静止再接上，观感比省下的那点帧更差。
-        if (animationsEnabled && !isApprovalFocus) {
+        // 点阵保持常驻：由 ApprovalFloatingLayer 0.22 轻压暗与 150dp 径向暗晕衔接，
+        // 避免进出审批两次重建点阵网格与缓冲，同时恢复红瀑与拖动转绿反馈。
+        if (animationsEnabled) {
             ChatMatrix(
                 approval = state.agentState.approvalVisualState,
                 thinking = state.isThinkingActive,
@@ -845,6 +867,7 @@ fun ChatScreen(
             onSwipeUpSettings = {
                 onOpenSettings() // 阻尼跟手上滑进入设置
             },
+            isApprovalCollapsing = state.isApprovalCollapsing,
             onApprovalProgress = { viewModel.onApprovalProgress(it) },
             // 滑块着色跟着审批等级走：低风险绿、中度黄、重度黄红、致命红，滑到底仍是绿
             approvalTone = ApprovalTone.accentOf(

@@ -56,4 +56,11 @@ object ApprovalSliderLogic {
     fun isRejectTap(totalDxPx: Float, totalDyPx: Float, slopPx: Float = TAP_SLOP_PX): Boolean =
         abs(totalDxPx) <= slopPx && abs(totalDyPx) <= slopPx
 
+    /** 滑轨着色边界 x（px）：锚在拇指圆心处，避免圆边上下外露竖直切缝。 */
+    fun thumbCenterX(trackWidthPx: Float, thumbSlotPx: Float, progress: Float): Float {
+        val travelPx = (trackWidthPx - thumbSlotPx).coerceAtLeast(0f)
+        val p = progress.coerceIn(0f, 1f)
+        return (trackWidthPx - thumbSlotPx / 2f - p * travelPx).coerceIn(0f, trackWidthPx)
+    }
+
 }
