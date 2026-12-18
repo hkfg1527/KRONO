@@ -1,106 +1,80 @@
-# Built application files
-*.apk
-*.aar
-*.ap_
-*.aab
-
-# Files for the ART/Dalvik VM
-*.dex
-
-# Java class files
-*.class
-
-# Generated files
+# Build output and local Android tooling
+.gradle/
+.kotlin/
+build/
 bin/
 gen/
 out/
-build/
-*/build/
-
-# Gradle files
-.gradle/
-build/
-
-# Local configuration file (sdk.dir, API keys, etc.)
+*.class
+*.dex
+*.apk
+*.aab
+*.aar
+*.ap_
+*.apks
+*.idsig
 local.properties
-/local.properties
 
-# Release signing material (never commit)
-release.keystore
+# Signing material and local credentials
 keystore.properties
-*.jks
 *.keystore
+*.jks
+*.p12
+*.pfx
+*.key
+*.pem
+.env
+.env.*
 
-# Log files
-*.log
-
-# Android Studio Navigation editor temp files
-.navigation/
-
-# Android Studio captures folder
-captures/
-
-# IntelliJ IDEA
-*.iml
+# IDE and OS state
 .idea/
 .idea
+*.iml
 misc.xml
 deploymentTargetDropDown.xml
 render.experimental.xml
-
-# Kotlin
-.kotlin/
-
-# OS specific
+.navigation/
+captures/
 .DS_Store
 Thumbs.db
+%SystemDrive%/
+.local/
 
-# Media & Scratch Files
+# Private engineering notes, automation and device evidence
+docs/
+tools/
+AGENTS.md
+.dsh-shots/
+_ui_review/
+_homepage/
+CRITIQUE_AND_RETROSPECTIVE.md
+watch_preview.html
+_*.py
+_*.ps1
+_eta_strings.txt
 *.png
 *.mp4
+*.webm
+*.mov
+*.jpg
+*.jpeg
+
+# The Android clock and calendar packages contain versioned Kotlin sources.
+!wear/src/main/java/com/example/myapplication/agent/tools/
+!wear/src/test/java/com/example/myapplication/agent/tools/
+wear/src/main/java/com/example/myapplication/agent/tools/*
+wear/src/test/java/com/example/myapplication/agent/tools/*
+!wear/src/main/java/com/example/myapplication/agent/tools/*.kt
+!wear/src/test/java/com/example/myapplication/agent/tools/*.kt
+
+# Temporary files and diagnostics
+build-logs/
+build_out.txt
+compile_out.txt
+*.log
 *.bak
 *.tmp
 *.swp
 *.patch
 *.diff
-watch_preview.html
-
-# local scratch (agents/screenshots/scripts)
-_ui_review/
-_*.py
-_*.ps1
-_eta_strings.txt
-# docs: 只有面向使用者的文档进仓库；工作草稿与真机取证留在本地
-docs/device/
-docs/eta-settings-audit.md
-docs/eta-settings-summary.md
-docs/HANDOFF-1.0.md
-docs/STATUS-*.md
-docs/P5-UI-REDESIGN.md
-docs/SESSION-STATE.md
-docs/HANDOFF-K3.md
-# 本地截图（真机取证），不入库
-.dsh-shots/
-docs/keycheck.sh
-docs/netcheck.sh
-CRITIQUE_AND_RETROSPECTIVE.md
-_homepage/
-build_out.txt
-
-# 参考物料（APK 与资源转储）只在本地留存，不入库
-docs/ref/*.apk
-docs/ref/*.txt
-
-# Local build logs (never commit)
-build-logs/
-
-# 误入库的系统文件与本地状态（2026-12-07 清理）
-%SystemDrive%/
-.local/
-compile_out.txt
-
-# 公开仓库只放软件本身（2026-12-13）：工程文档、开发脚本、AI 协作规则只留本地
-docs/
-tools/
-AGENTS.md
 

@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        这个仓库的核心目的就是收集反馈。批评同样是有效反馈，不需要客气。
+        请描述一个具体的腕上使用场景。涉及权限时，请说明哪些操作需要你确认。
   - type: dropdown
     id: area
     attributes:
@@ -38,4 +38,4 @@ body:
     id: extra
     attributes:
       label: 补充说明
-      description: 截图、参考实现、相关 Issue 链接
+      description: 可提供参考实现、验收方法或相关 Issue。请勿附带私密信息。

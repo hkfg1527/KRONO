@@ -1,57 +1,48 @@
 name: 设备兼容性 / 运行问题
-description: 装不上、闪退、功能异常——请附设备与日志
+description: 安装失败、崩溃、显示或工具调用异常
 title: "[Bug] "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
-      value: |
-        感谢反馈。本项目**只在一台设备上验证过**，你的报告是判断能否移植的唯一依据。
-        请尽量填全，尤其是系统版本和日志。
+      value: 请勿粘贴完整日志、密钥、访问码、设备序列号或真实对话。
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本与来源
+      placeholder: 例如 4.0.0 (371) 官方发布包，或自行构建的提交号
+    validations:
+      required: true
   - type: input
     id: device
     attributes:
-      label: 手表型号
-      placeholder: 例如 TicWatch Pro 5 / OPPO Watch 3 / 小米手表 S3
+      label: 手表型号或模拟器规格
+      placeholder: 例如 TicWatch Pro 5，圆屏 233dp
     validations:
       required: true
   - type: input
     id: sdk
     attributes:
-      label: 系统版本（API Level）
-      description: 手表连上电脑后执行 adb shell getprop ro.build.version.sdk
-      placeholder: 例如 33
+      label: 系统版本
+      description: 请填写 Wear OS 版本或 Android API 级别
     validations:
       required: true
-  - type: dropdown
-    id: build
+  - type: textarea
+    id: steps
     attributes:
-      label: 使用的安装包
-      options:
-        - 主包 WristAgent-0.01.apk（minSdk 33）
-        - 实验包 WristAgent-0.01-compat-api30.apk（minSdk 30）
-        - 自己从源码构建
+      label: 如何复现
+      description: 从哪个界面开始，做了哪些操作，能否重复出现？如涉及权限，请说明使用普通模式、Shizuku 还是 Root。
     validations:
       required: true
   - type: textarea
     id: what
     attributes:
-      label: 具体现象
-      description: 是装不上、启动闪退、还是某个功能不对？
+      label: 预期与实际结果
     validations:
       required: true
   - type: textarea
     id: logcat
     attributes:
-      label: 日志片段
-      description: |
-        崩溃请附：adb logcat -d | grep -E "FATAL|AndroidRuntime"
-        安装失败请附：adb install 的完整输出
+      label: 已脱敏的错误片段（可选）
+      description: 只提供与故障相关的异常和错误码。请先移除隐私内容。
       render: shell
-  - type: checkboxes
-    id: ack
-    attributes:
-      label: 确认
-      options:
-        - label: 我已阅读 README 的设备支持说明，了解这是测试版本
-          required: true

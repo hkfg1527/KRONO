@@ -1,37 +1,41 @@
-# 参与
+# 参与 Wrist Agent
 
-## 先读这个
+[回到使用说明](README.md) · [报告问题或提建议](https://github.com/hkfg1527/wristagent/issues/new/choose) · [查看 CI](.github/workflows/android.yml)
 
-这是一个 **0.01 内部测试版**仓库，用于早期验证与讨论。功能、交互和数据结构的变动频率很高，请按"原型"预期它。
+较大的功能或交互调整请先开 Issue 说明使用场景。报告问题时给出设备、系统 API、应用版本、操作步骤、预期和实际结果。日志只保留必要的错误行，移除密钥、地址、访问码、设备标识和对话内容。
 
-提交之前请先开 Issue 说明意图，避免方向不符或重复劳动。
+## 从哪里读源码
 
-## 报告问题
+项目只有一个应用模块 [wear](wear)。应用 ID 为 `dev.ghr.wristagent`，Kotlin 命名空间为 `com.example.myapplication`。不要按应用 ID 推断源码包路径。
 
-- 设备兼容性问题请用「设备兼容性 / 运行问题」模板，**必须**附手表型号与 API Level
-- 崩溃请附 `adb logcat -d | grep -E "FATAL|AndroidRuntime"` 的输出
-- 安装失败请附 `adb install` 的完整输出
+| 关注点 | 入口 | 检查重点 |
+| --- | --- | --- |
+| 对话与流式响应 | [ChatViewModel](wear/src/main/java/com/example/myapplication/presentation/ChatViewModel.kt) → [AgentDispatcher](wear/src/main/java/com/example/myapplication/agent/AgentDispatcher.kt) | 停止、异常、审批和会话切换 |
+| 工具与权限 | [AgentToolRegistry](wear/src/main/java/com/example/myapplication/agent/AgentToolRegistry.kt) · [特权执行](wear/src/main/java/com/example/myapplication/agent/privilege) · [MCP](wear/src/main/java/com/example/myapplication/agent/mcp) | 工具声明、参数校验、拒绝时无副作用、超时与结果边界 |
+| 圆屏与设置 | [界面](wear/src/main/java/com/example/myapplication/presentation/ui) · [设置](wear/src/main/java/com/example/myapplication/presentation/ui/settings) · [资源](wear/src/main/res) | 两种外观、中英文、持久化、最小圆屏和表冠 |
+| 网页控制台 | [服务端](wear/src/main/java/com/example/myapplication/agent/remote) · [前端](wear/src/main/assets/console) | 字段一致性、鉴权和脱敏导出 |
+| 构建与验证 | [模块配置](wear/build.gradle.kts) · [依赖版本](gradle/libs.versions.toml) · [单元测试](wear/src/test/java/com/example/myapplication) | 版本、权限、依赖大小和回归范围 |
 
-## 提交代码
+## 构建和测试
 
-```bash
-./gradlew :wear:testDebugUnitTest    # 单元测试必须全绿
-./gradlew :wear:assembleRelease      # 构建通过
-```
+公开仓库新克隆需准备 JDK 17、Android SDK Platform 37、相应 Build Tools 和可用的依赖下载环境。设置 SDK 路径后在根目录使用 Gradle Wrapper。Windows 下的入口为 `.\gradlew.bat`，Linux 或 macOS 可用 `sh ./gradlew`。共用工作区请沿用已有的串行构建入口。
 
-约定：
+| 任务 | Gradle 参数 |
+| --- | --- |
+| 指定测试 | `:wear:testDebugUnitTest --tests "*.SettingsSpecTest" --console=plain` |
+| 全量 JVM 和 Robolectric 测试 | `:wear:testDebugUnitTest --console=plain` |
+| 验证优化构建 | `:wear:assembleRelease --console=plain` |
 
-- 提交信息用 Conventional Commits（`fix:` / `feat:` / `perf:` / `docs:` / `build:`），不写 emoji
-- 提交信息说明"为什么"，不要复述"改了什么"
-- 新逻辑要有测试；纯样式、配置、文档改动可豁免
-- 不要提交任何密钥：`keystore.properties`、`release.keystore`、`local.properties` 均已在 `.gitignore` 中
+先完成指定用例，再跑相关守卫和全量测试。HTML 报告在 `wear/build/reports/tests/testDebugUnitTest/index.html`，XML 在 `wear/build/test-results/testDebugUnitTest/`。按类筛选后报告可能只含选中的用例。Android CI 运行单元测试，真机兼容性和正式签名要另外验证。
 
-## 不要做的事
+**签名注意事项**　缺少正式签名配置时，Release 变体会使用 Debug 证书。构建成功只能说明能产出 APK。验证官方安装包请按 [README](README.md#首次使用) 核对对应发布文件。不要为解决证书冲突删除手表上的数据。
 
-- 不要把 API Key、签名密钥或任何凭据写进代码、注释、测试或截图
-- 不要为了测试通过而削弱断言
-- 不要引入与当前任务无关的重构
+## 提交前检查
 
-## 许可
+1. 业务缺陷先用公共接口重现，明确期望值和实际值。覆盖正常与边界输入，用最小改动修复。保留原有守卫及断言强度。
+2. 新增工具要同时检查模型是否可见、执行时权限、拒绝路径、错误回执和子代理行为。界面改动检查 192dp 紧凑圆屏及常规圆屏，标明哪些是模拟器结果。
+3. 说明测试范围、失败、跳过和未验证项。用户可见的变化写入 [更新日志](CHANGELOG.md) 的「未发布」，保留已发布记录。
+4. 只提交相关源码、资源、测试和公开说明。排除本地工作笔记、开发脚本、签名材料、设备输出、截图和安装包。提交前检查暂存区差异。
+5. 使用 Conventional Commits，如 `fix(wear): preserve pending approval on reconnect`。提交标题解释意图，不使用表情符号。
 
-提交的代码默认按 [MIT](LICENSE) 授权。
+贡献按 [MIT](LICENSE) 授权。
