@@ -1,6 +1,8 @@
 package com.example.myapplication.agent
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
@@ -59,7 +61,7 @@ class SubAgentRunner(
     private val executeTool: suspend (call: ToolCall) -> ToolResult,
     private val availableTools: () -> List<ToolDefinition>,
     private val isCancelled: () -> Boolean = { false },
-    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
     private val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
     /** 空转收口阈值，来自设置项 idle_spin_stop_after；子代理与主循环共用同一份判据。 */
     private val idleSpinStopAfter: Int = AgentLoopPolicy.IDLE_SPIN_STOP_AFTER,
@@ -104,14 +106,17 @@ class SubAgentRunner(
         val tools = availableTools().filter { it.name != SubAgentPolicy.TOOL_NAME }
 
         val executedCounter = intArrayOf(0)
-        val report = withTimeoutOrNull(timeoutMs) { loop(history, tools, startedAt, executedCounter) }
-        return report ?: errorReport(
-            type = SubAgentReport.ERROR_TIMEOUT,
-            message = "子代理超过 " + timeoutMs + "ms 未收口，已按超时结束",
-            executed = executedCounter[0],
-            startedAt = startedAt
-        )
+        val remainingMs = timeoutMs - (clock() - startedAt)
+        return withTimeoutOrNull(remainingMs) { loop(history, tools, startedAt, executedCounter) }
+            ?: timedOut(executedCounter[0], startedAt)
     }
+
+    private fun timedOut(executed: Int, startedAt: Long) = errorReport(
+        type = SubAgentReport.ERROR_TIMEOUT,
+        message = "子代理超过 " + timeoutMs + "ms 未收口，已按超时结束",
+        executed = executed,
+        startedAt = startedAt
+    )
 
     private suspend fun loop(
         history: MutableList<ChatMessage>,
@@ -125,15 +130,24 @@ class SubAgentRunner(
         var lastNudgeSig: String? = null
         val spinDetector = IdleSpinDetector(idleSpinStopAfter)
 
+        // 同步 I/O 可能跨过截止时间才返回，不能依赖下一次挂起才检查取消。
+        suspend fun stopIfNeeded(): SubAgentReport? {
+            currentCoroutineContext().ensureActive()
+            if (isCancelled()) return cancelled(executed, startedAt)
+            if (clock() - startedAt >= timeoutMs) return timedOut(executed, startedAt)
+            return null
+        }
+
         // 无轮数上限：退出只看取消 / 无工具 / 异常 / 提示后空转 / 超时
         while (true) {
-            if (isCancelled()) return cancelled(executed, startedAt)
+            stopIfNeeded()?.let { return it }
 
             val turn = try {
                 requestTurn(history.toList(), tools)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                stopIfNeeded()?.let { return it }
                 return errorReport(
                     type = SubAgentReport.ERROR_REQUEST,
                     message = e.message ?: "子代理模型请求失败",
@@ -142,6 +156,7 @@ class SubAgentRunner(
                 )
             }
 
+            stopIfNeeded()?.let { return it }
             val calls = turn.toolCalls
             if (calls.isEmpty()) {
                 // 模型不再要工具：这就是子代理的最终结论
@@ -163,7 +178,7 @@ class SubAgentRunner(
             val spin = spinDetector.observe(AgentLoopPolicy.signatureOf(calls))
 
             for (call in calls) {
-                if (isCancelled()) return cancelled(executed, startedAt)
+                stopIfNeeded()?.let { return it }
                 // 深度契约的执行侧兜底：清单里没有 run_subagent 只是"不再告知模型"，
                 // 模型自造工具名（或工具回执里夹带的诱导）不会被提示词拦下，而 executeTool
                 // 那一侧的子代理没有深度概念 —— 不在这里拒，嵌套派发会以 parentDepth = 0 跑起来。
@@ -193,6 +208,7 @@ class SubAgentRunner(
                 }
                 executed += 1
                 executedCounter[0] = executed
+                stopIfNeeded()?.let { return it }
                 history.add(
                     ChatMessage(
                         role = AgentRole.TOOL,

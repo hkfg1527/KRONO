@@ -22,6 +22,65 @@ class SubAgentRunnerExitTest {
     ) = SubAgentRunner(requestTurn, executeTool, availableTools, isCancelled, clock, timeoutMs)
 
     @Test
+    fun lateModelReplyCannotStartAToolOrReportSuccess() = runTest {
+        for (calls in listOf(emptyList(), listOf(toolSpec("write")))) {
+            var now = 10L
+            var requests = 0
+            var executed = 0
+            val subject = runner(
+                requestTurn = { _, _ ->
+                    now += 50
+                    if (++requests == 1) SubAgentTurn(content = "late", toolCalls = calls)
+                    else SubAgentTurn(content = "done")
+                },
+                executeTool = { executed++; ToolResult(it.id, it.name, "ok") },
+                clock = { now },
+                timeoutMs = 50
+            )
+            val report = subject.run(0, "sys", "task", null)
+            assertEquals(SubAgentReport.ERROR_TIMEOUT, report.errorType)
+            assertEquals(0, executed)
+            assertEquals(1, requests)
+            assertEquals(50L, report.elapsedMs)
+        }
+    }
+
+    @Test
+    fun blockingToolConsumesDeadlineAndStopsTheRestOfItsBatch() = runTest {
+        var now = 1_000L
+        var requests = 0
+        val executed = mutableListOf<String>()
+        val subject = runner(
+            requestTurn = { _, _ ->
+                if (++requests == 1) SubAgentTurn("", toolCalls = listOf(toolSpec("first"), toolSpec("second")))
+                else SubAgentTurn("done")
+            },
+            executeTool = {
+                executed += it.name
+                now += 51
+                ToolResult(it.id, it.name, "ok")
+            },
+            clock = { now },
+            timeoutMs = 50
+        )
+        val report = subject.run(0, "sys", "task", null)
+        assertEquals(listOf("first"), executed)
+        assertEquals(1, requests)
+        assertEquals(1, report.toolCalls)
+        assertEquals(SubAgentReport.ERROR_TIMEOUT, report.errorType)
+    }
+
+    @Test
+    fun cancellationDuringFinalReplyDoesNotReportSuccess() = runTest {
+        var stopped = false
+        val subject = runner(
+            requestTurn = { _, _ -> stopped = true; SubAgentTurn("late") },
+            isCancelled = { stopped }
+        )
+        assertEquals(SubAgentReport.ERROR_CANCELLED, subject.run(0, "sys", "task", null).errorType)
+    }
+
+    @Test
     fun cancelMidLoopStopsBeforeAnyToolRuns() = runTest {
         var requests = 0
         var executed = 0
