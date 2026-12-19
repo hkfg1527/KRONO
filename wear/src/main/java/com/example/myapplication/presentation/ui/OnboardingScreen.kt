@@ -50,7 +50,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -321,7 +320,7 @@ internal object OnboardingGeometry {
 }
 
 /**
- * 引导页：彩点汇聚、声波变为主键，随后展示五页手势教学。
+ * 引导页：KRONO 逐字浮现并由尾字 O 化作圆形手表落位为主键，随后展示五页手势教学。
  */
 @Composable
 fun OnboardingScreen(
@@ -439,7 +438,7 @@ fun OnboardingScreen(
     }
 }
 
-/** 圆屏开场与首页共用麦克风造型。 */
+/** 圆屏开场与首页共用麦克风落点：KRONO 逐字浮现，KRON 退场，尾字 O 放大成表盘并实心化落位。 */
 @Composable
 private fun IntroTheaterBody(
     progress: () -> Float,
@@ -448,349 +447,191 @@ private fun IntroTheaterBody(
     onSkip: (() -> Unit)?,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val artwork = remember(scheme) { WelcomeArtwork(scheme) }
     val diameter = layout.circleDiameterDp
+    val glyphSpacingDp = diameter * 0.145f
+    val glyphFontSp = (diameter * 0.155f).sp
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         WelcomeMatrix(progress, spacing)
         Canvas(Modifier.fillMaxSize()) {
-            with(artwork) { paint(progress(), layout) }
+            drawKronoHeroWatch(progress(), layout, glyphSpacingDp, scheme)
         }
-        WelcomeCard("帮我校准时间", 0.055f, -0.18f, diameter,
-            scheme.primaryContainer, scheme.onPrimaryContainer, Stage.Greeting, progress)
-        WelcomeCard("Root 自动校时", -0.045f, 0.025f, diameter,
-            scheme.secondaryContainer, scheme.onSecondaryContainer, Stage.Reply, progress)
+        OnboardingTimeline.ProjectName.forEachIndexed { index, letter ->
+            val isHero = index == OnboardingTimeline.HeroIndex
+            BasicText(
+                text = letter.toString(),
+                style = Wear.TextTitle.copy(
+                    fontSize = glyphFontSp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isHero) scheme.primary else scheme.onBackground,
+                ),
+                maxLines = 1,
+                modifier = Modifier.graphicsLayer {
+                    val p = progress()
+                    val enter = OnboardingTimeline.charEnter(index, p)
+                    val enterBounce = OnboardingTimeline.pop(enter)
+                    alpha = OnboardingTimeline.charAlpha(index, p)
+                    translationX = OnboardingTimeline.charOffsetUnits(index, p) * glyphSpacingDp.dp.toPx()
+                    translationY = (1f - enterBounce) * 14.dp.toPx()
+                    val scale = OnboardingTimeline.charScale(index, p)
+                    scaleX = scale
+                    scaleY = scale
+                },
+            )
+        }
         BasicText(
-            OnboardingTimeline.ProjectName,
-            style = Wear.TextTitle.copy(fontSize = 21.sp, color = scheme.onBackground, fontWeight = FontWeight.SemiBold),
+            text = OnboardingTimeline.Subtitle,
+            style = Wear.TextBody.copy(
+                fontSize = (diameter * 0.056f).coerceIn(11f, 13f).sp,
+                color = scheme.primary,
+                fontWeight = FontWeight.Medium,
+            ),
             maxLines = 1,
-            modifier = Modifier.offset(y = (diameter * 0.135f).dp).graphicsLayer {
-                val shown = Stage.Title.at(progress())
-                val dock = Stage.Dock.at(progress())
-                alpha = (shown * 4f).coerceAtMost(1f) * (1f - dock * dock)
-                val spring = Stage.Title.bounce(progress())
-                translationY = (1f - spring) * 18.dp.toPx()
-                scaleX = 0.72f + spring * 0.28f
-                scaleY = scaleX
-                rotationX = -52f * (1f - spring)
-                cameraDistance = 16f * density
-            },
+            modifier = Modifier
+                .offset(y = (diameter * 0.17f).dp)
+                .graphicsLayer {
+                    val p = progress()
+                    alpha = OnboardingTimeline.subtitleAlpha(p)
+                    translationY = (1f - OnboardingTimeline.join(Stage.Subtitle.at(p))) * 8.dp.toPx()
+                },
         )
-        BasicText(
-            "腕上独立智能体",
-            style = Wear.TextBody.copy(fontSize = 12.sp, color = scheme.primary),
-            modifier = Modifier.offset(y = (diameter * 0.245f).dp).graphicsLayer {
-                val enter = Stage.Title.at(progress() - 0.026f)
-                alpha = (enter * 4f).coerceAtMost(1f) * (1f - Stage.Dock.at(progress()))
-                translationY = 10.dp.toPx() * (1f - OnboardingTimeline.pop(enter))
-            },
-        )
-        // 主键起跳前把跳过入口交给底部，保留整个动画的可操作性。
         if (onSkip == null) return@Box
-        val lowerSkip by remember { androidx.compose.runtime.derivedStateOf { progress() >= 0.833f } }
-        Box(Modifier.offset(y = (diameter * if (lowerSkip) 0.366f else -0.36f).dp)
-            .graphicsLayer {
-                val visible = (abs(progress() - 0.833f) / 0.014f).coerceIn(0f, 1f)
-                alpha = visible * (1f - Stage.Dock.at(progress()))
-                scaleX = OnboardingTimeline.pop(visible)
-                scaleY = scaleX
-            }) {
+        Box(
+            Modifier
+                .offset(y = (diameter * 0.366f).dp)
+                .graphicsLayer {
+                    val dock = Stage.Dock.at(progress())
+                    alpha = 1f - dock
+                }
+        ) {
             IntroSkipFooter(layout, onSkip)
         }
     }
 }
 
-/** 动画只读取 Wear Material 3 默认色槽，空间运动共用一条欠阻尼响应。 */
-private class WelcomeArtwork(private val scheme: ColorScheme) {
-    private val primary = scheme.primary
-    private val onPrimary = scheme.onPrimary
-    private val secondary = scheme.secondary
-    private val tertiary = scheme.tertiary
-    private val strapColor = scheme.primaryContainer
-    private val fills = arrayOf(primary, secondary, tertiary, scheme.primaryDim)
-    private val starts = arrayOf(IntroContour.Clover, IntroContour.SoftBurst, IntroContour.Gem, IntroContour.Bloom)
-    private val path = Path()
-    private val x = FloatArray(IntroContour.Samples)
-    private val y = FloatArray(IntroContour.Samples)
-
-    private fun DrawScope.morph(
-        at: Offset, rx: Float, ry: Float, from: IntroContour, to: IntroContour,
-        mix: Float, color: Color, spin: Float = 0f,
-    ) {
-        if (rx < 0.6f || ry < 0.6f || color.alpha <= 0f) return
-        val t = mix.coerceIn(0f, 1f)
-        val a = from.radius
-        val b = to.radius
-        for (i in x.indices) {
-            val r = a[i] + (b[i] - a[i]) * t
-            val u = IntroContour.unitX[i]
-            x[i] = at.x + rx * u * r
-            y[i] = at.y + ry * IntroContour.unitY[i] * r
-        }
-        path.reset()
-        path.moveTo((x.last() + x[0]) * 0.5f, (y.last() + y[0]) * 0.5f)
-        for (i in x.indices) {
-            val j = (i + 1) % x.size
-            path.quadraticTo(x[i], y[i], (x[i] + x[j]) * 0.5f, (y[i] + y[j]) * 0.5f)
-        }
-        path.close()
-        rotate(spin, at) { drawPath(path, color) }
-    }
-
-    // 分段圆弧在表圈上先拉长、后追尾。避开中央文字区。
-    private fun DrawScope.sweepRim(t: Float, radius: Float, origin: Offset) {
-        if (t <= 0f || t >= 1f) return
-        val strength = sin(PI.toFloat() * t).coerceIn(0f, 1f)
-        for (i in 0..2) {
-            val r = radius * (0.84f + 0.16f * t - i * 0.055f)
-            val span = (93f - 20f * i) * strength
-            val start = 120f * i + 230f * OnboardingTimeline.pop(t) - span * 0.5f
-            drawArc(fills[i].copy(alpha = 0.72f * strength), start, span, false,
-                origin - Offset(r, r), Size(2f * r, 2f * r),
-                style = Stroke(radius * (0.052f - 0.014f * i), cap = StrokeCap.Round))
-        }
-    }
-
-    private fun DrawScope.waveRing(at: Offset, r: Float, progress: Float, phase: Float, ink: Color) {
-        if (r < 1f || progress <= 0f) return
-        path.reset()
-        val count = (progress * 128f).toInt().coerceIn(1, 128)
-        for (i in 0..count) {
-            val a = (progress * i / count * 2f - 0.5f) * PI.toFloat()
-            val radial = r * (1f + 0.052f * sin(10f * a - phase))
-            val px = at.x + cos(a) * radial
-            val py = at.y + sin(a) * radial
-            if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
-        }
-        drawPath(path, ink, style = Stroke(0.061f * r, cap = StrokeCap.Round))
-    }
-
-    private fun DrawScope.clockFace(hub: Offset, d: Float, clock: Float, p: Float) {
-        if (clock > 0f) {
-            val unit = d * 0.176f * clock
-            val ink = onPrimary.copy(alpha = clock)
-            for (i in 0 until 12) {
-                val a = i * PI.toFloat() / 6f
-                drawCircle(ink, d * (if (i % 3 == 0) 0.011f else 0.005f) * clock,
-                    hub + Offset(cos(a), sin(a)) * unit)
-            }
-            val sweep = OnboardingTimeline.pop((p - 0.183f) / 0.077f)
-            fun hand(angle: Float, length: Float, color: Color) {
-                val tip = hub + Offset(cos(angle), sin(angle)) * (unit * length * clock)
-                drawLine(color, hub, tip, d * 0.024f * clock, StrokeCap.Round)
-            }
-            hand(-2.68f + 0.12f * sweep, 0.52f, ink)
-            hand(-2.68f + 2.16f * sweep, 0.76f, strapColor.copy(alpha = clock))
-            drawCircle(ink, d * 0.021f * clock, hub)
-        }
-    }
-
-    fun DrawScope.paint(p: Float, layout: OnboardingLayoutSpec) {
-        val d = size.minDimension
-        val bloom = Stage.Bloom.at(p)
-        val wave = Stage.Wave.at(p)
-        val mic = Stage.Mic.at(p)
-        val brand = Stage.Brand.at(p)
-        val dock = Stage.Dock.at(p)
-        // 中央花瓣留在原地，双星共用一条轨道，最后沿切线转正为表带。
-        val turn = OnboardingTimeline.join(Stage.Twist.at(p))
-        val join = OnboardingTimeline.join((turn - 0.54f) / 0.46f)
-        val open = OnboardingTimeline.join(bloom * 1.8f)
-        val dial = 1f - OnboardingTimeline.join(wave * 1.55f)
-        val dialRadius = d * 0.195f
-        if (dial > 0f) {
-            val angle = OnboardingTimeline.orbit(p)
-            val axis = Offset(cos(angle), sin(angle))
-            val settle = OnboardingTimeline.pop((p - 0.144f) / 0.083f)
-            val scale = d * dial * (1f + 0.46f * (settle - 1f).coerceAtLeast(0f))
-            for (side in -1..1 step 2) {
-                val enter = OnboardingTimeline.entry(if (side < 0) 1 else 2, p)
-                val distance = 0.198f + 0.094f * sin(PI.toFloat() * turn) +
-                    0.022f * join + 0.24f * (1f - enter)
-                val lug = center + axis * (side * distance * scale)
-                val r = scale * enter * (1f + 0.15f * sin(turn * PI.toFloat()))
-                val spin = 270f * (turn - 1f)
-                morph(lug, r * (0.068f + 0.073f * join), r * (0.068f + 0.066f * join),
-                    if (side < 0) IntroContour.SoftBurst else IntroContour.Gem,
-                    IntroContour.Cushion, join, if (side < 0) tertiary else secondary, spin)
-                if (open > 0f) {
-                    val at = center + axis * (side * scale * 0.278f)
-                    val line = Offset(scale * 0.05f * open, 0f)
-                    drawLine(onPrimary, at - line, at + line, scale * 0.012f, StrokeCap.Round)
-                }
-            }
-            val crown = center + Offset(scale * 0.236f, 0f)
-            morph(crown, scale * 0.037f * open, scale * 0.052f * open,
-                IntroContour.Cushion, IntroContour.Circle, wave, tertiary)
-            // 第四片自花芯后展开，收成圆角方壳，内缘保留一圈细边。
-            val shell = scale * OnboardingTimeline.entry(3, p) * (0.152f + 0.096f * join)
-            morph(center, shell, shell, IntroContour.Eight, IntroContour.Six,
-                join, strapColor, 135f * (turn - 1f))
-            drawCircle(scheme.primaryDim, scale * 0.206f * join, center)
-        }
-        if (join < 1f) {
-            val lead = OnboardingTimeline.entry(0, p)
-            val pulse = OnboardingTimeline.pop((p - 0.035f) / 0.073f)
-            val r = d * (0.94f - 0.811f * lead + 0.066f * join -
-                0.025f * (1f - pulse) * lead)
-            val stage = turn * 3f
-            val from = if (stage < 1f) IntroContour.Clover else if (stage < 2f) IntroContour.Pentagon else IntroContour.Six
-            val to = if (stage < 1f) IntroContour.Pentagon else if (stage < 2f) IntroContour.Six else IntroContour.Cookie
-            morph(center, r, r, from, to, stage - stage.toInt(), primary,
-                -78f * (1f - lead) + 180f * turn)
-        }
-        if (bloom > 0f && bloom < 1f) {
-            val strength = sin(PI.toFloat() * bloom)
-            waveRing(center, d * 0.284f, (bloom * 1.45f).coerceAtMost(1f),
-                bloom * 8f, primary.copy(alpha = strength))
-        }
-
-        // 聆听徽章与麦克风共用落点。
-        val bottom = Offset(center.x, size.height - ScreenMetrics.MatrixMicOriginOffsetDp.dp.toPx())
-        val badge = center - Offset(0f, d * 0.117f)
-        val launch = OnboardingTimeline.pop((p - 0.826f) / 0.10f)
-        val lift = launch - 0.82f * (launch - 1f).coerceAtLeast(0f)
-        val lesson = center + Offset(0f, (layout.illustrationTopDp + layout.illustrationDp / 2f).dp.toPx())
-        val land = mic + 0.32f * (Stage.Mic.bounce(p) - mic)
-        val hub = center + (bottom - center) * land + (badge - bottom) * lift + (lesson - badge) * Stage.Dock.bounce(p)
-        // 同一个表盘承载聆听状态。两侧波形沿中轴向外传播，回落后留出点阵。
-        val listen = ((wave - 0.20f) / 0.8f).coerceIn(0f, 1f)
-        val voice = listen * OnboardingTimeline.barVisibility(mic)
-        val radius = dialRadius
-        val key = 23.dp.toPx()
-        val rest = radius + (d * 0.124f - radius) * (1f - dial)
-        val face = rest + (key - rest) * Stage.Mic.bounce(p) + (d * 0.151f - key) * Stage.Brand.bounce(p)
-        val finalRadius = face + (20.dp.toPx() - face) * Stage.Dock.bounce(p)
-        val fill = primary
-        if (join == 1f && finalRadius > 0f) {
-            if (voice > 0f) {
-                val breath = OnboardingTimeline.pop((p * 4f - 1f).coerceIn(0f, 1f))
-                drawCircle(primary.copy(alpha = 0.13f * voice), finalRadius * (1f + voice * (0.15f + breath * 0.12f)), hub)
-                for (side in -1..1 step 2) for (i in 0..4) {
-                    val phase = (p * 23f - 0.12f * i + 0.035f * side) % 1f
-                    val amplitude = OnboardingTimeline.pop(phase) * (1f - phase)
-                    val energy = (1f - 0.17f * i) * voice
-                    val at = hub + Offset(side * (finalRadius + d * (0.069f + 0.043f * i) * voice), 0f)
-                    val end = Offset(0f, d * energy * (0.013f + 0.061f * amplitude))
-                    drawLine(fills[i % fills.size], at - end, at + end, d * 0.023f * voice, StrokeCap.Round)
-                }
-            }
-            morph(hub, finalRadius, finalRadius, IntroContour.Circle, IntroContour.Cookie,
-                (dial + voice + brand).coerceAtMost(1f) * (1f - dock), fill, 180f * dial + 20f * voice + 38f * brand)
-            val dialInk = OnboardingTimeline.dialVisibility(wave)
-            if (dialInk > 0f) clockFace(hub, finalRadius / 0.215f, open * dialInk, p)
-        }
-
-        // 同一组三个节点依次点亮，再并入结果卡。
-        val plan = Stage.Plan.at(p)
-        if (plan > 0f && plan < 1f) for (i in 0..2) {
-            val t = ((p - 0.463f - i * 0.014f) / 0.07f).coerceIn(0f, 1f)
-            val pulse = OnboardingTimeline.pop(t) * (1f - plan * plan)
-            val x = (i - 1) * 0.135f * (1f - plan * plan)
-            val y = 0.05f - 0.054f * sin(PI.toFloat() * t)
-            val r = d * 0.058f * pulse
-            morph(center + Offset(x, y) * d, r, r, starts[i], IntroContour.Sunny,
-                plan, fills[i], 135f * t)
-        }
-
-        // 任务完成时沿弧线描出进度，勾号从短边开始生长，最后收回主键。
-        val confirm = Stage.Confirm.at(p)
-        val fold = Stage.Fold.at(p)
-        if (confirm > 0f && fold < 1f) {
-            val pull = fold + 0.21f * (Stage.Fold.bounce(p) - fold)
-            val seal = center + Offset(0.215f * sin(pull * PI.toFloat()), -0.07f * (1f - pull)) * d + (hub - center) * pull
-            val r = d * 0.154f * Stage.Confirm.bounce(p) * (1f - fold) * (1f - fold)
-            morph(seal, r, r, IntroContour.Clover, IntroContour.Cookie, confirm, secondary, 90f * confirm)
-            val arc = OnboardingTimeline.pop((p - 0.733f) / 0.06f).coerceIn(0f, 1f)
-            val outer = r * 1.16f
-            waveRing(seal, outer, arc, confirm * 9f, primary)
-            val start = seal + Offset(-0.42f, 0f) * r
-            val joint = seal + Offset(-0.11f, 0.30f) * r
-            val end = seal + Offset(0.44f, -0.32f) * r
-            if (arc > 0.25f) drawLine(scheme.onSecondary, start,
-                start + (joint - start) * ((arc - 0.25f) * 4f).coerceAtMost(1f), 0.15f * r, StrokeCap.Round)
-            if (arc > 0.5f) drawLine(scheme.onSecondary, joint,
-                joint + (end - joint) * (arc * 2f - 1f), 0.15f * r, StrokeCap.Round)
-        }
-
-        sweepRim(Stage.Fold.at(p - 0.025f), d * 0.267f, center)
-        val glyph = OnboardingTimeline.micVisibility(wave)
-        val iconSize = finalRadius * (1f - 0.29f * brand * (1f - dock)) - 1.dp.toPx() * dock
-        if (glyph > 0f && glyph < 1f) {
-            // 两列最靠里的声波进入表盘，一列成为拾音头，另一列展开成弧形支架。
-            val lock = OnboardingTimeline.join(glyph)
-            val spread = (finalRadius + d * 0.06f) * (1f - lock)
-            val left = hub - Offset(spread, 0f)
-            val right = hub + Offset(spread, 0f)
-            val ink = onPrimary.copy(alpha = (glyph * 5f).coerceAtMost(1f))
-            val width = d * 0.023f * (1f - lock) + iconSize * 0.38f * lock
-            drawLine(ink, left - Offset(0f, iconSize * (0.2f + 0.19f * lock)),
-                left + Offset(0f, iconSize * 0.2f * (1f - lock)), width, StrokeCap.Round)
-            val bow = iconSize * 0.37f
-            val start = 90f * (1f - lock)
-            drawArc(ink, start, 180f - 2f * start, false, right - Offset(bow, bow),
-                Size(2f * bow, 2f * bow), style = Stroke(iconSize * 0.105f, cap = StrokeCap.Round))
-            drawLine(ink, right + Offset(0f, iconSize * (0.57f * lock - 0.2f)),
-                right + Offset(0f, iconSize * (0.2f + 0.37f * lock)), iconSize * 0.105f, StrokeCap.Round)
-        } else if (glyph == 1f) drawMicrophone(hub, iconSize, onPrimary)
-        if (brand > 0f) for (side in -1..1 step 2) {
-            val burst = Stage.Brand.bounce(p - 0.012f)
-            val star = hub + Offset(side * 0.224f, side * -0.060f) * d * burst
-            val r = d * (if (side == 1) 0.053f else 0.034f) * burst * (1f - dock)
-            morph(star, r, r, IntroContour.Circle, IntroContour.Spark, brand,
-                if (side == 1) secondary else tertiary, 90f * brand)
-        }
-    }
-}
-
-@Composable
-private fun WelcomeCard(
-    text: String, x: Float, y: Float, diameter: Float, bg: Color, ink: Color,
-    stage: Stage, progress: () -> Float,
+private fun DrawScope.drawKronoHeroWatch(
+    p: Float,
+    layout: OnboardingLayoutSpec,
+    glyphSpacingDp: Float,
+    scheme: ColorScheme,
 ) {
-    val side = if (x > 0f) 1f else -1f
-    val result = stage == Stage.Reply
-    val scheme = MaterialTheme.colorScheme
-    Box(
-        modifier = Modifier.offset(x = (diameter * x).dp, y = (diameter * y).dp)
-            .graphicsLayer {
-                val p = progress()
-                val exit = Stage.ClearChat.at(p - if (result) 0.006f else 0f)
-                val slide = 1f - stage.bounce(p)
-                alpha = (stage.at(p) * 7f).coerceAtMost(1f) * (1f - 2.2f * exit).coerceAtLeast(0f)
-                translationX = side * size.width * (0.19f * slide - 0.20f * OnboardingTimeline.pop(exit))
-                translationY = size.height * 0.52f * slide
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.matchParentSize()) {
-            val p = progress()
-            val grow = stage.bounce(p)
-            val close = Stage.ClearChat.bounce(p - if (result) 0.006f else 0f)
-            val h = size.height * (0.85f + 0.15f * grow)
-            val w = (h + (size.width - h) * grow) * (1f - 0.38f * close)
-            val corner = h * (0.5f - 0.18f * grow * (1f - close))
-            drawRoundRect(bg, center - Offset(w, h) * 0.5f, Size(w, h), CornerRadius(corner))
+    val d = size.minDimension
+    val ringAlpha = OnboardingTimeline.heroRingAlpha(p)
+    val solid = OnboardingTimeline.solidFillProgress(p)
+    val detail = OnboardingTimeline.watchDetailAlpha(p)
+    val dock = Stage.Dock.bounce(p)
+    val lesson = center + Offset(0f, (layout.illustrationTopDp + layout.illustrationDp / 2f).dp.toPx())
+    val heroStartX = center.x + OnboardingTimeline.charOffsetUnits(OnboardingTimeline.HeroIndex, p) * glyphSpacingDp.dp.toPx()
+    val hub = Offset(heroStartX, center.y) + (lesson - center) * dock
+
+    if (ringAlpha <= 0f && solid <= 0f) return
+
+    val expand = Stage.Expand.at(p)
+    val watchRadius = d * OnboardingTimeline.heroRingRadiusFraction(p)
+    val finalRadius = watchRadius + (20.dp.toPx() - watchRadius) * dock
+    val strokeWidth = d * (0.022f + 0.014f * expand) * (1f - solid)
+
+    if (detail > 0f) {
+        val lugW = finalRadius * 0.56f
+        val lugH = finalRadius * 0.34f
+        val lugColor = scheme.primaryContainer.copy(alpha = detail * 0.9f)
+        val lugShift = finalRadius * (0.94f + 0.14f * detail)
+        drawRoundRect(
+            color = lugColor,
+            topLeft = Offset(hub.x - lugW / 2f, hub.y - lugShift - lugH / 2f),
+            size = Size(lugW, lugH),
+            cornerRadius = CornerRadius(lugW * 0.35f),
+        )
+        drawRoundRect(
+            color = lugColor,
+            topLeft = Offset(hub.x - lugW / 2f, hub.y + lugShift - lugH / 2f),
+            size = Size(lugW, lugH),
+            cornerRadius = CornerRadius(lugW * 0.35f),
+        )
+        val crownW = finalRadius * 0.19f
+        val crownH = finalRadius * 0.42f
+        val crownX = hub.x + finalRadius * (0.98f + 0.10f * detail)
+        drawRoundRect(
+            color = scheme.secondary.copy(alpha = detail),
+            topLeft = Offset(crownX - crownW * 0.25f, hub.y - crownH / 2f),
+            size = Size(crownW, crownH),
+            cornerRadius = CornerRadius(crownW * 0.45f),
+        )
+    }
+
+    if (solid > 0f) {
+        val fillRadius = finalRadius * solid
+        drawCircle(
+            color = scheme.primary.copy(alpha = (solid * 2.5f).coerceIn(0f, 1f)),
+            radius = fillRadius,
+            center = hub,
+        )
+    }
+    if (strokeWidth > 0.5f && ringAlpha > 0f) {
+        drawCircle(
+            color = scheme.primary.copy(alpha = ringAlpha),
+            radius = finalRadius - strokeWidth * 0.25f,
+            center = hub,
+            style = Stroke(width = strokeWidth),
+        )
+    }
+
+    if (detail > 0f) {
+        val tickRadius = finalRadius * 0.78f
+        val tickInk = scheme.onBackground.copy(alpha = detail)
+        for (i in 0 until 12) {
+            val angle = i * PI.toFloat() / 6f - PI.toFloat() / 2f
+            val major = i % 3 == 0
+            val inner = tickRadius - finalRadius * (if (major) 0.11f else 0.055f)
+            val start = hub + Offset(cos(angle), sin(angle)) * inner
+            val end = hub + Offset(cos(angle), sin(angle)) * tickRadius
+            drawLine(
+                color = tickInk,
+                start = start,
+                end = end,
+                strokeWidth = finalRadius * (if (major) 0.055f else 0.028f),
+                cap = StrokeCap.Round,
+            )
         }
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp).graphicsLayer {
-            val p = progress()
-            alpha = ((stage.at(p) - 0.14f) * 10f).coerceIn(0f, 1f) *
-                (1f - Stage.ClearChat.at(p) * 8f).coerceIn(0f, 1f)
-        }, verticalAlignment = Alignment.CenterVertically) {
-            if (result) {
-                // 演示开关从关到开。滑块先放大再回弹，不调用 Root 或修改系统设置。
-                Canvas(Modifier.width(26.dp).height(15.dp)) {
-                    val t = OnboardingTimeline.pop((progress() - 0.593f) / 0.062f)
-                    val r = size.height * 0.5f
-                    val track = if (t < 0.5f) scheme.surfaceContainerHigh else scheme.primary
-                    drawRoundRect(track, cornerRadius = CornerRadius(r))
-                    val thumb = if (t < 0.5f) scheme.onSurface else scheme.onPrimary
-                    val pos = r + (size.width - 2f * r) * (0.07f + 0.75f * t)
-                    drawCircle(thumb, r * (0.55f + 0.14f * t), Offset(pos, r))
-                }
-                Spacer(Modifier.width(5.dp))
-            }
-            BasicText(text, style = Wear.TextBody.copy(color = ink, fontSize = 13.sp), maxLines = 1)
-        }
+        val sweep = OnboardingTimeline.join(Stage.Watch.at(p))
+        val hourAngle = -2.4f + 0.35f * sweep
+        val minuteAngle = -2.4f + 1.85f * sweep
+        drawLine(
+            color = scheme.onBackground.copy(alpha = detail),
+            start = hub,
+            end = hub + Offset(cos(hourAngle), sin(hourAngle)) * (finalRadius * 0.42f),
+            strokeWidth = finalRadius * 0.075f,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = scheme.primary.copy(alpha = detail),
+            start = hub,
+            end = hub + Offset(cos(minuteAngle), sin(minuteAngle)) * (finalRadius * 0.62f),
+            strokeWidth = finalRadius * 0.05f,
+            cap = StrokeCap.Round,
+        )
+        drawCircle(color = scheme.primary.copy(alpha = detail), radius = finalRadius * 0.075f, center = hub)
+    }
+
+    val solidify = Stage.Solidify.at(p)
+    if (solidify > 0f && solidify < 1f) {
+        val rimAlpha = sin(PI.toFloat() * solidify).coerceIn(0f, 1f)
+        val rimRadius = finalRadius * (1.06f + 0.24f * solidify)
+        val span = 110f * rimAlpha
+        val startAngle = -90f + 220f * solidify - span * 0.5f
+        drawArc(
+            color = scheme.secondary.copy(alpha = 0.72f * rimAlpha),
+            startAngle = startAngle,
+            sweepAngle = span,
+            useCenter = false,
+            topLeft = hub - Offset(rimRadius, rimRadius),
+            size = Size(rimRadius * 2f, rimRadius * 2f),
+            style = Stroke(width = d * 0.016f, cap = StrokeCap.Round),
+        )
+    }
+
+    val micAlpha = OnboardingTimeline.micVisibility(p)
+    if (micAlpha > 0f) {
+        drawMicrophone(hub, finalRadius * 0.9f, scheme.onPrimary.copy(alpha = micAlpha))
     }
 }
 
@@ -799,19 +640,23 @@ private fun WelcomeMatrix(progress: () -> Float, spacing: Float, modifier: Modif
     val colors = MaterialTheme.colorScheme
     Canvas(modifier.fillMaxSize()) {
         val p = progress()
-        if (p < 0.352f) return@Canvas
         val step = spacing.coerceAtLeast(8f).dp.toPx()
-        val origin = Offset(center.x, size.height - ScreenMetrics.MatrixMicOriginOffsetDp.dp.toPx())
         val n = (size.minDimension / (2f * step)).toInt()
-        val base = Stage.Mic.at(p) * (0.22f - 0.10f * Stage.Brand.at(p))
+        val expand = Stage.Expand.at(p)
+        val dock = Stage.Dock.at(p)
+        val base = 0.14f + 0.10f * expand - 0.12f * dock
         for (i in -n..n) for (j in -n..n) {
             val pos = center + Offset(i * step, j * step)
-            if ((center - pos).getDistance() > size.minDimension * 0.49f) continue
-            val lag = (origin - pos).getDistance() / size.minDimension
-            val t = ((p - 0.385f - lag * 0.11f) / 0.092f).coerceIn(0f, 1f)
-            val pulse = (OnboardingTimeline.pop(t) - OnboardingTimeline.pop((t - 0.21f) / 0.79f)).coerceIn(0f, 1.4f)
-            drawCircle(colors.primary.copy(alpha = base + pulse * 0.42f),
-                step * (0.115f + pulse * 0.12f), pos)
+            val dist = (center - pos).getDistance()
+            if (dist > size.minDimension * 0.49f) continue
+            val lag = dist / size.minDimension
+            val rippleT = ((p - 0.58f - lag * 0.22f) / 0.14f).coerceIn(0f, 1f)
+            val pulse = sin(PI.toFloat() * rippleT).coerceIn(0f, 1f)
+            drawCircle(
+                colors.primary.copy(alpha = (base + pulse * 0.34f).coerceIn(0f, 0.55f)),
+                step * (0.10f + pulse * 0.11f),
+                pos,
+            )
         }
     }
 }
