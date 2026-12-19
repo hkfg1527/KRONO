@@ -20,7 +20,8 @@ fun Context.vibrateTick() {
     if (!preferences.hapticsEnabled) return
     vibratePrimitive(
         primitive = VibrationEffect.Composition.PRIMITIVE_TICK,
-        scale = preferences.hapticAmplitude.scale
+        scale = preferences.hapticAmplitude.scale,
+        fallbackDurationMs = 12L,
     )
 }
 
@@ -30,27 +31,38 @@ fun Context.vibrateConfirm() {
     if (!preferences.hapticsEnabled) return
     vibratePrimitive(
         primitive = VibrationEffect.Composition.PRIMITIVE_CLICK,
-        scale = preferences.hapticAmplitude.scale
+        scale = preferences.hapticAmplitude.scale,
+        fallbackDurationMs = 25L,
     )
 }
 
 /**
- * 按档位缩放一个官方 primitive。
+ * 按档位缩放一个官方 primitive；硬件不支持该 primitive（常见于非 Wear OS 普通安卓手表）时，
+ * 回退为等比例缩放幅值的单次震动。
  *
  * 用 Composition 而不是 createPredefined：后者不接受强度参数，想改强度只能换波形 ——
  * 那就把"滴"的系统语义丢了。scale 取值 (0,1]，越界一律夹到 [0.1, 1]。
  */
-private fun Context.vibratePrimitive(primitive: Int, scale: Float) {
+private fun Context.vibratePrimitive(primitive: Int, scale: Float, fallbackDurationMs: Long) {
     try {
         val vibrator = getSystemService(Vibrator::class.java) ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (!vibrator.hasVibrator()) return
+        val clampedScale = scale.coerceIn(0.1f, 1f)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && vibrator.areAllPrimitivesSupported(primitive)) {
             val composed = VibrationEffect.startComposition()
-                .addPrimitive(primitive, scale.coerceIn(0.1f, 1f))
+                .addPrimitive(primitive, clampedScale)
                 .compose()
             vibrator.vibrate(composed)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val amplitude = if (vibrator.hasAmplitudeControl()) {
+                (clampedScale * 255f).toInt().coerceIn(1, 255)
+            } else {
+                VibrationEffect.DEFAULT_AMPLITUDE
+            }
+            vibrator.vibrate(VibrationEffect.createOneShot(fallbackDurationMs, amplitude))
         } else {
             @Suppress("DEPRECATION")
-            vibrator.vibrate(15L)
+            vibrator.vibrate(fallbackDurationMs)
         }
     } catch (_: Exception) {}
 }

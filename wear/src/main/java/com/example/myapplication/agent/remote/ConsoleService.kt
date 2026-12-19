@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 
 /**
  * 网页控制台的宿主服务。
@@ -41,7 +42,7 @@ class ConsoleService : Service() {
     private fun notify(port: Int) {
         val text = if (port > 0) "端口 $port · 四位码见设置页" else "启动失败：端口被占用"
         val manager = getSystemService(NotificationManager::class.java)
-        manager?.notify(NOTIFICATION_ID, buildNotification(text))
+        runCatching { manager?.notify(NOTIFICATION_ID, buildNotification(text)) }
     }
 
     private fun buildNotification(portText: String): Notification {
@@ -63,15 +64,20 @@ class ConsoleService : Service() {
     }
 
     companion object {
+        private const val TAG = "ConsoleService"
         private const val CHANNEL_ID = "console"
         private const val NOTIFICATION_ID = 4711
 
         fun start(context: Context) {
             val intent = Intent(context, ConsoleService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "启动控制台前台服务失败：" + e.javaClass.simpleName)
             }
         }
 

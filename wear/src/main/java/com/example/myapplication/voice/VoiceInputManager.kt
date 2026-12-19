@@ -37,7 +37,7 @@ class VoiceInputManager(
 
 
     fun isRecognitionAvailable(): Boolean {
-        return SpeechRecognizer.isRecognitionAvailable(context)
+        return runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
     }
 
     fun hasAudioPermission(): Boolean {

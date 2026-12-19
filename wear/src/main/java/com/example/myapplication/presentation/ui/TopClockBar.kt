@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -14,13 +15,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.foundation.CurvedAlignment
 import androidx.wear.compose.foundation.CurvedLayout
 import androidx.wear.compose.foundation.CurvedModifier
 import androidx.wear.compose.foundation.padding
 import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.curvedText
+import com.example.myapplication.presentation.ui.metrics.rememberScreenMetrics
 import com.example.myapplication.presentation.ui.settings.clockPattern
 import com.example.myapplication.presentation.ui.settings.rememberClockFormat
 import com.example.myapplication.presentation.ui.theme.Wear
@@ -91,7 +95,7 @@ internal object TopClockMask {
  * 列表/底栏/点阵都不会被牵连。
  */
 @Composable
-fun TopClockBar(modifier: Modifier = Modifier) {
+private fun rememberFormattedClockText(): String {
     // 时间制式来自设置页的 CLOCK_FORMAT（24 小时 / 12 小时）：换制式时重新建 formatter，
     // 图案由纯函数 clockPattern 决定（24 小时制与旧实现的 "HH:mm" 逐字相同，升级不变样）。
     val clockFormat = rememberClockFormat()
@@ -106,7 +110,48 @@ fun TopClockBar(modifier: Modifier = Modifier) {
             delay(1000L - System.currentTimeMillis() % 1000L)
         }
     }
-    TopClockBar(timeText = timeText, modifier = modifier)
+    return timeText
+}
+
+@Composable
+private fun rememberTopClockMaskBrush(): Brush = remember {
+    Brush.verticalGradient(
+        *TopClockMask.Stops
+            .map { it.fraction to Wear.Palette.Bg.copy(alpha = it.alpha) }
+            .toTypedArray()
+    )
+}
+
+/** 非圆屏（方/矩形普通安卓手表）共用的顶部平直时钟；[showMask] 在独立列表顶栏开启柔和渐出遮罩。 */
+@Composable
+internal fun FlatTopClock(
+    timeText: String = rememberFormattedClockText(),
+    showMask: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val arcStyle = MaterialTheme.typography.arcMedium
+    val maskBrush = if (showMask) rememberTopClockMaskBrush() else null
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (maskBrush != null) Modifier.height(TopClockMask.HeightDp.dp).background(maskBrush) else Modifier)
+            .padding(top = Wear.Space.Xs),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Text(
+            text = timeText,
+            color = Wear.Palette.TextSecondary,
+            fontSize = arcStyle.fontSize,
+            fontWeight = arcStyle.fontWeight,
+            maxLines = 1,
+            modifier = Modifier.testTag("top_clock_flat_text"),
+        )
+    }
+}
+
+@Composable
+fun TopClockBar(modifier: Modifier = Modifier) {
+    TopClockBar(timeText = rememberFormattedClockText(), modifier = modifier)
 }
 
 @Composable
@@ -116,13 +161,8 @@ fun TopClockBar(
 ) {
     // CurvedLayout 的 content 是 SubcomposeLayout 的非组合作用域，主题必须在外面读
     val arcStyle = MaterialTheme.typography.arcMedium
-    val maskBrush = remember {
-        Brush.verticalGradient(
-            *TopClockMask.Stops
-                .map { it.fraction to Wear.Palette.Bg.copy(alpha = it.alpha) }
-                .toTypedArray()
-        )
-    }
+    val isRound = rememberScreenMetrics().isRound
+    val maskBrush = rememberTopClockMaskBrush()
     Box(modifier = modifier) {
         // 顶部柔和渐变遮罩（36dp 高）：时钟字形本身占 y 12..46px，28dp 时 0.55 处就已衰减到 0.42，
         // 正文从时钟底下滚过时会和时刻叠字。这里把顶端做够实、边缘全透明渐出，
@@ -134,25 +174,32 @@ fun TopClockBar(
                 .align(Alignment.TopCenter)
                 .background(maskBrush)
         )
-        CurvedLayout(
-            modifier = Modifier.matchParentSize(),
-            anchor = CLOCK_ANCHOR_DEGREES,
-            radialAlignment = CurvedAlignment.Radial.Outer
-        ) {
-            curvedText(
-                text = timeText,
-                modifier = CurvedModifier.padding(
-                    outer = Wear.Space.Xs,
-                    inner = 0.dp,
-                    before = 0.dp,
-                    after = 0.dp
-                ),
-                maxSweepAngle = CLOCK_MAX_SWEEP_DEGREES,
-                // 默认角向（Normal）即为贴合顶缘的 ∩ 弧：两端下垂、中间最高，且字形正立
-                // 时钟比行标题暗一档：高对比次色读得清且不过分压暗列表顶部
-                color = Wear.Palette.TextSecondary,
-                fontSize = arcStyle.fontSize,
-                fontWeight = arcStyle.fontWeight
+        if (isRound) {
+            CurvedLayout(
+                modifier = Modifier.matchParentSize(),
+                anchor = CLOCK_ANCHOR_DEGREES,
+                radialAlignment = CurvedAlignment.Radial.Outer
+            ) {
+                curvedText(
+                    text = timeText,
+                    modifier = CurvedModifier.padding(
+                        outer = Wear.Space.Xs,
+                        inner = 0.dp,
+                        before = 0.dp,
+                        after = 0.dp
+                    ),
+                    maxSweepAngle = CLOCK_MAX_SWEEP_DEGREES,
+                    // 默认角向（Normal）即为贴合顶缘的 ∩ 弧：两端下垂、中间最高，且字形正立
+                    // 时钟比行标题暗一档：高对比次色读得清且不过分压暗列表顶部
+                    color = Wear.Palette.TextSecondary,
+                    fontSize = arcStyle.fontSize,
+                    fontWeight = arcStyle.fontWeight
+                )
+            }
+        } else {
+            FlatTopClock(
+                timeText = timeText,
+                modifier = Modifier.align(Alignment.TopCenter),
             )
         }
     }

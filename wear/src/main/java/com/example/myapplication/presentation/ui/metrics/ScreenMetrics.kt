@@ -44,6 +44,7 @@ data class ScreenMetrics(
     val widthDp: Float,
     val heightDp: Float,
     val fontScale: Float = StandardFontScale,
+    val isRound: Boolean = true,
 ) {
 
     /** 屏高：非有限输入按 0 处理，保证纵向派生值不产生 NaN。 */
@@ -379,8 +380,12 @@ data class ScreenMetrics(
         /** 只按宽度取档（圆屏下宽高相等，给只关心横向的调用方用）。 */
         fun ofWidth(widthDp: Float): ScreenMetrics = ScreenMetrics(widthDp, widthDp, StandardFontScale)
 
-        fun of(widthDp: Float, heightDp: Float = widthDp, fontScale: Float = StandardFontScale): ScreenMetrics =
-            ScreenMetrics(widthDp, heightDp, fontScale)
+        fun of(
+            widthDp: Float,
+            heightDp: Float = widthDp,
+            fontScale: Float = StandardFontScale,
+            isRound: Boolean = true,
+        ): ScreenMetrics = ScreenMetrics(widthDp, heightDp, fontScale, isRound)
 
         private fun lerp(from: Float, to: Float, fraction: Float): Float = from + (to - from) * fraction
     }

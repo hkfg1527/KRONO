@@ -12,6 +12,7 @@
 
 ## [未发布]
 
+- 新增非 Wear OS 普通原生安卓手表适配（`-PcompatMinSdk=30`，兼容 API 30+ 圆屏与方/矩形屏）：移除未使用的 `play-services-wearable` 依赖（消除合并清单中的 GMS Activity 与版本元数据），放开 `android.hardware.microphone` 必需硬件特征，补充 Shizuku Android 11+ `<queries>` 包可见性；`ScreenMetrics` 统一读取 `isScreenRound`，非圆屏下聊天顶栏与设置页切换为带渐变遮罩的平直居中时钟（修复无 `AppScaffold` 时 `ScreenScaffold.timeText` 槽位未组合上树的问题）；根布局避让系统栏与屏幕挖孔，设置页与终端 3 个输入浮层接入 `imePadding()`；触觉反馈在不支持 `Composition` primitive 时回退为等比幅值单次震动；语音服务探测与控制台前台服务启动增加异常保护；系统遥测按实际平台与屏形描述宿主设备，并补齐 API 30 圆/方屏端到端与兼容守卫测试（真机待验证）。
 - 普通安卓手表试验包（`-PcompatMinSdk=30`）允许缺少手表硬件特征和 Wear OS 共享库。增加 Android 11 通知开关判断及回归测试，后台任务设置接入和真机验证待完成。
 - 应用与仓库更名为 **KRONO**。控制台 `/api/ping` 和 `/healthz` 的 `app` 字段、MCP 客户端名称统一为 `KRONO`。升级时沿用原应用 ID 和签名。
 - 优化流式回复与思考链路表现：思考胶囊收起留出底部空间时镜头同步向前回拉，流式换行起步保留追焦初速避免末行短暂跌入停止键下方，移除末尾消息组多余间距以保留顶部阅读空间。

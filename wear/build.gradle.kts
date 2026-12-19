@@ -122,7 +122,6 @@ dependencies {
     debugImplementation(libs.androidx.wear.tooling.preview)
     implementation(libs.compose.material3)
     debugImplementation(libs.compose.ui.tooling)
-    implementation(libs.play.services.wearable)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)

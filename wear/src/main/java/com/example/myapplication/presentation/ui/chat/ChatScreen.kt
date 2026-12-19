@@ -356,7 +356,9 @@ fun ChatScreen(
                 putExtra(RecognizerIntent.EXTRA_PROMPT, recognizerPrompt)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
-            val activities = context.packageManager.queryIntentActivities(speechIntent, 0)
+            val activities = runCatching {
+                context.packageManager.queryIntentActivities(speechIntent, 0)
+            }.getOrDefault(emptyList())
             if (activities.isNotEmpty()) {
                 try {
                     speechInputLauncher.launch(speechIntent)

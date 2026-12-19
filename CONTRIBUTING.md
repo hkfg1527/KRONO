@@ -15,8 +15,9 @@
 
 | 入口 | 当前状态 |
 | --- | --- |
-| [模块配置](wear/build.gradle.kts) 和 [清单](wear/src/main/AndroidManifest.xml) | `-PcompatMinSdk=30` 放宽手表特征与 Wear 共享库要求。默认包保持 API 33 和原有要求。两种构建使用相同应用 ID。 |
-| [清单测试](wear/src/test/java/com/example/myapplication/WatchManifestTest.kt) | 检查合并后的清单，防止依赖重新引入必需条件。 |
+| [模块配置](wear/build.gradle.kts) 和 [清单](wear/src/main/AndroidManifest.xml) | `-PcompatMinSdk=30` 放宽手表特征与 Wear 共享库要求；默认与兼容包均已移除未使用的 `play-services-wearable`、放开 `microphone` 必需特征并补充 Shizuku `<queries>`。两种构建使用相同应用 ID。 |
+| [清单测试](wear/src/test/java/com/example/myapplication/WatchManifestTest.kt) | 检查合并后的清单，防止依赖重新引入 Wear 必需条件或未使用 GMS 组件。 |
+| [非 Wear OS 冒烟与形态测试](wear/src/testAndroid11/java/com/example/myapplication/presentation) | 覆盖 API 30 圆屏首次引导→文字输入→返回、方/矩形屏平直时钟与进设置页，以及触觉 primitive 不可用降级。 |
 | [通知判断](wear/src/main/java/com/example/myapplication/presentation/ui/settings/BackgroundTaskNotifications.kt) | 已有 API 30 测试。后台任务设置仍在单独开发，本分支暂未接入该设置。 |
 
 在独立克隆中使用下文的 Gradle Wrapper，兼容包参数为 `:wear:testDebugUnitTest :wear:compileReleaseKotlin -PcompatMinSdk=30 --console=plain`。去掉属性再验证默认包。若使用 Robolectric 离线依赖目录，需要同时准备 API 30 和 35。CI 不持有发布证书。

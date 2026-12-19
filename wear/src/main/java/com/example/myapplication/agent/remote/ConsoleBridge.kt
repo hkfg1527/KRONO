@@ -649,7 +649,7 @@ internal object ConsoleBridge {
 
     private fun testAsr(context: Context, preferences: AgentPreferences): String = runBlocking {
         val gateway = VoiceAsrGateway(capture = AudioRecordWavCapture(context))
-        val recognized = SpeechRecognizer.isRecognitionAvailable(context)
+        val recognized = runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
         when (val result = gateway.transcribe(preferences.asrSettings(), recognized)) {
             is AsrResult.Success -> "识别成功：" + result.text
             is AsrResult.Failure -> "识别失败：" + result.reason

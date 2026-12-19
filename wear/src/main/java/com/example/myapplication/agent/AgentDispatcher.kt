@@ -4,10 +4,12 @@ import com.example.myapplication.presentation.ErrorMessage
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.content.IntentFilter
 import android.os.BatteryManager
+import android.os.Build
 import android.util.Log
 import com.example.myapplication.R
 import com.example.myapplication.agent.net.NetworkGate
@@ -206,10 +208,23 @@ class AgentDispatcher(
         // 才拿得到 primaryClip，而这里只在系统提示词构建时（Activity 的 onCreate 阶段、
         // 窗口尚未获得焦点）读一次，那一行的值结构上永远是「空」——留一段恒空的假遥测
         // 只会让模型误以为它知道剪贴板。
+        val isWatch = runCatching {
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)
+        }.getOrDefault(false)
+        val hasWearableLib = runCatching {
+            context.packageManager.systemSharedLibraryNames?.contains("com.google.android.wearable") == true
+        }.getOrDefault(false)
+        val isRound = runCatching { context.resources.configuration.isScreenRound }.getOrDefault(true)
+        val hostShape = HostDeviceDescription.format(
+            isWatch = isWatch,
+            hasWearableLibrary = hasWearableLib,
+            isRound = isRound,
+            sdkInt = Build.VERSION.SDK_INT,
+        )
         return """
         [宿主物理环境与实时感知 Telemetry]:
         - 当前精准系统时刻: $nowStr
-        - 宿主设备物理形态: Wear OS 圆屏穿戴设备（圆形表盘；具体型号不写死，避免告知模型错误事实）
+        - 宿主设备物理形态: $hostShape
         - 电池遥测状态: $batteryLevel
         在回答主人关于时间、日期或电量时，直接引用上述客观事实，无需重复反问。
         """.trimIndent()

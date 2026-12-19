@@ -35,8 +35,9 @@ fun rememberScreenMetrics(): ScreenMetrics {
         heightDp = configuration.screenHeightDp.toFloat()
     }
     val fontScale = configuration.fontScale
+    val isRound = configuration.isScreenRound
 
-    return remember(widthDp, heightDp, fontScale) {
-        ScreenMetrics.of(widthDp = widthDp, heightDp = heightDp, fontScale = fontScale)
+    return remember(widthDp, heightDp, fontScale, isRound) {
+        ScreenMetrics.of(widthDp = widthDp, heightDp = heightDp, fontScale = fontScale, isRound = isRound)
     }
 }

@@ -17,6 +17,10 @@
     <uses-feature
         android:name="android.hardware.type.watch"
         android:required="${wearableLibRequired}" />
+    <!-- 声明 RECORD_AUDIO 会隐式要求麦克风特征；设为可选以保证无内置麦克风或纯文字设备也可安装。 -->
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
 
     <queries>
         <intent>
@@ -38,6 +42,8 @@
             <action android:name="android.intent.action.INSERT" />
             <data android:mimeType="vnd.android.cursor.dir/event" />
         </intent>
+        <!-- Android 11+ 包可见性：允许检测普通安卓手表上是否安装了 Shizuku -->
+        <package android:name="moe.shizuku.privileged.api" />
     </queries>
 
     <!-- 手势返回走 OnBackInvokedCallback：否则 OEM 的边缘右滑会被系统直接当成"回表盘"，

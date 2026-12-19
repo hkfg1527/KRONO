@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
@@ -55,6 +56,7 @@ import androidx.wear.compose.material3.SplitSwitchButton
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TimeText
 import com.example.myapplication.R
+import com.example.myapplication.presentation.ui.FlatTopClock
 import com.example.myapplication.presentation.ui.metrics.rememberScreenMetrics
 import com.example.myapplication.presentation.ui.scroll.CircleFit
 import com.example.myapplication.presentation.ui.scroll.SilkyMotion
@@ -142,13 +144,18 @@ fun SettingsScreenScaffold(
     val effective = rememberSilkyMotion(motion)
     val screenMetrics = rememberScreenMetrics()
     val pinned = showEdgeButton && pinEdgeButton
-    ScreenScaffold(
-        scrollState = state,
-        // 官方边键：贴圆下缘的月牙形按钮，列表能往上滚时自己出来
-        edgeButton = { if (showEdgeButton && !pinned) SettingsEdgeBackButton(onBack) },
-        timeText = if (showTimeText) { { TimeText() } } else null,
-        scrollIndicator = { ScrollIndicator(state) },
-    ) { contentPadding ->
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
+    ) {
+        ScreenScaffold(
+            scrollState = state,
+            // 官方边键：贴圆下缘的月牙形按钮，列表能往上滚时自己出来
+            edgeButton = { if (showEdgeButton && !pinned) SettingsEdgeBackButton(onBack) },
+            timeText = if (showTimeText && screenMetrics.isRound) { { TimeText() } } else null,
+            scrollIndicator = { ScrollIndicator(state) },
+        ) { contentPadding ->
         val layoutDirection = LocalLayoutDirection.current
         // 首项居中垫高：TransformingLazyColumn 在顶部时会 pinToStart 到 contentPadding.top，
         // 事后用负偏移会被强行拉回；直接在进入时把首项前的顶部安全垫高给足，即可让第 1 张卡
@@ -212,6 +219,10 @@ fun SettingsScreenScaffold(
             }
         } else {
             list(Modifier)
+        }
+        }
+        if (showTimeText && !screenMetrics.isRound) {
+            FlatTopClock(showMask = true, modifier = Modifier.align(Alignment.TopCenter))
         }
     }
 }

@@ -1119,7 +1119,7 @@ class AgentToolRegistry(
         return dispatchClockIntent(
             intent = WearClockIntents.alarmIntent(plan),
             unavailableCode = "alarm_app_unavailable",
-            unavailableMessage = "设备上没有能处理 SET_ALARM 的应用（这台可能是没有时钟应用的 Wear 镜像）",
+            unavailableMessage = "设备上没有能处理 SET_ALARM 的应用（当前手表系统可能未预装时钟应用）",
         ) { targetPackage ->
             JSONObject().apply {
                 put("status", "success")
