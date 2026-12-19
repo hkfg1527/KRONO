@@ -97,7 +97,7 @@ fun buildDiagnosticReport(facts: DiagnosticFacts): String {
     val usedMb = facts.heapUsedMb.coerceAtLeast(0L)
     val tail = facts.recentLogLines.takeLast(DIAG_LOG_TAIL_LIMIT)
     return buildString {
-        appendLine("WristAgent diagnostic summary")
+        appendLine("KRONO diagnostic summary")
         appendLine("version: " + facts.versionName + " (" + facts.versionCode + ")")
         appendLine("device: " + device)
         appendLine("sdk: " + facts.sdkInt)

@@ -30,6 +30,7 @@ class DiagnosticReportTest {
     @Test
     fun everyFactLandsOnItsOwnLine() {
         val report = buildDiagnosticReport(facts())
+        assertTrue("摘要标题应使用新品牌名 KRONO", report.startsWith("KRONO diagnostic summary"))
         assertTrue("版本行要同时带 versionName 与 versionCode", report.contains("version: 0.0.0.321 (359)"))
         assertTrue(report.contains("device: Google Pixel Watch 2"))
         assertTrue(report.contains("sdk: 33"))

@@ -37,7 +37,7 @@ class ConsoleHealthzTest {
         val parsed = body(response)
         assertEquals(true, parsed["ok"])
         assertEquals(1, parsed["version"])
-        assertEquals("wristagent", parsed["app"])
+        assertEquals("KRONO", parsed["app"])
         assertEquals(8081, parsed["port"])
         assertEquals(61_000, parsed["uptimeMs"])
         assertEquals("deepseek-chat", parsed["model"])

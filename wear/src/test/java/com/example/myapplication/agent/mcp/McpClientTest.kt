@@ -36,6 +36,13 @@ class McpClientTest {
     }
 
     @Test
+    fun initializeReportsKronoIdentity() = runBlocking {
+        client().ensureInitialized()
+        assertEquals("KRONO", server.clientName)
+        assertEquals("KRONO-MCP/1.0 (Android Wear OS)", server.clientAgent)
+    }
+
+    @Test
     fun handshakeAndToolDiscovery() = runBlocking {
         val client = client()
         val info = client.ensureInitialized()

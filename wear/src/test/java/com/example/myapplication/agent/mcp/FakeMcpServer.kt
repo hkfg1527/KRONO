@@ -15,6 +15,9 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 internal class FakeMcpServer : NanoHTTPD(0) {
 
+    @Volatile var clientName: String? = null
+    @Volatile var clientAgent: String? = null
+
     val requestCount = AtomicInteger(0)
 
     val methods: MutableList<String> = Collections.synchronizedList(mutableListOf<String>())
@@ -60,6 +63,10 @@ internal class FakeMcpServer : NanoHTTPD(0) {
         val request = runCatching { McpJson.parse(body) as? McpJson.Obj }.getOrNull()
             ?: return respond(400, "application/json", "{}")
         val method = request.field("method")?.stringValue() ?: ""
+        if (method == "initialize") {
+            clientName = request.field("params")?.field("clientInfo")?.field("name")?.stringValue()
+            clientAgent = session.headers["user-agent"]
+        }
         methods.add(method)
         val id = request.field("id")
         return when (method) {

@@ -119,7 +119,7 @@ class TerminalGridTest {
         val first = TerminalGrid.rowWidthPx(pixelWatch, rows, 0, linePx, marginPx)
         val middle = TerminalGrid.rowWidthPx(pixelWatch, rows, rows / 2, linePx, marginPx)
         assertTrue("首行 $first 必须明显窄于中线 $middle", first < middle * 0.8f)
-        // 首行仍要够宽：10sp 的 `wristagent` 是 10 格 ≈ 112px
+        // 保留原有 10 格的最小宽度，给 KRONO 和分区名留足空间。
         assertTrue("首行 $first 必须放得下顶栏", first >= 112f)
     }
 
@@ -321,6 +321,7 @@ class TerminalGridTest {
         // 8 行时首行可用宽度 238px；10sp 等宽约 11.25px/格 → 21 格
         val narrowest = TerminalGrid.rowWidthPx(pixelWatch, 8, 0, linePx, marginPx)
         val cells = (narrowest / 11.25f).toInt()
+        assertEquals("KRONO", TerminalText.BANNER_NAME)
         val status = TerminalText.versionLabel("0.0.0.291") + " " + TerminalText.pageLabel(1, 5)
         assertTrue(
             "状态行 `$status` 占 ${TerminalText.cellWidth(status)} 格，必须装进首行的 $cells 格",

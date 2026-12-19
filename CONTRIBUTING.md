@@ -1,6 +1,6 @@
-# 参与 Wrist Agent
+# 参与 KRONO
 
-[回到使用说明](README.md) · [报告问题或提建议](https://github.com/hkfg1527/wristagent/issues/new/choose) · [查看 CI](.github/workflows/android.yml)
+[回到使用说明](README.md) · [报告问题或提建议](https://github.com/hkfg1527/KRONO/issues/new/choose) · [查看 CI](.github/workflows/android.yml)
 
 较大的功能或交互调整请先开 Issue 说明使用场景。报告问题时给出设备、系统 API、应用版本、操作步骤、预期和实际结果。日志只保留必要的错误行，移除密钥、地址、访问码、设备标识和对话内容。
 

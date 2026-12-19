@@ -106,7 +106,7 @@ class ConsoleApiTest {
         val body = json(response)
         assertEquals(true, body["ok"])
         assertEquals(1, body["version"])
-        assertEquals("wristagent", body["app"])
+        assertEquals("KRONO", body["app"])
     }
 
     @Test

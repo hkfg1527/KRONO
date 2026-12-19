@@ -56,7 +56,7 @@ enum class AppScreen {
  * 聊天页只做展示与回调，状态全部来自 [ChatViewModel]。
  */
 @Composable
-fun WearAgentApp(
+fun KronoApp(
     viewModel: ChatViewModel,
     preferences: AgentPreferences,
     toolRegistry: AgentToolRegistry,

@@ -215,7 +215,7 @@ class McpClient(
         /** 与 2024-11-05 版 MCP 规范对齐：服务端不认就退回它自己声明的版本。 */
         const val PROTOCOL_VERSION = "2024-11-05"
 
-        const val CLIENT_NAME = "wrist-agent"
+        const val CLIENT_NAME = "KRONO"
 
         const val CLIENT_VERSION = "0.0.2"
 

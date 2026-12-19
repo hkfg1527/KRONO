@@ -672,7 +672,7 @@ class AgentToolRegistry(
                 requestMethod = "GET"
                 connectTimeout = 5000
                 readTimeout = 7000
-                setRequestProperty("User-Agent", "WearAgent/1.0 (Android Wear OS)")
+                setRequestProperty("User-Agent", "KRONO/1.0 (Android Wear OS)")
             }
 
             val responseCode = conn.responseCode

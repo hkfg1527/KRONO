@@ -706,7 +706,7 @@ class NetworkDiagnostics(
             conn.connectTimeout = connectTimeoutMs
             conn.readTimeout = readTimeoutMs
             conn.setRequestProperty("Accept", "application/json")
-            conn.setRequestProperty("User-Agent", "WristAgent-NetDiag")
+            conn.setRequestProperty("User-Agent", "KRONO-NetDiag")
             if (bodyBytes > 0) {
                 conn.doOutput = true
                 conn.setFixedLengthStreamingMode(bodyBytes)

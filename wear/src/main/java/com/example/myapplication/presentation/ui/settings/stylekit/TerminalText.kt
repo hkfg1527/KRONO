@@ -47,7 +47,7 @@ object TerminalText {
     const val CURSOR_PERIOD_MS = 600L
 
     /** 产品名（不翻译）：顶栏左半边。 */
-    const val BANNER_NAME = "wristagent"
+    const val BANNER_NAME = "KRONO"
 
     /** 版本号前缀：`v0.0.0.291`。 */
     const val VERSION_PREFIX = "v"

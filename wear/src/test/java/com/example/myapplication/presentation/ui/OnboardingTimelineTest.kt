@@ -27,7 +27,7 @@ class OnboardingTimelineTest {
     @Test
     fun fourTilesEndOnTheProjectNameAfterChat() {
         assertEquals(4, OnboardingTimeline.TileCount)
-        assertEquals("Wrist Agent", OnboardingTimeline.ProjectName)
+        assertEquals("KRONO", OnboardingTimeline.ProjectName)
         assertEquals(1f, OnboardingTimeline.Stage.Reply.at(0.76f), 0f)
         assertEquals(0f, OnboardingTimeline.Stage.Brand.at(0.76f), 0f)
         assertEquals(1f, OnboardingTimeline.Stage.Brand.at(0.91f), 0f)

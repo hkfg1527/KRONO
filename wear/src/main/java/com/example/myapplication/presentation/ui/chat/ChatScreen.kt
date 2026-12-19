@@ -175,7 +175,7 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val state by viewModel.uiState.collectAsState()
 
-    // 动画特效总开关（唯一真值来自 AgentPreferences，由 WearAgentApp 注入）：
+    // 动画特效总开关（唯一真值来自 AgentPreferences，由 KronoApp 注入）：
     // 关掉后点阵整块不参与组合、激荡进度恒为 -1（没有波），底栏与审批的弹性由各组件自己降级
     val animationsEnabled = LocalAnimationsEnabled.current
 

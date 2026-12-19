@@ -476,7 +476,7 @@ private fun IntroTheaterBody(
             },
         )
         BasicText(
-            "腕上智能助手",
+            "腕上独立智能体",
             style = Wear.TextBody.copy(fontSize = 12.sp, color = scheme.primary),
             modifier = Modifier.offset(y = (diameter * 0.245f).dp).graphicsLayer {
                 val enter = Stage.Title.at(progress() - 0.026f)

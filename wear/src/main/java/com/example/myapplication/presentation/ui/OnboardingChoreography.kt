@@ -7,7 +7,7 @@ import kotlin.math.pow
 /** 单一时钟，阶段交叠，转场时不重置进度。 */
 internal object OnboardingTimeline {
     const val TileCount = 4
-    const val ProjectName = "Wrist Agent"
+    const val ProjectName = "KRONO"
     fun durationMs(enabled: Boolean): Int = if (enabled) 13000 else 0
 
     // 欠阻尼弹簧的阶跃响应。末段消掉残余振幅，避免切换绘制层时跳动。

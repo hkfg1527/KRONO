@@ -35,7 +35,7 @@ import com.example.myapplication.agent.GestureRequestQueue
 import com.example.myapplication.agent.remote.ConsoleServer
 import com.example.myapplication.agent.remote.ConsoleService
 import com.example.myapplication.presentation.theme.MyApplicationTheme
-import com.example.myapplication.presentation.ui.chat.WearAgentApp
+import com.example.myapplication.presentation.ui.chat.KronoApp
 
 /**
  * 本模块能接管的物理按键。
@@ -287,7 +287,7 @@ internal class GestureKeyResolver(
 
 /**
  * 宿主外壳：只做窗口形态、外部 intent 分发与"ViewModel ↔ 应用根容器"的接线。
- * 聊天界面的一切状态与业务入口都在 [ChatViewModel]，界面结构在 WearAgentApp/ChatScreen。
+ * 聊天界面的一切状态与业务入口都在 [ChatViewModel]，界面结构在 KronoApp/ChatScreen。
  */
 class MainActivity : ComponentActivity() {
 
@@ -393,7 +393,7 @@ class MainActivity : ComponentActivity() {
         chatViewModel
         setContent {
             MyApplicationTheme {
-                WearAgentApp(
+                KronoApp(
                     viewModel = chatViewModel,
                     preferences = preferences,
                     toolRegistry = toolRegistry,

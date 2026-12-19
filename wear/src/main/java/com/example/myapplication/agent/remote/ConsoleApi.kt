@@ -416,7 +416,7 @@ class ConsoleApi(
         ConsoleResponse.json(status, ConsoleJson.write(payload))
 
     companion object {
-        const val APP_NAME = "wristagent"
+        const val APP_NAME = "KRONO"
         const val API_VERSION = 1
         const val HEALTHZ_PATH = "/healthz"
         const val MAX_BODY_BYTES = 64 * 1024

@@ -186,7 +186,7 @@ class Ui60FpsMotionAuditTest {
             monetSource.contains("fun invalidate(") || monetSource.contains("fun refresh("),
         )
         assertTrue(
-            "WearAgentApp 根部必须以 WearMaterialTheme 包裹全站三页（引导/主页/设置）",
+            "KronoApp 根部必须以 WearMaterialTheme 包裹全站三页（引导/主页/设置）",
             chatAppSource.contains("WearMaterialTheme"),
         )
         assertFalse(

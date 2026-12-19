@@ -191,7 +191,7 @@ class McpHttpTransport(private val timeouts: McpTimeouts = McpTimeouts()) {
 
         const val SESSION_HEADER = "Mcp-Session-Id"
 
-        private const val USER_AGENT = "WristAgent-MCP/1.0 (Android Wear OS)"
+        private const val USER_AGENT = "KRONO-MCP/1.0 (Android Wear OS)"
 
         /** 单次读取上限：64K 字符足够装下任何正常的 MCP 响应（工具结果在工具层还会再截断一次）。 */
         private const val MAX_BODY_CHARS = 64 * 1024

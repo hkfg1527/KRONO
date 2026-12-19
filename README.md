@@ -1,13 +1,13 @@
-# Wrist Agent · 腕上助手
+# KRONO · 腕上独立智能体
 
 在 Wear OS 圆形手表上用语音、文字或图片提问，让模型调用闹钟、计时器和日历等工具。手表直接连接你配置的模型服务，无需手机伴侣应用。日常对话无需 Root。
 
-[下载 v4.0.0](https://github.com/hkfg1527/wristagent/releases/tag/v4.0.0) · [首次使用](#首次使用) · [工具与权限](#工具与权限) · [常见问题](#常见问题) · [更新日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md)
+[下载 v4.0.0](https://github.com/hkfg1527/KRONO/releases/tag/v4.0.0) · [首次使用](#首次使用) · [工具与权限](#工具与权限) · [常见问题](#常见问题) · [更新日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md)
 
 ## 首次使用
 
 1. **检查手表。** 标准包适用于 Wear OS 4 及以上（API 33+），面向 192dp、233dp、240dp 圆屏。当前公开版为 4.0.0（371），应用 ID 为 `dev.ghr.wristagent`。
-2. **安装。** 从上方发布页下载 `WristAgent-v4.0.0-wear-release.apk`。已开启 ADB 调试的用户可按下方示例指定手表。升级时保留现有数据，遇到签名冲突先核实来源。
+2. **安装。** v4.0.0 发布于更名前，下载文件仍为 `WristAgent-v4.0.0-wear-release.apk`。已开启 ADB 调试的用户可按下方示例指定手表。升级时保留现有数据，遇到签名冲突先核实来源。
 3. **连接模型。** 上滑进入设置，在「连接」中填写 API 地址、协议、模型 ID 和凭据。也可临时开启网页控制台，在同一可信网络中按手表显示的地址和访问码操作，用完关闭。
 4. **先试一次对话。** 点按语音球说“帮我设一个五分钟的计时器”。检查审批内容，在手表的时钟应用中核实结果。系统没有对应应用时，可先用普通文本问答检查连接。
 
@@ -73,7 +73,7 @@ adb -s $serial install -r .\WristAgent-v4.0.0-wear-release.apk
 <details>
 <summary>如何报告故障或参与开发</summary>
 
-[提交问题或建议](https://github.com/hkfg1527/wristagent/issues/new/choose)时提供版本、手表型号、API 级别、复现步骤和已脱敏的现象。[贡献指南](CONTRIBUTING.md)列出源码目录、构建前提、测试选择和签名区别。[Android CI](https://github.com/hkfg1527/wristagent/actions/workflows/android.yml)展示公开提交的单测结果。
+[提交问题或建议](https://github.com/hkfg1527/KRONO/issues/new/choose)时提供版本、手表型号、API 级别、复现步骤和已脱敏的现象。[贡献指南](CONTRIBUTING.md)列出源码目录、构建前提、测试选择和签名区别。[Android CI](https://github.com/hkfg1527/KRONO/actions/workflows/android.yml)展示公开提交的单测结果。
 
 </details>
 

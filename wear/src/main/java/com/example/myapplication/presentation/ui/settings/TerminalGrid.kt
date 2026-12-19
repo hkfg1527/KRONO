@@ -34,7 +34,7 @@ object TerminalGrid {
     /**
      * 最窄一行至少要有这么宽（dp）。
      *
-     * 低于它，顶栏连 `wristagent` 都放不下、正文标题会被挤成省略号，说明该少放一行而不是硬塞。
+     * 低于它，顶栏连 `KRONO` 都放不下、正文标题会被挤成省略号，说明该少放一行而不是硬塞。
      */
     const val MinRowWidthDp = 96f
 

@@ -1,4 +1,4 @@
-/* WristAgent 控制台 · Material 3 Expressive (M3E) 设置面板
+/* KRONO 控制台 · Material 3 Expressive (M3E) 设置面板
  * 纯原生 ES2020，零外部依赖、零 CDN。图标全部内联 SVG。
  * 写操作防抖 POST /api/settings；仅 SERVER_KEYS 中的键会外发给手表端。
  */
@@ -345,7 +345,7 @@
   function renderFoot() {
     if (!dom.foot) return;
     dom.foot.textContent = '';
-    var bits = ['WristAgent Material 3 控制台' + (state.ping && state.ping.version ? ' · API v' + state.ping.version : '')];
+    var bits = ['KRONO Material 3 控制台' + (state.ping && state.ping.version ? ' · API v' + state.ping.version : '')];
     if (state.ready) bits.push('运行 ' + fmtUptime(state.runtime && state.runtime.uptimeMs));
     bits.push('改动即时同步 · X-Console-Token 鉴权');
     dom.foot.appendChild(h('div', { text: bits.join(' · ') }));
@@ -1970,7 +1970,7 @@
     });
 
     dom.content.appendChild(wrap);
-    document.title = p.title + ' · WristAgent 控制台';
+    document.title = p.title + ' · KRONO 控制台';
     syncAll();
   }
 

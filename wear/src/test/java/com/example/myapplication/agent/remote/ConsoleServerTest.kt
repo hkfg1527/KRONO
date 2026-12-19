@@ -122,7 +122,7 @@ class ConsoleServerTest {
             assertEquals(port, server.port)
             val authorized = http("/api/ping?t=" + token, port)
             assertEquals(200, authorized.first)
-            assertTrue("unexpected body: " + authorized.second, authorized.second.contains("wristagent"))
+            assertTrue("unexpected body: " + authorized.second, authorized.second.contains("KRONO"))
             val denied = http("/api/ping", port)
             assertEquals(401, denied.first)
             assertTrue("unexpected body: " + denied.second, denied.second.contains("unauthorized"))
