@@ -494,6 +494,21 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun `记住并放行在动画期间超时不能留下永久授权`() = runTest {
+        val gateway = FakeAgentGateway()
+        val vm = viewModel(gateway, approvalTimeoutMs = 100L)
+        val risk = matrixDensityRisk.copy(commandText = "getprop ro.build.version.release", rememberable = true)
+        var answer: Boolean? = null
+        launch { answer = gateway.requestApproval("run_shell", risk) }
+        runCurrent()
+        assertTrue(vm.uiState.value.pendingApproval?.rememberable == true)
+        vm.approvePendingAndRemember()
+        advanceUntilIdle()
+        assertEquals(false, answer)
+        assertTrue("已超时的命令不能绕过下一次审批", gateway.preferences.rememberedShellCommandList().isEmpty())
+    }
+
+    @Test
     fun `记住并放行把命令写进持久清单，同一条命令不再弹审批`() = runTest {
         val gateway = FakeAgentGateway()
         val vm = viewModel(gateway)
