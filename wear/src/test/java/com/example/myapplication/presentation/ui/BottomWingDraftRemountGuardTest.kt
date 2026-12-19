@@ -89,12 +89,12 @@ class BottomWingDraftRemountGuardTest {
     fun theDialogCardTakesItsSizeFromTheOfficialRatioMetrics() {
         val dialog = cleanCode(DialogPath)
         assertTrue(
-            "卡片宽必须来自 WingDialogCardMetrics.cardWidthDp（官方 5.2% 水平边距比例）",
-            dialog.contains("WingDialogCardMetrics.cardWidthDp")
+            "卡片尺寸必须来自 WingDialogCardMetrics.safeCardSizeDp（保留官方比例并内接圆屏安全圆）",
+            dialog.contains("WingDialogCardMetrics.safeCardSizeDp")
         )
         assertTrue(
-            "卡片高必须来自 WingDialogCardMetrics.cardHeightDp（官方 10% 垂直边距比例）",
-            dialog.contains("WingDialogCardMetrics.cardHeightDp")
+            "卡片初始 rect 必须来自 WingDialogCardMetrics.safeCardRectDp",
+            dialog.contains("WingDialogCardMetrics.safeCardRectDp")
         )
         // 旧断言是「输入行最小行高必须走 48dp 硬约束令牌」。那条 48dp 封顶正是把 37.6dp 空白
         // 堆在卡片中间的根因（192dp 卡实测），已随布局契约改为「输入框吃满卡内剩余高度」而移除；

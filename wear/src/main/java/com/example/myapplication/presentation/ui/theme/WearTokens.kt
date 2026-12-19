@@ -30,22 +30,22 @@ object Wear {
     /** 颜色令牌。 */
     object Palette {
         val Bg = Color(0xFF000000)
-        val Surface = Color(0xFF0D1014)
-        val SurfaceAlt = Color(0xFF1B212A)
+        val Surface = Color(0xFF121212)
+        val SurfaceAlt = Color(0xFF222222)
 
-        /** 发丝线：黑底 1.73:1，OLED 上"时有时无"的下限，再暗就等于没画。 */
-        val Border = Color(0xFF32363E)
-        val TextPrimary = Color(0xFFF5F7FA)
+        /** 发丝线：纯黑底上的中性灰分隔线。 */
+        val Border = Color(0xFF454545)
+        val TextPrimary = Color(0xFFFAFAFA)
 
-        /** 行取值 / 次要图形 / 曲面时钟：黑底 9.28:1，抬腕一瞬间也要读得清。 */
-        val TextSecondary = Color(0xFFA3ADBD)
+        /** 行取值 / 次要图形 / 曲面时钟：纯黑底 9.9:1。 */
+        val TextSecondary = Color(0xFFB3B3B3)
 
-        /** 最暗一档可读文字：黑底 5.76:1，仍过 WCAG AA 4.5:1；再暗就不许承载文字。 */
-        val TextMuted = Color(0xFF7C8798)
-        val Accent = Color(0xFF4FC3F7)
+        /** 最暗一档可读文字：纯黑底 6.27:1（过 WCAG AA），对 SurfaceAlt 4.46:1（过 WCAG 1.4.11 3:1）。 */
+        val TextMuted = Color(0xFF8C8C8C)
+        val Accent = Color(0xFFE4E4E4)
 
-        /** 默认蓝下的配套面（手挑值）：页面读投影 [Wear.AccentSurface]，这枚只作默认档定义。 */
-        val AccentDim = Color(0xFF0E3A4E)
+        /** 默认黑白灰下的配套深灰面。 */
+        val AccentDim = Color(0xFF313131)
 
         /** 中度风险黄：审批页中风险等级的标题、危险条与滑轨强调色。 */
         val Warning = Color(0xFFF5B942)
@@ -53,13 +53,8 @@ object Wear {
         val DangerSurface = Color(0xFF2A1215)
         val Success = Color(0xFF4ADE80)
 
-        /**
-         * 主键底色：冷银白（黑底 14.6:1）。
-         *
-         * 曾经压到 #8C96A6 想让正文独占焦点，真机判定"灰得难看" —— 主键是品牌识别物，
-         * 它就该是屏上最亮的东西；层级改由「面」和「留白」承担，不再靠压低主键。
-         */
-        val Orb = Color(0xFFCDD3DC)
+        /** 主键底色：浅银灰（纯黑底 13.1:1，与 Accent/TextPrimary 保持明显层级）。 */
+        val Orb = Color(0xFFCFCFCF)
     }
 
     /**
@@ -320,11 +315,8 @@ val LocalAccentColor = compositionLocalOf<Color?> { null }
 val LocalFontScale = compositionLocalOf<Float?> { null }
 
 /**
- * 当前强调色：主题覆盖优先，其次是外观设置的显式覆盖；两者都没有时进入动态取色
- * （API 33+ 官方 dynamicColorScheme 的 primary），不可用/失败回退 M3 baseline 紫
- * （算法与记忆见 [MonetAccent]）。硬编码蓝 #4FC3F7 不再参与默认档。
- *
- * 首次读取时把持久化值灌进内存（进程内只做一次），因此冷启动的聊天页也拿得到上次的选择。
+ * 当前强调色：主题覆盖优先，其次是显式选择的彩色预设；显式开启动态取色（MONET）时
+ * 走系统 dynamicColorScheme（不可用则回退黑白灰）；默认回到纯黑白灰 [Wear.Palette.Accent]。
  */
 @Composable
 @ReadOnlyComposable
@@ -332,7 +324,11 @@ internal fun resolveAccent(): Color {
     AppearanceBootstrap.ensure(LocalContext.current)
     return LocalAccentColor.current
         ?: WearAppearance.accentOverride
-        ?: MonetAccent.current(LocalContext.current)
+        ?: if (WearAppearance.useMonetAccent) {
+            MonetAccent.current(LocalContext.current)
+        } else {
+            Wear.Palette.Accent
+        }
 }
 
 /**

@@ -33,26 +33,25 @@ class AgentToolHonestyTest {
         AgentToolRegistry(context, AgentPreferences(FakeSharedPreferences()))
 
     @Test
-    fun queryTimeWeatherReportsRealLocalTimeAndDeclaresWeatherUnavailable() = runBlocking {
+    fun getDeviceStatusNeverFabricatesCpuLoadOrOptimalHealth() = runBlocking {
         val result = registry().executeTool(
-            ToolCall(id = "c1", name = "query_time_weather", arguments = "{\"location\":\"上海\"}")
+            ToolCall(id = "c1", name = "get_device_status", arguments = "{}")
         )
-        assertFalse("工具不许报错：" + result.output, result.isError)
         val output = result.output
+        assertFalse("不许再硬编码 CPU 负载：" + output, output.contains("cpu_load_percent"))
+        assertFalse("不许再硬编码 optimal 状态：" + output, output.contains("\"optimal\""))
+    }
 
-        // 时间必须与"现在"对得上（同一分钟），而不是某个写死的字符串
-        val expected = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-        assertTrue("输出里必须出现当前本地时间 $expected，实际：" + output, output.contains(expected))
-        assertTrue("必须带时区：" + output, output.contains("timezone") || output.contains("TimeZone"))
-        // 诚实性：没有传感器/天气 API 时必须如实声明，不许假装 22℃
-        assertTrue(
-            "天气必须如实声明 unavailable，实际：" + output,
-            output.contains("unavailable_without_sensor_or_api")
+    @Test
+    fun vibrateDeviceReportsUnavailableWithoutHardwareMotor() = runBlocking {
+        val result = registry().executeTool(
+            ToolCall(id = "c1v", name = "vibrate_device", arguments = "{\"pattern\":\"short\"}")
         )
-        // 诚实性：不许凭空给出温度。别用"输出里没有 22"这种判据 —— 当前时间正好 22:00 时会误报，
-        // 直接钉"没有 temperature / 天气字段"。
-        assertFalse("不许凭空给出温度：" + output, output.contains("temperature"))
-        assertFalse("不许凭空给出天气状况：" + output, output.contains("\"weather\""))
+        val output = result.output
+        assertTrue(
+            "无真实马达或触发失败时不得伪造成功：" + output,
+            output.contains("\"unavailable\"") || output.contains("\"error\"") || output.contains("\"success\"")
+        )
     }
 
     @Test

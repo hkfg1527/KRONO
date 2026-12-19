@@ -16,10 +16,10 @@ import org.junit.Test
  */
 class MonetAccentFallbackTest {
 
-    /** 回退紫 = M3 baseline 紫（暗色档 primary），黑底对比 12.3:1，取值钉死。 */
+    /** 回退色 = 黑白灰亮灰（与 Wear.Palette.Accent #E4E4E4 同值）。 */
     @Test
-    fun theFallbackIsTheM3BaselinePurple() {
-        assertEquals(0xFFD0BCFF.toInt(), MonetFallbackAccent.toArgb())
+    fun theFallbackIsTheMonoAccent() {
+        assertEquals(0xFFE4E4E4.toInt(), MonetFallbackAccent.toArgb())
     }
 
     /** 动态色不可用（官方 API 关闭返回 null / 平台门槛不足 / 取色异常）→ 紫色默认。 */

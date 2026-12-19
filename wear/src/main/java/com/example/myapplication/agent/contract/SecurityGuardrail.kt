@@ -97,8 +97,8 @@ class SecurityGuardrail {
             )
         }
 
-        // 判定该工具是否属于高危系统修改类
-        val isSystemControlTool = toolName in listOf("set_system_power_mode", "adjust_matrix_density")
+        // 判定该工具是否属于系统外观修改类
+        val isSystemControlTool = toolName == "adjust_matrix_density"
 
         return when (mode) {
             SecurityMode.EXPERT -> RiskAssessment(
@@ -110,11 +110,7 @@ class SecurityGuardrail {
 
             SecurityMode.STANDARD -> {
                 if (isSystemControlTool) {
-                    val summary = if (toolName == "set_system_power_mode") {
-                        "该操作将变更系统功耗设置，可能影响后台同步频率。"
-                    } else {
-                        "该操作将调整手表屏幕点阵间距。"
-                    }
+                    val summary = "该操作将调整手表屏幕点阵间距。"
                     RiskAssessment(
                         isHardBlocked = false,
                         isHighRisk = true,
@@ -122,7 +118,7 @@ class SecurityGuardrail {
                         requireCooldownSeconds = 0
                     )
                 } else {
-                    // 只读工具 (查电量、时间、天气、网络搜索) 直接放行
+                    // 只读工具 (查电量、网络搜索) 直接放行
                     RiskAssessment(
                         isHardBlocked = false,
                         isHighRisk = false,
@@ -145,7 +141,6 @@ class SecurityGuardrail {
                     // 普通读数工具在严格模式下也提示确认，但无需 3 秒锁
                     val friendlyName = when (toolName) {
                         "get_device_status" -> "获取手表电量与硬件温度"
-                        "query_time_weather" -> "获取当前时间与本地天气"
                         "vibrate_device" -> "触发表盘马达振动"
                         "web_search" -> "连接互联网搜索资讯"
                         else -> toolName

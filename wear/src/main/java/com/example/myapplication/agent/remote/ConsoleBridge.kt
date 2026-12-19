@@ -96,8 +96,6 @@ class AgentPreferencesSettingsPort(
         "toolDeviceStatusEnabled" to preferences.toolDeviceStatusEnabled,
         "toolVibrateEnabled" to preferences.toolVibrateEnabled,
         "toolMatrixDensityEnabled" to preferences.toolMatrixDensityEnabled,
-        "toolPowerModeEnabled" to preferences.toolPowerModeEnabled,
-        "toolWeatherEnabled" to preferences.toolWeatherEnabled,
         "toolWebSearchEnabled" to preferences.toolWebSearchEnabled,
         "toolClockEnabled" to preferences.toolClockEnabled,
         "toolCalendarEnabled" to preferences.toolCalendarEnabled,
@@ -136,6 +134,7 @@ class AgentPreferencesSettingsPort(
         "ttsQueueMode" to preferences.ttsQueueMode.name,
         "rotaryGain" to preferences.rotaryScrollGain,
         "hapticAmplitude" to preferences.hapticAmplitude.name,
+        "hapticStrength" to preferences.hapticStrength,
         "fontScale" to readFontScale(),
         "accentPreset" to readAccentPreset(),
         "modelConfigsJson" to ModelConfigCodec.forConsole(preferences.modelConfigsJson),
@@ -207,8 +206,6 @@ class AgentPreferencesSettingsPort(
             "toolDeviceStatusEnabled" -> preferences.toolDeviceStatusEnabled = value as? Boolean ?: return ConsoleWriteResult.READ_ONLY
             "toolVibrateEnabled" -> preferences.toolVibrateEnabled = value as? Boolean ?: return ConsoleWriteResult.READ_ONLY
             "toolMatrixDensityEnabled" -> preferences.toolMatrixDensityEnabled = value as? Boolean ?: return ConsoleWriteResult.READ_ONLY
-            "toolPowerModeEnabled" -> preferences.toolPowerModeEnabled = value as? Boolean ?: return ConsoleWriteResult.READ_ONLY
-            "toolWeatherEnabled" -> preferences.toolWeatherEnabled = value as? Boolean ?: return ConsoleWriteResult.READ_ONLY
             "toolWebSearchEnabled" -> preferences.toolWebSearchEnabled = value as? Boolean ?: return ConsoleWriteResult.READ_ONLY
             "toolClockEnabled" -> preferences.toolClockEnabled = value as? Boolean ?: return ConsoleWriteResult.READ_ONLY
             "toolCalendarEnabled" -> preferences.toolCalendarEnabled = value as? Boolean ?: return ConsoleWriteResult.READ_ONLY
@@ -310,6 +307,8 @@ class AgentPreferencesSettingsPort(
                     ?: return ConsoleWriteResult.READ_ONLY
                 preferences.hapticAmplitude = amp
             }
+            "hapticStrength" -> preferences.hapticStrength =
+                (value as? Number)?.toFloat() ?: return ConsoleWriteResult.READ_ONLY
             "fontScale" -> {
                 val scale = (value as? Number)?.toFloat() ?: return ConsoleWriteResult.READ_ONLY
                 val clamped = scale.coerceIn(0.85f, 1.45f)
@@ -320,17 +319,38 @@ class AgentPreferencesSettingsPort(
             }
             "accentPreset" -> {
                 val name = (value as? String)?.trim()?.uppercase() ?: return ConsoleWriteResult.READ_ONLY
-                if (name == "MONET") {
-                    appearancePrefs?.edit()?.remove(AppearanceStore.KEY_ACCENT)?.apply()
-                    Snapshot.withMutableSnapshot {
-                        WearAppearance.accentOverride = null
+                when (name) {
+                    "MONO" -> {
+                        appearancePrefs?.edit()
+                            ?.remove(AppearanceStore.KEY_ACCENT)
+                            ?.putString(AppearanceStore.KEY_ACCENT_MODE, AppearanceStore.MODE_MONO)
+                            ?.apply()
+                        Snapshot.withMutableSnapshot {
+                            WearAppearance.useMonetAccent = false
+                            WearAppearance.accentOverride = null
+                        }
                     }
-                } else {
-                    val preset = AccentPreset.values().firstOrNull { it.name == name }
-                        ?: return ConsoleWriteResult.READ_ONLY
-                    appearancePrefs?.edit()?.putInt(AppearanceStore.KEY_ACCENT, preset.color.toArgb())?.apply()
-                    Snapshot.withMutableSnapshot {
-                        WearAppearance.accentOverride = preset.color
+                    "MONET" -> {
+                        appearancePrefs?.edit()
+                            ?.remove(AppearanceStore.KEY_ACCENT)
+                            ?.putString(AppearanceStore.KEY_ACCENT_MODE, AppearanceStore.MODE_MONET)
+                            ?.apply()
+                        Snapshot.withMutableSnapshot {
+                            WearAppearance.accentOverride = null
+                            WearAppearance.useMonetAccent = true
+                        }
+                    }
+                    else -> {
+                        val preset = AccentPreset.values().firstOrNull { it.name == name }
+                            ?: return ConsoleWriteResult.READ_ONLY
+                        appearancePrefs?.edit()
+                            ?.putInt(AppearanceStore.KEY_ACCENT, preset.color.toArgb())
+                            ?.putString(AppearanceStore.KEY_ACCENT_MODE, AppearanceStore.MODE_PRESET)
+                            ?.apply()
+                        Snapshot.withMutableSnapshot {
+                            WearAppearance.useMonetAccent = false
+                            WearAppearance.accentOverride = preset.color
+                        }
                     }
                 }
             }
@@ -431,11 +451,19 @@ class AgentPreferencesSettingsPort(
             ?: WearAppearance.fontScale
 
     private fun readAccentPreset(): String {
-        if (appearancePrefs != null && appearancePrefs.contains(AppearanceStore.KEY_ACCENT)) {
-            val argb = appearancePrefs.getInt(AppearanceStore.KEY_ACCENT, Int.MIN_VALUE)
-            return if (argb == Int.MIN_VALUE) "MONET" else AccentPreset.of(Color(argb)).name
+        if (appearancePrefs != null) {
+            if (appearancePrefs.getString(AppearanceStore.KEY_ACCENT_MODE, null) == AppearanceStore.MODE_MONET) {
+                return "MONET"
+            }
+            if (appearancePrefs.contains(AppearanceStore.KEY_ACCENT)) {
+                val argb = appearancePrefs.getInt(AppearanceStore.KEY_ACCENT, Int.MIN_VALUE)
+                return if (argb == Int.MIN_VALUE) "MONO" else AccentPreset.of(Color(argb)).name
+            }
         }
-        return WearAppearance.accentOverride?.let { AccentPreset.of(it).name } ?: "MONET"
+        return when {
+            WearAppearance.useMonetAccent -> "MONET"
+            else -> WearAppearance.accentOverride?.let { AccentPreset.of(it).name } ?: "MONO"
+        }
     }
 
     private fun coerceJsonString(value: Any): String? = when (value) {

@@ -46,8 +46,8 @@ class HapticAmplitudeTest {
         val haptics = readProjectFile(
             "src/main/java/com/example/myapplication/presentation/ui/settings/SettingsHaptics.kt"
         )
-        val occurrences = Regex(Regex.escape("preferences.hapticAmplitude.scale")).findAll(haptics).count()
-        assertTrue("刻度震动与确认震动都必须读档位，实际 " + occurrences + " 处", occurrences >= 2)
+        val occurrences = Regex(Regex.escape("preferences.hapticStrength")).findAll(haptics).count()
+        assertTrue("滚动/刻度/确认震动都必须读无级强度，实际 " + occurrences + " 处", occurrences >= 3)
         assertTrue(
             "必须用官方 primitive 组合，而不是自造波形",
             haptics.contains("VibrationEffect.startComposition()") &&

@@ -25,14 +25,6 @@
 
     <!-- Voice and ASR section. -->
 
-    <!-- Privileged execution (Root / Shizuku) section. -->
-    <string name="settings_privilege_root_available">Available</string>
-    <string name="settings_privilege_root_unavailable">Unavailable</string>
-    <string name="settings_privilege_shizuku_installed">Installed</string>
-    <string name="settings_privilege_shizuku_not_installed">Not installed</string>
-    <string name="settings_privilege_shizuku_granted">Granted</string>
-    <string name="settings_privilege_shizuku_not_granted">Not granted</string>
-
     <!-- 设置页骨架：返回键、输入对话框与文本入口取值。 -->
     <!-- 没在跑 = 没有端口可报：这一行只显示"未运行"，不给假端口。 -->
     <!-- 根页取值只放端口号本身：「Port」会把 15sp 的「Web Console」挤成两行；
@@ -233,7 +225,6 @@
     <string name="settings_row_compress_threshold">Compress at</string>
     <string name="settings_row_tool_device_status">Device status</string>
     <string name="settings_row_tool_vibrate">Vibration</string>
-    <string name="settings_row_tool_weather">Weather</string>
     <string name="settings_row_tool_web_search">Web search</string>
     <string name="settings_row_asr">Voice input</string>
     <string name="settings_row_auto_speak">Read replies aloud</string>
@@ -314,7 +305,7 @@
          所以把「在手机浏览器里改」这条路指出来 —— 地址与访问码都在这一项的详情页里。
          不运行时不编端口：详情页只写「未运行」，复制动作直接不出现。 -->
     <string name="settings_row_console">Web console</string>
-    <string name="settings_summary_console">Tap the address to copy it, then open it in the phone browser</string>
+    <string name="settings_summary_console">Scan the QR code with your phone, or tap the address to copy</string>
     <string name="settings_console_not_running">Not running</string>
     <string name="settings_console_code_label">Access code</string>
     <string name="settings_console_copied">Copied</string>
@@ -358,8 +349,9 @@
     <string name="settings_row_font_scale">Font size</string>
     <string name="settings_summary_font_scale">Scale text across the watch UI</string>
     <string name="settings_row_accent_preset">Accent color</string>
-    <string name="settings_summary_accent_preset">Dynamic Monet or a fixed palette color</string>
-    <string name="settings_accent_monet">Monet (Dynamic)</string>
+    <string name="settings_summary_accent_preset">Monochrome default, dynamic color (if supported), or a fixed color</string>
+    <string name="settings_accent_mono">Monochrome</string>
+    <string name="settings_accent_monet">Dynamic (Monet)</string>
     <string name="settings_row_memory_manage">Memory entries</string>
     <string name="settings_summary_memory_manage">Inspect, add, delete or clear saved memories</string>
     <string name="settings_action_run">Run</string>
@@ -403,7 +395,7 @@
     <string name="settings_summary_tool_calendar">Opens the new-event screen of the watch calendar with fields prefilled; the event is saved only after you confirm there</string>
 
     <string name="settings_row_diag_export">Export diagnostics</string>
-    <string name="settings_summary_diag_export">Writes version, device, SDK, memory, current model and a log placeholder into the app-private folder</string>
+    <string name="settings_summary_diag_export">Writes version, device, SDK, memory, current model and recent in-app logs into the app-private folder</string>
     <string name="settings_diag_export_written">Written to</string>
     <string name="settings_diag_export_failed">Export failed</string>
 
@@ -492,7 +484,6 @@
     <string name="settings_sandbox_workspace">Workspace</string>
     <string name="settings_sandbox_full">Full</string>
     <string name="settings_row_tool_matrix_density">Matrix density tool</string>
-    <string name="settings_row_tool_power_mode">Power mode tool</string>
     <string name="settings_row_parallel_tools">Parallel tool calls</string>
     <string name="settings_summary_parallel_tools">Allow multiple tool invocations per model turn</string>
     <string name="settings_row_max_agent_steps">Max steps per turn</string>
@@ -538,5 +529,4 @@
     <string name="settings_row_prompt_preset">Prompt preset</string>
     <string name="settings_summary_prompt_preset">Active role template appended to system prompt</string>
     <string name="settings_prompt_preset_none">None (default)</string>
-    <string name="settings_background_denied">Background tasks are off. Allow notifications in system settings to view and stop tasks.</string>
 </resources>

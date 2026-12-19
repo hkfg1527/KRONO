@@ -74,7 +74,8 @@ class AccentRuntimeSourceGuardTest {
             "静态令牌只允许留在这两处：默认档定义、M3 配色投影（toneOf 已改成把强调色当参数收）；新增一处就会在这里红",
             mapOf(
                 "settings/AppearanceSettings.kt" to 1,
-                "theme/WearMaterialTheme.kt" to 2
+                "theme/WearMaterialTheme.kt" to 2,
+                "theme/WearTokens.kt" to 1,
             ),
             actual
         )

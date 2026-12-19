@@ -149,6 +149,35 @@ fun monetSchemeOf(
     accent: Color,
     dynamicScheme: ColorScheme? = null,
 ): ColorScheme {
+    // 默认黑白灰（低饱和度无彩色）走沉稳 OLED 黑灰阶梯，不进行高饱和度彩色染色。
+    if (hsvSaturationOf(accent) < 0.05f) {
+        return base.copy(
+            primary = accent,
+            primaryDim = accentSurfaceOf(accent),
+            primaryContainer = Color(0xFF2E2E2E),
+            onPrimary = Wear.Palette.Bg,
+            onPrimaryContainer = accent,
+            secondary = Color(0xFFC8C8C8),
+            secondaryDim = Color(0xFF222222),
+            secondaryContainer = Color(0xFF222222),
+            onSecondary = Wear.Palette.Bg,
+            onSecondaryContainer = Color(0xFFE2E2E2),
+            tertiary = Color(0xFFA0A0A0),
+            tertiaryDim = Color(0xFF1D1D1D),
+            tertiaryContainer = Color(0xFF1D1D1D),
+            onTertiary = Wear.Palette.Bg,
+            onTertiaryContainer = Color(0xFFC8C8C8),
+            surfaceContainerLow = Color(0xFF121212),
+            surfaceContainer = Color(0xFF1A1A1A),
+            surfaceContainerHigh = Color(0xFF262626),
+            onSurface = Wear.Palette.TextPrimary,
+            onSurfaceVariant = Wear.Palette.TextSecondary,
+            outline = Wear.Palette.TextMuted,
+            outlineVariant = Wear.Palette.Border,
+            background = Wear.Palette.Bg,
+            onBackground = Wear.Palette.TextPrimary,
+        )
+    }
     val fallbackPrimaryContainer = tonalAccentColor(accent, value = 0.32f, saturationFloor = 0.46f)
     val fallbackSecondaryContainer = tonalAccentColor(accent, value = 0.30f, saturationFloor = 0.44f, hueShiftDeg = 16f)
     val fallbackTertiaryContainer = tonalAccentColor(accent, value = 0.30f, saturationFloor = 0.44f, hueShiftDeg = 60f)

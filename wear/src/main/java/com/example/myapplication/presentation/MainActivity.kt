@@ -32,7 +32,6 @@ import com.example.myapplication.agent.GestureBindingGate
 import com.example.myapplication.agent.GestureBindings
 import com.example.myapplication.agent.GestureEvent
 import com.example.myapplication.agent.GestureRequestQueue
-import com.example.myapplication.agent.remote.ConsoleServer
 import com.example.myapplication.agent.remote.ConsoleService
 import com.example.myapplication.presentation.theme.MyApplicationTheme
 import com.example.myapplication.presentation.ui.chat.KronoApp
@@ -295,9 +294,6 @@ class MainActivity : ComponentActivity() {
     private val externalPromptState = mutableStateOf<ExternalPrompt?>(null)
 
     private val preferences by lazy { AgentPreferences(applicationContext) }
-    // 局域网网页控制台：随 Activity 存活（无前台服务），退到后台被回收即断开。
-    // create() 是单例工厂，重复调用安全；start()/stop() 幂等，端口被占会自动回退 8081/8082。
-    private val consoleServer by lazy { ConsoleServer.create(applicationContext) }
     private val toolRegistry by lazy {
         val appContext = applicationContext
         AgentToolRegistry(appContext).apply {

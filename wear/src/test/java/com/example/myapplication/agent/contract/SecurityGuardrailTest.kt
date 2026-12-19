@@ -90,8 +90,8 @@ class SecurityGuardrailTest {
     fun testNoviceMode_requiresApprovalForAllTools_withCooldownForRisky() {
         // 小白模式 (默认)：所有操作必须审批，中高风险操作必须带 3 秒倒计时锁
         val riskyResult = guardrail.assessTool(
-            toolName = "set_system_power_mode",
-            argsJson = "{\"ultraSaving\": true}",
+            toolName = "adjust_matrix_density",
+            argsJson = "{\"spacingDp\": 12}",
             mode = SecurityMode.NOVICE
         )
         assertFalse(riskyResult.isHardBlocked)
@@ -119,22 +119,22 @@ class SecurityGuardrailTest {
         )
         assertFalse("只读搜索直接放行", safeResult.isHighRisk)
 
-        // 涉及系统控制的工具触发审批
+        // 涉及系统外观控制的工具触发审批
         val riskyResult = guardrail.assessTool(
-            toolName = "set_system_power_mode",
-            argsJson = "{\"ultraSaving\": true}",
+            toolName = "adjust_matrix_density",
+            argsJson = "{\"spacingDp\": 12}",
             mode = SecurityMode.STANDARD
         )
-        assertTrue("系统省电调节需审批", riskyResult.isHighRisk)
-        assertTrue(riskyResult.riskSummary.contains("后台"))
+        assertTrue("点阵间距调节需审批", riskyResult.isHighRisk)
+        assertTrue(riskyResult.riskSummary.contains("点阵"))
     }
 
     @Test
     fun testExpertMode_allowsAllExceptHardBlacklist() {
         // 大佬模式：除硬黑名单外全部放行
         val result = guardrail.assessTool(
-            toolName = "set_system_power_mode",
-            argsJson = "{\"ultraSaving\": true}",
+            toolName = "adjust_matrix_density",
+            argsJson = "{\"spacingDp\": 12}",
             mode = SecurityMode.EXPERT
         )
         assertFalse("大佬模式无需审批", result.isHighRisk)

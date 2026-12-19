@@ -105,7 +105,6 @@ class AgentToolRegistry(
 
     // 观察外部配置或 UI 变化的回调
     var onMatrixDensityChange: ((spacingDp: Float) -> Unit)? = null
-    var onPowerModeChange: ((ultraSaving: Boolean) -> Unit)? = null
 
     /**
      * 把 intent 交给系统界面（闹钟 / 倒计时）的通道。
@@ -126,7 +125,7 @@ class AgentToolRegistry(
             all.add(
                 ToolDefinition(
                     name = "get_device_status",
-                    description = "获取智能手表的当前电池电量、充电状态、电池温度与当前硬件工作负载",
+                    description = "获取智能手表的当前电池电量、充电状态与电池温度",
                     parametersSchema = JSONObject().apply {
                         put("type", "object")
                         put("properties", JSONObject())
@@ -172,45 +171,6 @@ class AgentToolRegistry(
                         props.put("spacingDp", spacingProp)
                         put("properties", props)
                         put("required", JSONArray(listOf("spacingDp")))
-                    }
-                )
-            )
-        }
-
-        if (preferences?.toolPowerModeEnabled ?: true) {
-            all.add(
-                ToolDefinition(
-                    name = "set_system_power_mode",
-                    description = "设置手表电源模式。可开启或关闭极致省电模式",
-                    parametersSchema = JSONObject().apply {
-                        put("type", "object")
-                        val props = JSONObject()
-                        val ultraProp = JSONObject().apply {
-                            put("type", "boolean")
-                            put("description", "是否开启极致省电模式")
-                        }
-                        props.put("ultraSaving", ultraProp)
-                        put("properties", props)
-                        put("required", JSONArray(listOf("ultraSaving")))
-                    }
-                )
-            )
-        }
-
-        if (preferences?.toolWeatherEnabled ?: true) {
-            all.add(
-                ToolDefinition(
-                    name = "query_time_weather",
-                    description = "查询当前手表本地精准系统时间、星期与当前气象环境",
-                    parametersSchema = JSONObject().apply {
-                        put("type", "object")
-                        val props = JSONObject()
-                        val locProp = JSONObject().apply {
-                            put("type", "string")
-                            put("description", "查询地点，默认为本地表盘位置")
-                        }
-                        props.put("location", locProp)
-                        put("properties", props)
                     }
                 )
             )
@@ -499,8 +459,6 @@ class AgentToolRegistry(
                 "adjust_matrix_density", "change_matrix_mode" -> executeChangeMatrix(
                     args.optDouble("spacingDp", 16.0).toFloat()
                 )
-                "set_system_power_mode" -> executeSetPowerMode(args.optBoolean("ultraSaving", true))
-                "query_time_weather" -> executeQueryTimeWeather(args.optString("location", "本地"))
                 "web_search" -> executeWebSearch(args.optString("query", ""))
                 SearchToolGate.TOOL_PROVIDER_SEARCH -> executeProviderWebSearch(args.optString("query", ""))
                 WearClockPolicy.TOOL_SET_ALARM -> executeSetAlarm(args)
@@ -552,61 +510,84 @@ class AgentToolRegistry(
             null,
             IntentFilter(Intent.ACTION_BATTERY_CHANGED)
         )
-        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: 88
-        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: 100
-        val tempRaw = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 330) ?: 330
-        val isCharging = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) == BatteryManager.BATTERY_STATUS_CHARGING
+        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val tempRaw = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
+        val statusRaw = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val isCharging = statusRaw == BatteryManager.BATTERY_STATUS_CHARGING ||
+            statusRaw == BatteryManager.BATTERY_STATUS_FULL
 
-        val batteryPct = if (scale > 0) (level * 100 / scale) else 88
-        val tempCelsius = tempRaw / 10.0
+        val batteryPct = if (level >= 0 && scale > 0) (level * 100 / scale) else null
+        val tempCelsius = if (tempRaw != Int.MIN_VALUE && tempRaw > -1000) tempRaw / 10.0 else null
+        val summaryParts = buildList {
+            if (batteryPct != null) add("电量 ${batteryPct}%") else add("电量未知")
+            if (isCharging) add("正在充电")
+            if (tempCelsius != null) add("电池温度 ${tempCelsius}℃")
+        }
 
         return JSONObject().apply {
-            put("battery_level_percent", batteryPct)
+            if (batteryPct != null) put("battery_level_percent", batteryPct) else put("battery_level_percent", JSONObject.NULL)
             put("is_charging", isCharging)
-            put("battery_temperature_celsius", tempCelsius)
-            put("cpu_load_percent", 4.2)
-            put("status", "optimal")
-            put("summary", "当前电量 ${batteryPct}%，温控 ${tempCelsius}℃ 处于冷态，系统健康状况极佳")
+            if (tempCelsius != null) put("battery_temperature_celsius", tempCelsius) else put("battery_temperature_celsius", JSONObject.NULL)
+            put("status", if (batteryPct != null || tempCelsius != null) "success" else "unavailable")
+            put("summary", "当前${summaryParts.joinToString("，")}")
         }
     }
 
     private fun executeVibrate(pattern: String): JSONObject {
-        try {
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val vibrator = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
                 vm?.defaultVibrator
             } else {
                 @Suppress("DEPRECATION")
                 context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             }
-
-            vibrator?.let {
-                if (it.hasVibrator()) {
-                    when (pattern) {
-                        "short" -> {
-                            it.vibrate(VibrationEffect.createOneShot(45, VibrationEffect.DEFAULT_AMPLITUDE))
-                        }
-                        "double" -> {
-                            val timings = longArrayOf(0, 40, 60, 40)
-                            val amps = intArrayOf(0, 200, 0, 200)
-                            it.vibrate(VibrationEffect.createWaveform(timings, amps, -1))
-                        }
-                        "alert" -> {
-                            it.vibrate(VibrationEffect.createOneShot(220, VibrationEffect.DEFAULT_AMPLITUDE))
-                        }
-                        else -> {
-                            it.vibrate(VibrationEffect.createOneShot(50, VibrationEffect.DEFAULT_AMPLITUDE))
-                        }
-                    }
-                }
+        } catch (e: Exception) {
+            return JSONObject().apply {
+                put("status", "error")
+                put("pattern", pattern)
+                put("message", "读取振动服务失败：${e.javaClass.simpleName}")
             }
-        } catch (_: Exception) {
-            // 模拟器可能缺少硬件马达，捕获保护
         }
-        return JSONObject().apply {
-            put("status", "success")
-            put("pattern", pattern)
-            put("message", "线性马达成功产生 ${pattern} 触觉反馈")
+
+        if (vibrator == null || !vibrator.hasVibrator()) {
+            return JSONObject().apply {
+                put("status", "unavailable")
+                put("pattern", pattern)
+                put("message", "当前设备不支持振动马达")
+            }
+        }
+
+        return try {
+            val scale = preferences?.hapticStrength?.coerceIn(0.05f, 1f) ?: 0.35f
+            val hasAmp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && vibrator.hasAmplitudeControl()
+            val amp = if (hasAmp) (scale * 255f).toInt().coerceIn(1, 255) else VibrationEffect.DEFAULT_AMPLITUDE
+            when (pattern) {
+                "short" -> vibrator.vibrate(VibrationEffect.createOneShot(25, amp))
+                "double" -> {
+                    val timings = longArrayOf(0, 28, 55, 28)
+                    val effect = if (hasAmp) {
+                        VibrationEffect.createWaveform(timings, intArrayOf(0, amp, 0, amp), -1)
+                    } else {
+                        VibrationEffect.createWaveform(timings, -1)
+                    }
+                    vibrator.vibrate(effect)
+                }
+                "alert" -> vibrator.vibrate(VibrationEffect.createOneShot(180, amp))
+                else -> vibrator.vibrate(VibrationEffect.createOneShot(30, amp))
+            }
+            JSONObject().apply {
+                put("status", "success")
+                put("pattern", pattern)
+                put("message", "已触发 $pattern 触觉反馈")
+            }
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("status", "error")
+                put("pattern", pattern)
+                put("message", "触发振动失败：${e.javaClass.simpleName}")
+            }
         }
     }
 
@@ -616,30 +597,6 @@ class AgentToolRegistry(
             put("status", "success")
             put("applied_spacing_dp", spacingDp)
             put("message", "圆形表盘点阵粒子间距已调整为 ${spacingDp}dp，光场密度校准完毕")
-        }
-    }
-
-    private fun executeSetPowerMode(ultraSaving: Boolean): JSONObject {
-        onPowerModeChange?.invoke(ultraSaving)
-        return JSONObject().apply {
-            put("status", "success")
-            put("ultra_saving_enabled", ultraSaving)
-            put("message", if (ultraSaving) "极致省电模式已开启：后台高耗进程已挂起，设备续航预计延长 +2.8 小时" else "已恢复性能全开模式")
-        }
-    }
-
-    private fun executeQueryTimeWeather(location: String): JSONObject {
-        val sdf = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-        val dateSdf = SimpleDateFormat("yyyy年M月d日 EEEE", Locale.getDefault())
-        val now = Date()
-        val timeZone = java.util.TimeZone.getDefault().id
-        return JSONObject().apply {
-            put("location", location)
-            put("current_time", sdf.format(now))
-            put("current_date", dateSdf.format(now))
-            put("timezone", timeZone)
-            put("weather_status", "unavailable_without_sensor_or_api")
-            put("summary", "当前手表本地时间为 ${dateSdf.format(now)} ${sdf.format(now)} (${timeZone})。手表端暂无环境气象传感器且未配置外部天气服务。")
         }
     }
 

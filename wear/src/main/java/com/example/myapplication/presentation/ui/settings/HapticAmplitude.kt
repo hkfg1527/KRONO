@@ -12,15 +12,19 @@ import com.example.myapplication.R
  */
 enum class HapticAmplitude(
     @StringRes val labelRes: Int,
-    /** primitive 的缩放系数，取值 (0, 1]：1 = 系统原强度。 */
+    /** primitive / 幅值的缩放系数，取值 (0, 1]：1 = 系统原强度。 */
     val scale: Float
 ) {
-    LIGHT(R.string.settings_haptic_light, 0.4f),
-    STANDARD(R.string.settings_haptic_standard, 0.7f),
+    LIGHT(R.string.settings_haptic_light, 0.2f),
+    STANDARD(R.string.settings_haptic_standard, 0.35f),
     STRONG(R.string.settings_haptic_strong, 1f);
 
     companion object {
         fun fromStorage(raw: String?): HapticAmplitude =
             entries.firstOrNull { it.name == raw } ?: STANDARD
+
+        /** 无级强度浮点值 -> 最接近的历史三档枚举（供旧接口兼容展示）。 */
+        fun nearest(strength: Float): HapticAmplitude =
+            entries.minByOrNull { kotlin.math.abs(it.scale - strength) } ?: STANDARD
     }
 }

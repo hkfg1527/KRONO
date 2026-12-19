@@ -186,7 +186,17 @@ fun SettingsScreenScaffold(
                 bottom = contentPadding.calculateBottomPadding(),
             )
         } else {
-            contentPadding
+            val topSafe = if (showTimeText) {
+                maxOf(contentPadding.calculateTopPadding(), 34.dp)
+            } else {
+                contentPadding.calculateTopPadding()
+            }
+            PaddingValues(
+                start = contentPadding.calculateStartPadding(layoutDirection),
+                top = topSafe,
+                end = contentPadding.calculateEndPadding(layoutDirection),
+                bottom = contentPadding.calculateBottomPadding(),
+            )
         }
         val listCrownWeight = rememberListCrownWeight()
         val entries = key(state) {
@@ -454,12 +464,12 @@ fun SettingsToggleRow(
     SplitSwitchButton(
         checked = checked,
         onCheckedChange = { next ->
-            context.vibrateConfirm()
+            context.vibrateTick()
             onCheckedChange(next)
         },
         toggleContentDescription = title,
         onContainerClick = {
-            context.vibrateConfirm()
+            context.vibrateTick()
             onCheckedChange(!checked)
         },
         enabled = enabled,
@@ -509,7 +519,7 @@ fun SettingsOptionRow(
     )
     Card(
         onClick = {
-            context.vibrateConfirm()
+            context.vibrateTick()
             onClick()
         },
         enabled = enabled,

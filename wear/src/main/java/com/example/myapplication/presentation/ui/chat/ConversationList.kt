@@ -2,6 +2,13 @@ package com.example.myapplication.presentation.ui.chat
 
 import com.example.myapplication.presentation.ErrorMessage
 
+import android.os.SystemClock
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalView
+import com.example.myapplication.presentation.ui.settings.ScrollHapticTracker
+import com.example.myapplication.presentation.ui.settings.vibrateScrollTick
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -333,6 +340,19 @@ internal fun ConversationListScaffold(
         maxOf(Wear.Size.ListCenterReach, room) else Wear.Size.ListCenterReach
 
     val rotaryGain = LocalRotaryGain.current.coerceIn(0.5f, 3.0f)
+    val view = LocalView.current
+    val hapticTracker = remember(listState) { ScrollHapticTracker() }
+
+    LaunchedEffect(listState, userScrollEnabled) {
+        if (!userScrollEnabled) return@LaunchedEffect
+        snapshotFlow { listState.anchorItemIndex }
+            .distinctUntilChanged()
+            .collect { idx ->
+                if (hapticTracker.onItemBoundary(idx, SystemClock.elapsedRealtime())) {
+                    view.context.vibrateScrollTick()
+                }
+            }
+    }
 
     TransformingLazyColumn(
         state = listState,
@@ -354,9 +374,16 @@ internal fun ConversationListScaffold(
         modifier = modifier
             .fillMaxSize()
             .onPreRotaryScrollEvent { event ->
-                if (userScrollEnabled && kotlin.math.abs(rotaryGain - 1f) > 0.01f) {
-                    listState.dispatchRawDelta(event.verticalScrollPixels * rotaryGain)
-                    true
+                if (userScrollEnabled) {
+                    if (hapticTracker.onRotaryDelta(event.verticalScrollPixels, SystemClock.elapsedRealtime())) {
+                        view.context.vibrateScrollTick()
+                    }
+                    if (kotlin.math.abs(rotaryGain - 1f) > 0.01f) {
+                        listState.dispatchRawDelta(event.verticalScrollPixels * rotaryGain)
+                        true
+                    } else {
+                        false
+                    }
                 } else {
                     false
                 }

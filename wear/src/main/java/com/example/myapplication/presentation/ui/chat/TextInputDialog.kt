@@ -206,10 +206,22 @@ internal fun TextInputDialog(
     val screenMetrics = rememberScreenMetrics()
     val screenWidthDp = screenMetrics.widthDp.dp
     val screenHeightDp = screenMetrics.heightDp.dp
+    val isRoundScreen = screenMetrics.isRound
+    val targetCornerRadius = if (isRoundScreen) {
+        WingDialogCardMetrics.roundCardCornerRadiusDp(screenWidthDp, screenHeightDp)
+    } else {
+        MultimodalDialogShape.CardCornerRadiusDp
+    }
+    val (safeCardWidthDp, safeCardHeightDp) = WingDialogCardMetrics.safeCardSizeDp(
+        screenWidth = screenWidthDp,
+        screenHeight = screenHeightDp,
+        isRound = isRoundScreen,
+        cornerRadiusDp = targetCornerRadius,
+    )
     val wingStartRect = WingContainerTransformMath.wingStartRectDp(screenWidthDp, screenHeightDp)
-    // 预计算最终卡片 rect：首帧无需等 onGloballyPositioned 就能定位，消除首帧中心卡片闪跳；
+    // 预计算最终卡片 rect：圆屏严格内接安全圆，首帧无需等 onGloballyPositioned 就能定位；
     // 若弹出 IME 压缩父约束，再由 onGloballyPositioned 实测覆盖。
-    val defaultEndRect = WingDialogCardMetrics.cardRectDp(screenWidthDp, screenHeightDp)
+    val defaultEndRect = WingDialogCardMetrics.safeCardRectDp(screenWidthDp, screenHeightDp, isRoundScreen)
     val measuredEndRect = remember { mutableStateOf<Rect?>(null) }
     val currentMorph: () -> WingMorphTransform = {
         val endRect = measuredEndRect.value ?: defaultEndRect
@@ -249,10 +261,7 @@ internal fun TextInputDialog(
             // 定位容器：按官方比例取固定卡片 rect（输入法收压时由父约束自动收紧），实测卡片最终 rect
             Box(
                 modifier = Modifier
-                    .size(
-                        WingDialogCardMetrics.cardWidthDp(screenWidthDp),
-                        WingDialogCardMetrics.cardHeightDp(screenHeightDp)
-                    )
+                    .size(safeCardWidthDp, safeCardHeightDp)
                     .onGloballyPositioned { coords ->
                         val bounds = coords.boundsInRoot()
                         measuredEndRect.value = Rect(
@@ -267,7 +276,10 @@ internal fun TextInputDialog(
                 Box(
                     modifier = Modifier.graphicsLayer {
                         val morph = currentMorph()
-                        val cornerRadius = MultimodalDialogShape.cardCornerRadiusDp(sizeProgress.value)
+                        val cornerRadius = MultimodalDialogShape.cardCornerRadiusDp(
+                            sizeProgress.value,
+                            endRadius = targetCornerRadius,
+                        )
                         // 裁切在缩放之前执行，先换算到图层内部尺寸，保证收尾仍是圆键。
                         shape = RoundedCornerShape(cornerRadius / minOf(morph.scaleX, morph.scaleY).coerceAtLeast(0.01f))
                         clip = true
@@ -286,7 +298,10 @@ internal fun TextInputDialog(
                                 val morph = currentMorph()
                                 val surfaceAlpha = (sizeProgress.value / 0.18f).coerceIn(0f, 1f)
                                 drawRect(cardColor.copy(alpha = surfaceAlpha))
-                                val cornerPx = MultimodalDialogShape.cardCornerRadiusDp(sizeProgress.value).toPx() /
+                                val cornerPx = MultimodalDialogShape.cardCornerRadiusDp(
+                                    sizeProgress.value,
+                                    endRadius = targetCornerRadius,
+                                ).toPx() /
                                     minOf(morph.scaleX, morph.scaleY).coerceAtLeast(0.01f)
                                 drawRoundRect(
                                     color = Wear.Palette.Border.copy(alpha = morph.borderAlpha),
@@ -317,7 +332,7 @@ internal fun TextInputDialog(
                             }
                         }
 
-                        val nominalCardHeightDp = WingDialogCardMetrics.cardHeightDp(screenHeightDp).value
+                        val nominalCardHeightDp = safeCardHeightDp.value
                         val effectiveCardHeightDp = (measuredEndRect.value?.height ?: nominalCardHeightDp)
                             .coerceAtMost(nominalCardHeightDp)
                         val imeConstrained = effectiveCardHeightDp < nominalCardHeightDp - 4f
@@ -335,7 +350,7 @@ internal fun TextInputDialog(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(
-                                    horizontal = if (isCompactLayout) 6.dp else Wear.Space.Md,
+                                    horizontal = if (isCompactLayout) 8.dp else 14.dp,
                                     vertical = if (isCompactLayout) {
                                         MultimodalDialogLayoutPolicy.CompactVerticalPaddingDp.dp
                                     } else {
@@ -390,11 +405,10 @@ internal fun TextInputDialog(
                                     )
                                 }
 
-                                val secondaryPadding = if (isCompactLayout) {
-                                    PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                } else {
-                                    ButtonDefaults.ContentPadding
-                                }
+                                val secondaryPadding = PaddingValues(
+                                    horizontal = if (isCompactLayout) 6.dp else 8.dp,
+                                    vertical = 2.dp,
+                                )
 
                                 if (hasSecondaryRow) {
                                     Row(
@@ -451,11 +465,10 @@ internal fun TextInputDialog(
                                 }
                             }
 
-                            val buttonContentPadding = if (isCompactLayout) {
-                                PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            } else {
-                                ButtonDefaults.ContentPadding
-                            }
+                            val buttonContentPadding = PaddingValues(
+                                horizontal = if (isCompactLayout) 6.dp else 8.dp,
+                                vertical = 2.dp,
+                            )
 
                             // 两颗主按钮一律吃官方默认：发送 = Button(primary/onPrimary，禁用走 OnSurface@0.12/@0.38)，
                             // 取消 = OutlinedButton(透明 + outline 描边 + onSurface)。判据由 ButtonStyleSourceGuardTest 钉住
@@ -722,8 +735,8 @@ internal object MultimodalDialogShape {
      *
      * 只走尺寸通道（scaleSafe 必不过冲），这里仍按 0..1 夹取保证纯函数自洽。
      */
-    fun cardCornerRadiusDp(sizeProgress: Float): Dp =
-        WingContainerTransformMath.arcRadiusDp(sizeProgress, endRadius = CardCornerRadiusDp)
+    fun cardCornerRadiusDp(sizeProgress: Float, endRadius: Dp = CardCornerRadiusDp): Dp =
+        WingContainerTransformMath.arcRadiusDp(sizeProgress, endRadius = endRadius)
 }
 
 /**

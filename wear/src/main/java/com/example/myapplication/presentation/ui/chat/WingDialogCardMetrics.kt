@@ -4,6 +4,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.presentation.ui.metrics.ScreenMetrics
+import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * TextInputDialog 卡片的官方比例几何（JVM 可单测）。
@@ -47,5 +49,51 @@ object WingDialogCardMetrics {
         val mx = horizontalMarginDp(screenWidth).value
         val my = verticalMarginDp(screenHeight).value
         return Rect(mx, my, screenWidth.value - mx, screenHeight.value - my)
+    }
+
+    /** 圆屏下卡片安全圆角（dp）：随直径适配，保证四角贴合圆屏弧线。 */
+    fun roundCardCornerRadiusDp(screenWidth: Dp, screenHeight: Dp): Dp {
+        val diameter = min(screenWidth.value, screenHeight.value)
+        return if (diameter < 200f) 28.dp else 32.dp
+    }
+
+    /**
+     * 圆屏安全内接卡片尺寸（dp）：在保留官方宽高比的前提下缩放，确保圆角矩形四个角
+     * 严格落在物理圆周以内（留出 [edgeMarginDp] 余量），消除圆屏四角裁剪。
+     * 非圆屏直接返回 [cardWidthDp] × [cardHeightDp]。
+     */
+    fun safeCardSizeDp(
+        screenWidth: Dp,
+        screenHeight: Dp,
+        isRound: Boolean,
+        cornerRadiusDp: Dp = if (isRound) roundCardCornerRadiusDp(screenWidth, screenHeight) else 26.dp,
+        edgeMarginDp: Dp = 3.dp,
+    ): Pair<Dp, Dp> {
+        val baseW = cardWidthDp(screenWidth).value
+        val baseH = cardHeightDp(screenHeight).value
+        if (!isRound) return baseW.dp to baseH.dp
+        val maxRadius = (min(screenWidth.value, screenHeight.value) / 2f - edgeMarginDp.value).coerceAtLeast(1f)
+        val r = cornerRadiusDp.value.coerceIn(0f, min(baseW, baseH) / 2f)
+        fun farthestCorner(scale: Float): Float {
+            val dx = (baseW * scale / 2f - r).coerceAtLeast(0f)
+            val dy = (baseH * scale / 2f - r).coerceAtLeast(0f)
+            return sqrt(dx * dx + dy * dy) + r
+        }
+        if (farthestCorner(1f) <= maxRadius) return baseW.dp to baseH.dp
+        var lo = 0.5f
+        var hi = 1f
+        repeat(20) {
+            val mid = (lo + hi) / 2f
+            if (farthestCorner(mid) <= maxRadius) lo = mid else hi = mid
+        }
+        return (baseW * lo).dp to (baseH * lo).dp
+    }
+
+    /** 圆屏感知的卡片最终 rect（dp 系），与 [safeCardSizeDp] 同源。 */
+    fun safeCardRectDp(screenWidth: Dp, screenHeight: Dp, isRound: Boolean): Rect {
+        val (w, h) = safeCardSizeDp(screenWidth, screenHeight, isRound)
+        val left = (screenWidth.value - w.value) / 2f
+        val top = (screenHeight.value - h.value) / 2f
+        return Rect(left, top, left + w.value, top + h.value)
     }
 }

@@ -12,6 +12,12 @@
 
 ## [未发布]
 
+- 重写默认配色为纯黑白灰（`MONO`）：OLED 纯黑底配合深炭灰容器层级与柔和白灰主色，保留彩色预设与动态取色（`MONET`）供手动切换；动态取色不可用时不再回退紫色。
+- 新增平台与硬件能力检测（`PlatformCapabilities`），自动隐藏当前设备不支持的设置项与选项（如无动态取色时隐藏 `MONET`、无马达或无幅值控制时隐藏震动开关/强度、无麦克风或无系统语音识别服务时隐藏对应项、无表冠/时钟/日历应用时隐藏对应项）。
+- 修复圆屏下聊天多模态输入弹窗 `TextInputDialog` 四角越出圆周被裁切的问题，收紧按钮水平内边距防窄屏挤字；优化设置文本输入页 `M3ETextPage` 为圆角矩形多行左对齐容器并留出顶部时钟安全区避免标题重叠。
+- 重构触觉反馈与滚动震动：新增节流器 `ScrollHapticTracker` 接入 `SilkyScroll`（含 `RotaryBus` 与 `onPreRotaryScrollEvent`）及对话列表，修复表冠与触摸滚动无震动问题；日常点按改用轻快短脉冲，默认震动强度更柔和；将震动强度改为 `haptic_strength` 连续无级滑杆（支持横向拖拽并实时震动预览，兼容迁移旧 `haptic_amplitude`）。
+- 网页控制台详情页新增纯本地零依赖二维码（`QrCodeEncoder`，ISO/IEC 18004 Byte/M V1–V6），手机扫码即可直达并自动登录，保留点击复制与四位访问码展示。
+- 清理未实现设置项与死代码：移除假省电开关（`TOOL_POWER_MODE` / `ultraSaving`）与无气象能力的天气项（`TOOL_WEATHER` / `query_time_weather`），移除 `BackgroundTaskNotifications`、`PrivilegeStatusText` 等零引用死代码；修复 `get_device_status` 伪造 CPU/健康度及 `vibrate_device` 无马达仍报成功的问题。
 - 修复文字输入弹窗常规档垂直内边距计算少算 8dp 导致「选图」按钮底边被裁切的问题，并修复无 `AppScaffold` 时圆屏设置页顶部弧形时钟不显示的问题（OPPO `OWW251` Android 11 实机复验通过）。
 - 新增非 Wear OS 普通原生安卓手表适配（`-PcompatMinSdk=30`，兼容 API 30+ 圆屏与方/矩形屏）：移除未使用的 `play-services-wearable` 依赖（消除合并清单中的 GMS Activity 与版本元数据），放开 `android.hardware.microphone` 必需硬件特征，补充 Shizuku Android 11+ `<queries>` 包可见性；`ScreenMetrics` 统一读取 `isScreenRound`，非圆屏下聊天顶栏与设置页切换为带渐变遮罩的平直居中时钟（修复无 `AppScaffold` 时 `ScreenScaffold.timeText` 槽位未组合上树的问题）；根布局避让系统栏与屏幕挖孔，设置页与终端 3 个输入浮层接入 `imePadding()`；触觉反馈在不支持 `Composition` primitive 时回退为等比幅值单次震动；语音服务探测与控制台前台服务启动增加异常保护；系统遥测按实际平台与屏形描述宿主设备，并补齐 API 30 圆/方屏端到端与兼容守卫测试。
 - 普通安卓手表试验包（`-PcompatMinSdk=30`）允许缺少手表硬件特征和 Wear OS 共享库。增加 Android 11 通知开关判断及回归测试，后台任务设置接入和真机验证待完成。

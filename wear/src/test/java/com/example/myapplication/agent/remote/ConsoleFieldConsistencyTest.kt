@@ -61,6 +61,7 @@ class ConsoleFieldConsistencyTest {
         add(float("ttsSpeechRate", 1.25f))
         add(float("ttsVolume", 0.6f))
         add(float("rotaryGain", 1.5f))
+        add(float("hapticStrength", 0.55f))
         add(float("fontScale", 1.15f))
         add(text("modelConfigsJson", """[{"id":"gpt-4o","supportsVision":true}]"""))
         add(int("contextWindowTokens", 128000))

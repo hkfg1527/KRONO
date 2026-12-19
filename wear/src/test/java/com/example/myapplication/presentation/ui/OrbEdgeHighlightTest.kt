@@ -18,7 +18,7 @@ class OrbEdgeHighlightTest {
 
     @Test
     fun orbBaseColorStaysTheBrightSilver() {
-        assertEquals("主键底色被改暗了：用户要求按钮必须亮", Color(0xFFCDD3DC), Wear.Palette.Orb)
+        assertEquals("主键底色应保持亮银灰（黑白灰层级）", Color(0xFFCFCFCF), Wear.Palette.Orb)
     }
 
     @Test
@@ -90,16 +90,15 @@ class OrbEdgeHighlightTest {
             Wear.Palette.TextPrimary,
             OrbEdgeHighlight.toneOf(BottomBlockMode.IDLE, isPressed = true, accent = Wear.Palette.Accent)
         )
-        // 默认蓝下的轨道位落在 #3588AD 附近（±3 吸收库内 Oklab 换算的末位差）。
-        // 这个数刻意与旧的 AccentTrack #3788AD 对齐 —— 换色要能跟随，但不能让默认配色面目全非。
+        // 默认黑白灰下的轨道位必须是纯灰中性色（R == G == B），且亮度低于主色
         val defaultRail = OrbEdgeHighlight.toneOf(
             BottomBlockMode.IDLE,
             isPressed = false,
             accent = Wear.Palette.Accent
         )
-        assertEquals("轨道位 R 不是 Bg 与强调色 0.765 的 Oklab 混合", 0x35 / 255f, defaultRail.red, 3f / 255f)
-        assertEquals("轨道位 G 不是 Bg 与强调色 0.765 的 Oklab 混合", 0x88 / 255f, defaultRail.green, 3f / 255f)
-        assertEquals("轨道位 B 不是 Bg 与强调色 0.765 的 Oklab 混合", 0xAD / 255f, defaultRail.blue, 3f / 255f)
+        assertEquals("黑白灰轨道位 R 与 G 必须相等", defaultRail.red, defaultRail.green, 0.01f)
+        assertEquals("黑白灰轨道位 G 与 B 必须相等", defaultRail.green, defaultRail.blue, 0.01f)
+        assertTrue("轨道位应比主色更克制、比纯黑更亮", defaultRail.red in 0.2f..0.85f)
         for (mode in BottomBlockMode.values()) {
             // 静止档只有两种：录音档是强调色本身（键上那圈要亮），其余一律是轨道位投影。
             // 之前这里写死「所有静止档都等于轨道位」，与上面 RECORDING 的显式断言自相矛盾。

@@ -25,8 +25,8 @@ import androidx.wear.compose.material3.dynamicColorScheme
  * 回退紫留在这个文件而不是 Wear.Palette：调色板上限 14 枚由 PaletteAuditTest 钉死，进 Palette 会顶爆它。
  */
 
-/** 回退强调色：M3 baseline 紫（官方暗色档 primary #D0BCFF，黑底对比 12.3:1）。 */
-internal val MonetFallbackAccent = Color(0xFFD0BCFF)
+/** 回退强调色：黑白灰中性亮灰（与 [Wear.Palette.Accent] 同值），确保不支持动态取色时不再回退紫色。 */
+internal val MonetFallbackAccent = Color(0xFFE4E4E4)
 
 /**
  * 动态取色的尝试门槛：API 33 起。

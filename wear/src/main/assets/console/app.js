@@ -17,8 +17,8 @@
   var SERVER_KEYS = [
     'baseUrl', 'apiKey', 'modelName', 'temperature', 'maxOutputTokens', 'customSystemPrompt',
     'securityMode', 'maxContextTurns', 'asrProvider', 'baiduApiKey', 'baiduSecretKey', 'asrEnabled',
-    'toolDeviceStatusEnabled', 'toolVibrateEnabled', 'toolMatrixDensityEnabled', 'toolPowerModeEnabled',
-    'toolWeatherEnabled', 'toolWebSearchEnabled', 'toolClockEnabled', 'toolCalendarEnabled', 'isMcpEnabled', 'mcpEndpoint', 'providerProfiles',
+    'toolDeviceStatusEnabled', 'toolVibrateEnabled', 'toolMatrixDensityEnabled',
+    'toolWebSearchEnabled', 'toolClockEnabled', 'toolCalendarEnabled', 'isMcpEnabled', 'mcpEndpoint', 'providerProfiles',
     'matrixSpacingDp', 'streamMode', 'animationsEnabled', 'subAgentEnabled',
     'compactMode', 'providerManagedSearchEnabled', 'autoSpeakReplies',
     'asrLiveTranscript', 'defaultThinkingEnabled', 'memoryEnabled', 'autoCompressContext',
@@ -27,7 +27,7 @@
     'wifiOnlyRequests', 'hapticsEnabled', 'visionEnabled',
     'apiBaseUrl', 'maxTokens', 'systemPrompt', 'memoryRounds', 'longTermMemoryEnabled', 'asrEngine',
     'samplingTopP', 'reasoningEffort', 'showThoughtChain', 'idleSpinStopAfter',
-    'ttsSpeechRate', 'ttsVolume', 'ttsQueueMode', 'rotaryGain', 'hapticAmplitude',
+    'ttsSpeechRate', 'ttsVolume', 'ttsQueueMode', 'rotaryGain', 'hapticAmplitude', 'hapticStrength',
     'fontScale', 'accentPreset', 'modelConfigsJson', 'contextWindowTokens',
     'keepLastTurns', 'compactStrategy', 'summaryModel', 'maxAgentSteps',
     'toolRulesJson', 'mcpHeadersJson', 'mcpDisabledToolsJson', 'customHeaders', 'proxyUrl', 'promptPresetsJson',
@@ -41,8 +41,8 @@
   var SKIN_WATCH_MAX = 420;
   var SKIN_PHONE_MAX = 900;
   var KNOWN_TOOLS = [
-    'get_device_status', 'vibrate_device', 'adjust_matrix_density', 'set_system_power_mode',
-    'query_time_weather', 'web_search', 'provider_web_search', 'set_alarm', 'start_timer',
+    'get_device_status', 'vibrate_device', 'adjust_matrix_density',
+    'web_search', 'provider_web_search', 'set_alarm', 'start_timer',
     'create_calendar_event', 'remember_fact', 'run_shell', 'define_tool', 'list_tools',
     'remove_tool', 'run_subagent'
   ];
@@ -1706,8 +1706,6 @@
           { id: 'toolDeviceStatusEnabled', type: 'switch', label: '设备状态', hint: '读取电量、存储与运行状态', keys: ['toolDeviceStatusEnabled'], def: true, kw: 'device status 设备状态' },
           { id: 'toolVibrateEnabled', type: 'switch', label: '振动反馈', hint: '允许触发马达振动', keys: ['toolVibrateEnabled'], def: true, kw: 'vibrate 振动' },
           { id: 'toolMatrixDensityEnabled', type: 'switch', label: '点阵密度', hint: '允许调整点阵密度', keys: ['toolMatrixDensityEnabled'], def: true, kw: 'matrix density 点阵' },
-          { id: 'toolPowerModeEnabled', type: 'switch', label: '电源模式', hint: '允许切换省电 / 性能模式', keys: ['toolPowerModeEnabled'], def: true, kw: 'power 电源模式' },
-          { id: 'toolWeatherEnabled', type: 'switch', label: '天气查询', hint: '允许查询天气', keys: ['toolWeatherEnabled'], def: true, kw: 'weather 天气' },
           { id: 'toolWebSearchEnabled', type: 'switch', label: '联网搜索', hint: '允许联网检索网页', keys: ['toolWebSearchEnabled'], def: true, kw: 'web search 联网搜索' },
           { id: 'toolClockEnabled', type: 'switch', label: '闹钟与倒计时', hint: '允许 Agent 把闹钟和倒计时交给系统时钟应用', keys: ['toolClockEnabled'], def: true, kw: 'alarm timer 闹钟 计时器 倒计时' },
           { id: 'toolCalendarEnabled', type: 'switch', label: '新建日程', hint: '打开手表日历的新建界面并预填内容', keys: ['toolCalendarEnabled'], def: true, kw: 'calendar event 日程 日历' }
@@ -1758,7 +1756,7 @@
       sections: [{
         title: '视觉风格与主题', rows: [
           { id: 'settingsStyle', type: 'segmented', label: '设置页风格', hint: '手表端设置页外壳样式', keys: ['settingsStyle'], def: 'M3E', options: [{ v: 'M3E', t: 'Material 3 Expressive' }, { v: 'TERMINAL', t: '终端风格' }], kw: 'settingsStyle M3E TERMINAL 风格' },
-          { id: 'accentPreset', type: 'segmented', label: '强调色预设', hint: '同步应用至手表端与网页控制台', keys: ['accentPreset'], def: 'MONET', options: [{ v: 'MONET', t: '莫奈蓝' }, { v: 'CYAN', t: '青釉' }, { v: 'MINT', t: '薄荷' }, { v: 'VIOLET', t: '紫罗兰' }, { v: 'ROSE', t: '蔷薇' }, { v: 'AMBER', t: '琥珀' }], kw: 'accentPreset 强调色 主题 颜色' },
+          { id: 'accentPreset', type: 'segmented', label: '强调色预设', hint: '默认黑白灰，可切换固定预设色或系统动态取色', keys: ['accentPreset'], def: 'MONO', options: [{ v: 'MONO', t: '黑白灰' }, { v: 'MONET', t: '动态取色' }, { v: 'CYAN', t: '青釉' }, { v: 'MINT', t: '薄荷' }, { v: 'VIOLET', t: '紫罗兰' }, { v: 'ROSE', t: '蔷薇' }, { v: 'AMBER', t: '琥珀' }], kw: 'accentPreset 强调色 主题 颜色 黑白灰' },
           { id: 'replyStyle', type: 'segmented', label: '回答风格', hint: '注入系统提示词的表达约束', keys: ['replyStyle'], def: 'BALANCED', options: [{ v: 'CONCISE', t: '精炼' }, { v: 'BALANCED', t: '平衡' }, { v: 'DETAILED', t: '详尽' }], kw: 'replyStyle 回答风格' },
           { id: 'fontScale', type: 'slider', label: '字体缩放', hint: '调整手表端文本显示倍率', min: 0.85, max: 1.45, step: 0.05, int: false, round: 2, fmt: function (v) { return Math.round(Number(v) * 100) + '%'; }, keys: ['fontScale'], def: 1.0, kw: 'fontScale 字体 缩放 字号' },
           { id: 'compactMode', type: 'switch', label: '紧凑排版', hint: '缩小行距，表盘单屏容纳更多信息', keys: ['compactMode'], def: false, kw: 'compactMode 紧凑' },
@@ -1770,8 +1768,8 @@
         title: '表冠与触觉', rows: [
           { id: 'rotaryGain', type: 'slider', label: '表冠滚动增益', hint: '调节旋转表冠滚动灵敏度', min: 0.5, max: 3.0, step: 0.1, int: false, round: 1, fmt: function (v) { return Number(v).toFixed(1) + 'x'; }, keys: ['rotaryGain'], def: 1.0, kw: 'rotaryGain 表冠 灵敏度 滚动' },
           { id: 'bottomBarAutoHideMs', type: 'slider', label: '底栏收起延时', hint: '滚动变淡后多久自动收成弧条', min: 1000, max: 8000, step: 1000, int: true, fmt: function (v) { return Math.round(Number(v) / 1000) + 's'; }, keys: ['bottomBarAutoHideMs'], def: 3000, kw: 'bottomBarAutoHideMs 底栏 收起 延时' },
-          { id: 'hapticsEnabled', type: 'switch', label: '触觉反馈', hint: '点按与确认时触发震动反馈', keys: ['hapticsEnabled'], def: true, kw: 'hapticsEnabled 触觉 震动' },
-          { id: 'hapticAmplitude', type: 'segmented', label: '震动强度', hint: '调整手表操作时的触觉反馈力度', keys: ['hapticAmplitude'], def: 'STANDARD', options: [{ v: 'LIGHT', t: '轻柔' }, { v: 'STANDARD', t: '标准' }, { v: 'STRONG', t: '强烈' }], kw: 'hapticAmplitude 震动 强度' }
+          { id: 'hapticsEnabled', type: 'switch', label: '触觉反馈', hint: '点按、滚动与确认时触发震动反馈', keys: ['hapticsEnabled'], def: true, kw: 'hapticsEnabled 触觉 震动' },
+          { id: 'hapticStrength', type: 'slider', label: '震动强度', hint: '无级调节手表操作与滚动的触觉反馈力度', min: 0.05, max: 1.0, step: 0.01, int: false, round: 2, fmt: function (v) { return Math.round(Number(v) * 100) + '%'; }, keys: ['hapticStrength'], def: 0.35, kw: 'hapticStrength hapticAmplitude 震动 强度' }
         ]
       }, {
         title: '硬件手势与侧键', rows: [

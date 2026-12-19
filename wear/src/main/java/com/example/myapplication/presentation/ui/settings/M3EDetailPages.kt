@@ -1,5 +1,12 @@
 package com.example.myapplication.presentation.ui.settings
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import android.os.SystemClock
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
@@ -104,21 +111,25 @@ fun M3ENumberPage(
         )
     }
     var dragValue by remember(item.key) { mutableStateOf<Float?>(null) }
+    var lastHapticPreview by remember(item.key) { mutableStateOf(control.value) }
+    val isHapticStrength = item.key == SettingsKey.HAPTIC_STRENGTH
 
     LaunchedEffect(Unit) {
         RotaryBus.events.collectLatest { delta ->
             val current = latest
+            val effectiveStep = if (isHapticStrength) 0.02f else current.step
             val next = stepNumber(
                 current.value,
                 if (delta > 0f) 1 else -1,
                 current.min,
                 current.max,
-                current.step,
+                effectiveStep,
             )
             if (next != current.value) {
                 throttler.cancel()
                 dragValue = null
-                context.vibrateTick()
+                lastHapticPreview = next
+                if (isHapticStrength) context.vibrateTick(overrideScale = next) else context.vibrateTick()
                 change(next)
             }
         }
@@ -243,18 +254,39 @@ fun M3ENumberPage(
         }
         item(key = "slider") {
             SettingsRowFrame(index = 2, motion = motion) {
-                Slider(
+                SteplessSlider(
                     value = displayed,
+                    min = control.min,
+                    max = control.max,
+                    step = control.step,
+                    continuous = control.continuous,
+                    enabled = item.enabled,
                     onValueChange = { next ->
-                        if (throttler.onValueChange(next)) {
+                        dragValue = next
+                        if (isHapticStrength) {
+                            if (abs(next - lastHapticPreview) >= 0.04f) {
+                                lastHapticPreview = next
+                                context.vibrateTick(overrideScale = next)
+                            }
+                        } else if (abs(next - lastHapticPreview) >= control.step * 0.9f) {
+                            lastHapticPreview = next
                             context.vibrateTick()
-                            dragValue = next
+                        }
+                        if (control.continuous) {
+                            throttler.onValueChange(next)
+                        } else {
+                            throttler.onValueChange(next)
                         }
                     },
-                    steps = sliderSteps(control),
-                    valueRange = control.min..control.max,
-                    segmented = control.intervals <= 8,
-                    enabled = item.enabled,
+                    onValueChangeFinished = { finalValue ->
+                        throttler.cancel()
+                        dragValue = null
+                        if (isHapticStrength) {
+                            lastHapticPreview = finalValue
+                            context.vibrateTick(overrideScale = finalValue)
+                        }
+                        change(finalValue)
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -648,12 +680,14 @@ fun M3ETextPage(
         }
         item(key = "field") {
             SettingsRowFrame(index = 1, motion = motion) {
+                val fieldShape = MaterialTheme.shapes.medium
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(percent = 50))
+                        .clip(fieldShape)
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, fieldShape)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
                     BasicTextField(
                         value = draft,
@@ -662,11 +696,12 @@ fun M3ETextPage(
                             problem = null
                             armed = false
                         },
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
                             color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center,
+                            textAlign = TextAlign.Start,
                         ),
-                        singleLine = true,
+                        singleLine = secret,
+                        maxLines = if (secret) 1 else 4,
                         keyboardOptions = KeyboardOptions(
                             imeAction = ImeAction.Done,
                             keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
@@ -686,10 +721,11 @@ fun M3ETextPage(
                                                 R.string.settings_text_placeholder
                                             },
                                         ),
-                                        style = MaterialTheme.typography.bodyLarge,
+                                        style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        textAlign = TextAlign.Center,
+                                        textAlign = TextAlign.Start,
                                         maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
@@ -781,6 +817,18 @@ fun M3EInfoPage(
     val code = control.code.ifBlank { stringResource(R.string.settings_console_code_missing) }
     val address = control.address.ifBlank { stringResource(R.string.settings_console_not_running) }
     val copyable = control.copyText.isNotBlank()
+    val qrMatrix = remember(control.copyText) {
+        if (copyable) QrCodeEncoder.encode(control.copyText) else null
+    }
+    val onCopyUrl: () -> Unit = {
+        flashRes = if (context.copySettingText(copyLabel, control.copyText)) {
+            context.vibrateTick()
+            R.string.settings_console_copied
+        } else {
+            R.string.settings_console_copy_failed
+        }
+        flashSeq++
+    }
 
     SettingsScreenScaffold(
         state = state,
@@ -791,8 +839,26 @@ fun M3EInfoPage(
         item(key = "title") {
             SettingsHeaderRow(title = stringResource(item.titleRes), motion = motion, onBack = onBack)
         }
+        if (qrMatrix != null) {
+            item(key = "qr") {
+                SettingsRowFrame(index = 1, motion = motion) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ConsoleQrCode(
+                            matrix = qrMatrix,
+                            modifier = Modifier
+                                .size(116.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onCopyUrl),
+                        )
+                    }
+                }
+            }
+        }
         item(key = "console") {
-            SettingsRowFrame(index = 1, motion = motion) {
+            SettingsRowFrame(index = if (qrMatrix != null) 2 else 1, motion = motion) {
                 val box = Modifier
                     .fillMaxWidth()
                     .heightIn(min = SettingsLayout.RowMinHeight)
@@ -813,14 +879,14 @@ fun M3EInfoPage(
                             )
                             Text(
                                 text = code,
-                                style = MaterialTheme.typography.displaySmall,
+                                style = MaterialTheme.typography.titleLarge,
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
                             )
                         }
                         Text(
                             text = address,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
@@ -831,18 +897,7 @@ fun M3EInfoPage(
                 }
                 if (copyable) {
                     Card(
-                        onClick = {
-                            flashRes = if (
-                                context.copySettingText(copyLabel, control.copyText)
-                            ) {
-                                context.vibrateTick()
-                                R.string.settings_console_copied
-                            } else {
-                                R.string.settings_console_copy_failed
-                            }
-                            flashSeq++
-                        },
-                        // 圆角走主题：官方 ShapeTokens 的 CornerLarge 26dp（原来硬写 28dp，不在梯队上）
+                        onClick = onCopyUrl,
                         shape = MaterialTheme.shapes.large,
                         modifier = box,
                     ) { body() }
@@ -853,7 +908,7 @@ fun M3EInfoPage(
         }
         if (feedback != null) {
             item(key = "feedback") {
-                SettingsRowFrame(index = 2, motion = motion) {
+                SettingsRowFrame(index = if (qrMatrix != null) 3 else 2, motion = motion) {
                     Text(
                         text = feedback,
                         style = MaterialTheme.typography.bodySmall,
@@ -861,6 +916,37 @@ fun M3EInfoPage(
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 网页控制台扫码用白底黑码二维码画布（含 quiet zone 留白，确保暗光环境手机秒扫）。 */
+@Composable
+private fun ConsoleQrCode(
+    matrix: QrMatrix,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.background(Color.White)) {
+        val quiet = 2
+        val totalModules = matrix.size + quiet * 2
+        val cell = minOf(size.width, size.height) / totalModules
+        val offsetX = (size.width - cell * totalModules) / 2f
+        val offsetY = (size.height - cell * totalModules) / 2f
+        drawRect(color = Color.White)
+        for (r in 0 until matrix.size) {
+            for (c in 0 until matrix.size) {
+                if (matrix.isDark(r, c)) {
+                    drawRect(
+                        color = Color.Black,
+                        topLeft = androidx.compose.ui.geometry.Offset(
+                            x = offsetX + (c + quiet) * cell,
+                            y = offsetY + (r + quiet) * cell,
+                        ),
+                        // 微扩 0.5px 避免低分辨率屏幕抗锯齿出现白缝
+                        size = androidx.compose.ui.geometry.Size(cell + 0.5f, cell + 0.5f),
                     )
                 }
             }
@@ -1795,6 +1881,97 @@ internal fun M3EMemoryListPage(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * 无级连续拖动滑杆：替代只能点按步进的 Wear M3 1.7.1 Slider。
+ * 拖拽期间在指针流消费横向事件，防止外层 settingsGestureBack 误判为左滑返回；
+ * 同时支持点按轨道任意位置直达目标值。
+ */
+@Composable
+internal fun SteplessSlider(
+    value: Float,
+    min: Float,
+    max: Float,
+    step: Float,
+    continuous: Boolean,
+    enabled: Boolean,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val span = (max - min).takeIf { it > 0f } ?: 1f
+    val fraction = ((value - min) / span).coerceIn(0f, 1f)
+    val trackBg = MaterialTheme.colorScheme.surfaceContainerHigh
+    val trackFill = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f)
+    val thumbColor = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+
+    fun valueForX(x: Float, width: Float): Float {
+        if (width <= 0f) return value
+        val rawFrac = (x / width).coerceIn(0f, 1f)
+        val raw = min + rawFrac * span
+        return if (continuous || step <= 0f) {
+            ((raw * 100f).roundToInt() / 100f).coerceIn(min, max)
+        } else {
+            val stepsFromMin = ((raw - min) / step).roundToInt()
+            (min + stepsFromMin * step).coerceIn(min, max)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(percent = 50))
+            .background(trackBg)
+            .pointerInput(enabled, min, max, step, continuous) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    val width = size.width.toFloat()
+                    var current = valueForX(down.position.x, width)
+                    latestOnChange(current)
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        change.consume()
+                        if (!change.pressed) {
+                            latestOnFinished(current)
+                            break
+                        }
+                        val next = valueForX(change.position.x, width)
+                        if (next != current) {
+                            current = next
+                            latestOnChange(next)
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(36.dp)) {
+            val trackH = size.height
+            val pad = trackH * 0.16f
+            val innerH = trackH - pad * 2f
+            val usableW = (size.width - pad * 2f).coerceAtLeast(1f)
+            val fillW = (usableW * fraction).coerceAtLeast(innerH)
+            drawRoundRect(
+                color = trackFill,
+                topLeft = androidx.compose.ui.geometry.Offset(pad, pad),
+                size = androidx.compose.ui.geometry.Size(fillW.coerceAtMost(usableW), innerH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(innerH / 2f, innerH / 2f),
+            )
+            val thumbCenterX = (pad + innerH / 2f + (usableW - innerH) * fraction)
+                .coerceIn(pad + innerH / 2f, size.width - pad - innerH / 2f)
+            drawCircle(
+                color = thumbColor,
+                radius = innerH * 0.30f,
+                center = androidx.compose.ui.geometry.Offset(thumbCenterX, size.height / 2f),
+            )
         }
     }
 }

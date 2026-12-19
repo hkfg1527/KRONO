@@ -19,13 +19,17 @@ class MonetAccentSourceGuardTest {
     fun theRuntimeAccentChainNeverEndsAtTheBlueToken() {
         val body = stripComments(readProjectFile(TokensPath))
             .substringAfter("internal fun resolveAccent()")
-            .substringBefore("}")
+            .substringBefore("\n}")
         assertTrue(
             "外观设置的显式覆盖（accentOverride）必须保留在链上",
             body.contains("WearAppearance.accentOverride")
         )
         assertTrue(
-            "无覆盖时必须走动态取色记忆层（MonetAccent.current），否则默认档停在硬编码蓝",
+            "默认无覆盖且未开启 Monet 时必须落到黑白灰令牌（Wear.Palette.Accent）",
+            body.contains("Wear.Palette.Accent")
+        )
+        assertTrue(
+            "显式启用 Monet 时必须走动态取色记忆层（MonetAccent.current）",
             body.contains("MonetAccent.current")
         )
         assertFalse(
@@ -38,8 +42,8 @@ class MonetAccentSourceGuardTest {
     fun theFallbackPurpleStaysOutsideThePaletteAndKeepsItsValue() {
         val monet = stripComments(readProjectFile(MonetPath))
         assertTrue(
-            "回退紫必须是 M3 baseline 紫 #D0BCFF（取值钉死，防止悄悄漂成别的颜色）",
-            monet.contains("Color(0xFFD0BCFF)")
+            "回退色必须是黑白灰 #E4E4E4，不再回退紫色",
+            monet.contains("Color(0xFFE4E4E4)")
         )
         val paletteBlock = readProjectFile(TokensPath)
             .substringAfter("object Palette {")

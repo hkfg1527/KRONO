@@ -44,6 +44,7 @@ enum class FontScaleTier(val scale: Float, @StringRes val labelRes: Int, val per
  * 因此没改过设置时像素与旧版逐位一致。每一档都过黑底 WCAG AA（见 AppearanceSettingsTest）。
  */
 enum class AccentPreset(val argb: Long, @StringRes val labelRes: Int) {
+    MONO(0xFFE4E4E4, R.string.settings_accent_mono),
     CYAN(0xFF4FC3F7, R.string.settings_accent_cyan),
     MINT(0xFF7BE495, R.string.settings_accent_green),
     VIOLET(0xFFC79BFF, R.string.settings_accent_violet),
@@ -53,8 +54,8 @@ enum class AccentPreset(val argb: Long, @StringRes val labelRes: Int) {
     val color: Color get() = Color(argb.toInt())
 
     companion object {
-        /** 默认档与令牌同值：`Wear.Palette.Accent` 仍是 `#4FC3F7`。 */
-        val Default = CYAN
+        /** 默认档与令牌同值：`Wear.Palette.Accent` 为黑白灰 `#E4E4E4`。 */
+        val Default = MONO
 
         /** 当前强调色 -> 预设档；不是预设值（将来换了令牌）时落到默认档。 */
         fun of(color: Color): AccentPreset =
@@ -75,8 +76,11 @@ object WearAppearance {
     /** 字号缩放系数：1 = 标准档。 */
     var fontScale: Float by mutableFloatStateOf(FontScaleTier.STANDARD.scale)
 
-    /** 强调色覆盖：null = 用令牌默认值 [Wear.Palette.Accent]。 */
+    /** 强调色覆盖：null = 未选定固定彩色预设（默认黑白灰或显式启用动态取色）。 */
     var accentOverride: Color? by mutableStateOf(null)
+
+    /** 是否显式开启系统/表盘动态取色（Monet）：默认关闭，走纯黑白灰。 */
+    var useMonetAccent: Boolean by mutableStateOf(false)
 
     /** 设置页外观预设：默认仍是气球档，老用户升级后像素不变。 */
     var style: SettingsStyle by mutableStateOf(SettingsStyle.Default)
@@ -87,10 +91,11 @@ object WearAppearance {
     /** 把字阶里的一档按当前缩放放大；[base] 是该档的 sp 数值。 */
     fun scaleSp(base: Float): Float = base * fontScale
 
-    /** 恢复默认：内存与界面一起回到标准档 + 令牌强调色。 */
+    /** 恢复默认：内存与界面一起回到标准档 + 黑白灰令牌强调色。 */
     internal fun reset() {
         fontScale = FontScaleTier.STANDARD.scale
         accentOverride = null
+        useMonetAccent = false
         style = SettingsStyle.Default
     }
 }
@@ -109,23 +114,41 @@ class AppearanceStore internal constructor(private val prefs: SharedPreferences)
     fun accent(): Color? =
         prefs.getInt(KEY_ACCENT, NoAccent).takeIf { it != NoAccent }?.let { Color(it) }
 
+    fun useMonetAccent(): Boolean =
+        prefs.getString(KEY_ACCENT_MODE, MODE_MONO) == MODE_MONET
+
     fun saveFontScale(scale: Float) {
         prefs.edit().putFloat(KEY_FONT_SCALE, scale).apply()
     }
 
     fun saveAccent(color: Color) {
-        prefs.edit().putInt(KEY_ACCENT, color.toArgb()).apply()
+        prefs.edit()
+            .putInt(KEY_ACCENT, color.toArgb())
+            .putString(KEY_ACCENT_MODE, MODE_PRESET)
+            .apply()
+    }
+
+    fun saveMonetMode() {
+        prefs.edit()
+            .remove(KEY_ACCENT)
+            .putString(KEY_ACCENT_MODE, MODE_MONET)
+            .apply()
     }
 
     fun clearAccent() {
-        prefs.edit().remove(KEY_ACCENT).apply()
+        prefs.edit()
+            .remove(KEY_ACCENT)
+            .putString(KEY_ACCENT_MODE, MODE_MONO)
+            .apply()
     }
 
 
     /** 把存储值灌进全局状态；界面随后只跟 [WearAppearance] 打交道。 */
     fun install(): AppearanceStore {
         WearAppearance.fontScale = fontScale()
-        WearAppearance.accentOverride = accent()
+        val monet = useMonetAccent()
+        WearAppearance.useMonetAccent = monet
+        WearAppearance.accentOverride = if (monet) null else accent()
         return this
     }
 
@@ -134,7 +157,10 @@ class AppearanceStore internal constructor(private val prefs: SharedPreferences)
 
         internal const val KEY_FONT_SCALE = "font_scale"
         internal const val KEY_ACCENT = "accent_argb"
-        internal const val KEY_STYLE = "settings_style"
+        internal const val KEY_ACCENT_MODE = "accent_mode"
+        internal const val MODE_MONO = "MONO"
+        internal const val MODE_MONET = "MONET"
+        internal const val MODE_PRESET = "PRESET"
 
         /** 没有强调色覆盖时的哨兵：`getInt` 没有 null 可用。 */
         private const val NoAccent = Int.MIN_VALUE
@@ -177,25 +203,34 @@ fun applyFontScaleTier(context: Context, tier: FontScaleTier) {
     SettingsChangeBus.bump()
 }
 
-/** 强调色写入：同上。 */
+/** 强调色写入：选择 MONO 等同恢复默认黑白灰，其余固定预设立即生效。 */
 fun applyAccentPreset(context: Context, preset: AccentPreset) {
+    if (preset == AccentPreset.MONO) {
+        clearAccentOverride(context)
+        return
+    }
+    WearAppearance.useMonetAccent = false
     WearAppearance.accentOverride = preset.color
     AppearanceStore.of(context).saveAccent(preset.color)
     SettingsChangeBus.bump()
 }
 
-/** 清除显式强调色覆盖，回到默认动态取色（Monet）。 */
+/** 清除显式强调色覆盖，回到默认黑白灰。 */
 fun clearAccentOverride(context: Context) {
+    WearAppearance.useMonetAccent = false
     WearAppearance.accentOverride = null
     AppearanceStore.of(context).clearAccent()
-    MonetAccent.invalidate()
     SettingsChangeBus.bump()
 }
 
 /** 切换到系统/表盘动态取色（Monet）：清除显式预设覆盖并立即重取系统动态色。 */
 fun applyMonetAccent(context: Context) {
-    clearAccentOverride(context)
+    WearAppearance.accentOverride = null
+    WearAppearance.useMonetAccent = true
+    AppearanceStore.of(context).saveMonetMode()
+    MonetAccent.invalidate()
     MonetAccent.refresh(context)
+    SettingsChangeBus.bump()
 }
 
 /**

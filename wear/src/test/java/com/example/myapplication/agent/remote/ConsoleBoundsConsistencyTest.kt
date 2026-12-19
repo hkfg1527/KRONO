@@ -45,6 +45,7 @@ class ConsoleBoundsConsistencyTest {
         "subagentMaxDepth" to SettingsKey.SUBAGENT_MAX_DEPTH,
         "subagentIdleSpinLimit" to SettingsKey.SUBAGENT_IDLE_SPIN_LIMIT,
         "historyCompressThreshold" to SettingsKey.COMPRESS_THRESHOLD,
+        "hapticStrength" to SettingsKey.HAPTIC_STRENGTH,
     )
 
     private fun values() = SettingsValues(
@@ -72,7 +73,6 @@ class ConsoleBoundsConsistencyTest {
         compressThreshold = 0.8f,
         toolDeviceStatus = true,
         toolVibrate = false,
-        toolWeather = true,
         toolWebSearch = true,
         asr = true,
         autoSpeak = false,

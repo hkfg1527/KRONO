@@ -84,4 +84,28 @@ class WingDialogCardMetricsTest {
         assertEquals(9.984f, rect192.left, 1e-2f)
         assertEquals(19.2f, rect192.top, 1e-2f)
     }
+
+    @Test
+    fun roundSafeCardKeepsAllFourCornersInsideTheCircle() {
+        for (diameter in listOf(192f, 233f, 240f)) {
+            val r = WingDialogCardMetrics.roundCardCornerRadiusDp(diameter.dp, diameter.dp).value
+            val (w, h) = WingDialogCardMetrics.safeCardSizeDp(
+                screenWidth = diameter.dp,
+                screenHeight = diameter.dp,
+                isRound = true,
+                cornerRadiusDp = r.dp,
+            )
+            val dx = (w.value / 2f - r).coerceAtLeast(0f)
+            val dy = (h.value / 2f - r).coerceAtLeast(0f)
+            val farthest = kotlin.math.sqrt(dx * dx + dy * dy) + r
+            assertTrue(
+                "${diameter}dp 圆屏卡片最远角 ${farthest}dp 必须严格小于半径 ${diameter / 2f}dp",
+                farthest <= diameter / 2f - 2.9f,
+            )
+        }
+        // 非圆屏保持原始比例尺寸
+        val (rectW, rectH) = WingDialogCardMetrics.safeCardSizeDp(240.dp, 280.dp, isRound = false)
+        assertEquals(WingDialogCardMetrics.cardWidthDp(240.dp).value, rectW.value, 1e-2f)
+        assertEquals(WingDialogCardMetrics.cardHeightDp(280.dp).value, rectH.value, 1e-2f)
+    }
 }

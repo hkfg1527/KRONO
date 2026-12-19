@@ -253,10 +253,41 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
         get() = prefs.getBoolean(KEY_HAPTICS, DEFAULT_HAPTICS)
         set(value) = prefs.edit().putBoolean(KEY_HAPTICS, value).apply()
 
-    /** 触觉幅度档位（存枚举名，未知值退回标准档）。 */
+    /**
+     * 无级触觉强度：范围 [MIN_HAPTIC_STRENGTH]..[MAX_HAPTIC_STRENGTH]，默认柔和清脆档。
+     * 若新键尚未落盘而存在旧枚举键，自动按历史档位映射迁移。
+     */
+    var hapticStrength: Float
+        get() {
+            val raw = prefs.getFloat(KEY_HAPTIC_STRENGTH, DEFAULT_HAPTIC_STRENGTH)
+            val resolved = if (prefs.contains(KEY_HAPTIC_STRENGTH)) {
+                raw
+            } else {
+                hapticAmplitude.scale
+            }
+            return if (resolved.isFinite()) {
+                resolved.coerceIn(MIN_HAPTIC_STRENGTH, MAX_HAPTIC_STRENGTH)
+            } else {
+                DEFAULT_HAPTIC_STRENGTH
+            }
+        }
+        set(value) {
+            val clamped = if (value.isFinite()) value.coerceIn(MIN_HAPTIC_STRENGTH, MAX_HAPTIC_STRENGTH) else DEFAULT_HAPTIC_STRENGTH
+            prefs.edit()
+                .putFloat(KEY_HAPTIC_STRENGTH, clamped)
+                .putString(KEY_HAPTIC_AMPLITUDE, HapticAmplitude.nearest(clamped).name)
+                .apply()
+        }
+
+    /** 触觉幅度档位（独立读旧键 [KEY_HAPTIC_AMPLITUDE]；写入同步更新 [hapticStrength]）。 */
     var hapticAmplitude: HapticAmplitude
         get() = HapticAmplitude.fromStorage(prefs.getString(KEY_HAPTIC_AMPLITUDE, null))
-        set(value) = prefs.edit().putString(KEY_HAPTIC_AMPLITUDE, value.name).apply()
+        set(value) {
+            prefs.edit()
+                .putString(KEY_HAPTIC_AMPLITUDE, value.name)
+                .putFloat(KEY_HAPTIC_STRENGTH, value.scale)
+                .apply()
+        }
 
     /** 底栏从变淡到自动收起的时长（毫秒），夹 1000..8000。 */
     var bottomBarAutoHideMs: Long
@@ -307,10 +338,6 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
         if (name in current) return
         calledToolNames = current + name
     }
-
-    var ultraSaving: Boolean
-        get() = prefs.getBoolean("ultra_saving", false)
-        set(value) = prefs.edit().putBoolean("ultra_saving", value).apply()
 
     var hasWatchedIntro: Boolean
         get() = prefs.getBoolean("has_watched_intro", hasCompletedOnboarding)
@@ -447,14 +474,6 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
         get() = prefs.getBoolean("tool_matrix_density_enabled", true)
         set(value) = prefs.edit().putBoolean("tool_matrix_density_enabled", value).apply()
 
-    var toolPowerModeEnabled: Boolean
-        get() = prefs.getBoolean("tool_power_mode_enabled", true)
-        set(value) = prefs.edit().putBoolean("tool_power_mode_enabled", value).apply()
-
-    var toolWeatherEnabled: Boolean
-        get() = prefs.getBoolean("tool_weather_enabled", true)
-        set(value) = prefs.edit().putBoolean("tool_weather_enabled", value).apply()
-
     var toolWebSearchEnabled: Boolean
         get() = prefs.getBoolean("tool_web_search_enabled", true)
         set(value) = prefs.edit().putBoolean("tool_web_search_enabled", value).apply()
@@ -478,11 +497,6 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
     var selfDefinedTools: String
         get() = prefs.getString(KEY_SELF_DEFINED_TOOLS, "") ?: ""
         set(value) = prefs.edit().putString(KEY_SELF_DEFINED_TOOLS, value).apply()
-
-    /** Lux 终端的快捷位：换行分隔的命令清单，用户自己攒的常用命令。 */
-    var luxSavedCommands: String
-        get() = prefs.getString(KEY_LUX_SAVED_COMMANDS, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_LUX_SAVED_COMMANDS, value).apply()
 
     /** 会话级"记住此命令"清单：整块 JSON 落盘，命中即跳过审批；破坏性命令永不写入。 */
     var rememberedShellCommands: String
@@ -881,6 +895,10 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
         const val KEY_WIFI_ONLY = "wifiOnlyRequests"
         const val KEY_HAPTICS = "hapticsEnabled"
         const val KEY_HAPTIC_AMPLITUDE = "haptic_amplitude"
+        const val KEY_HAPTIC_STRENGTH = "haptic_strength"
+        const val DEFAULT_HAPTIC_STRENGTH = 0.35f
+        const val MIN_HAPTIC_STRENGTH = 0.05f
+        const val MAX_HAPTIC_STRENGTH = 1f
         const val KEY_BOTTOM_BAR_AUTO_HIDE_MS = "bottom_bar_auto_hide_ms"
         const val DEFAULT_BOTTOM_BAR_AUTO_HIDE_MS = 3000L
         const val MIN_BOTTOM_BAR_AUTO_HIDE_MS = 1000L
@@ -981,7 +999,6 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
 
         /** 控制台字段名与网页端一致，改名前先对 console 侧同步。 */
         const val KEY_SELF_DEFINED_TOOLS = "self_defined_tools"
-        const val KEY_LUX_SAVED_COMMANDS = "lux_saved_commands"
 
         const val KEY_REMEMBERED_SHELL_COMMANDS = "remembered_shell_commands"
 

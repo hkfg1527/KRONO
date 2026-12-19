@@ -19,14 +19,6 @@
 
     <!-- 语音转写分区。 -->
 
-    <!-- 特权执行（Root / Shizuku）分区。 -->
-    <string name="settings_privilege_root_available">可用</string>
-    <string name="settings_privilege_root_unavailable">不可用</string>
-    <string name="settings_privilege_shizuku_installed">已安装</string>
-    <string name="settings_privilege_shizuku_not_installed">未安装</string>
-    <string name="settings_privilege_shizuku_granted">已授权</string>
-    <string name="settings_privilege_shizuku_not_granted">未授权</string>
-
     <!-- 设置页骨架：返回键、输入对话框与文本入口取值。 -->
     <!-- 没在跑 = 没有端口可报：这一行只显示"未运行"，不给假端口。 -->
     <!-- 根页取值只放端口号本身：「端口」两字会把 15sp 的「网页控制台」挤成两行；
@@ -232,7 +224,6 @@
     <string name="settings_row_compress_threshold">压缩阈值</string>
     <string name="settings_row_tool_device_status">设备状态</string>
     <string name="settings_row_tool_vibrate">振动</string>
-    <string name="settings_row_tool_weather">天气</string>
     <string name="settings_row_tool_web_search">联网搜索</string>
     <string name="settings_row_asr">语音输入</string>
     <string name="settings_row_auto_speak">自动播报</string>
@@ -310,7 +301,7 @@
 
     <!-- ===== 网页控制台入口 ===== -->
     <string name="settings_row_console">网页控制台</string>
-    <string name="settings_summary_console">点地址即可复制，再用同一 Wi-Fi 的手机浏览器打开</string>
+    <string name="settings_summary_console">手机扫码直接打开，或点地址复制链接</string>
     <string name="settings_console_not_running">未运行</string>
     <string name="settings_console_code_label">访问码</string>
     <string name="settings_console_copied">已复制</string>
@@ -349,7 +340,8 @@
     <string name="settings_row_font_scale">字号缩放</string>
     <string name="settings_summary_font_scale">整体缩放手表界面字号</string>
     <string name="settings_row_accent_preset">强调色</string>
-    <string name="settings_summary_accent_preset">动态取色或固定预设色</string>
+    <string name="settings_summary_accent_preset">默认黑白灰，可切换固定预设色或系统动态取色</string>
+    <string name="settings_accent_mono">黑白灰</string>
     <string name="settings_accent_monet">动态取色</string>
     <string name="settings_row_memory_manage">记忆条目管理</string>
     <string name="settings_summary_memory_manage">查看、增删或清空长期记忆</string>
@@ -393,7 +385,7 @@
     <string name="settings_summary_tool_calendar">打开手表日历的新建界面并预填内容；在日历里确认保存后才真正落库</string>
 
     <string name="settings_row_diag_export">导出诊断包</string>
-    <string name="settings_summary_diag_export">把版本、机型、SDK、内存、当前模型与最近日志占位写成文本，存进应用私有目录</string>
+    <string name="settings_summary_diag_export">把版本、机型、SDK、内存、当前模型与最近应用内日志写成文本，存进应用私有目录</string>
     <string name="settings_diag_export_written">已写入</string>
     <string name="settings_diag_export_failed">导出失败</string>
 
@@ -482,7 +474,6 @@
     <string name="settings_sandbox_workspace">工作区</string>
     <string name="settings_sandbox_full">全权限</string>
     <string name="settings_row_tool_matrix_density">点阵密度工具</string>
-    <string name="settings_row_tool_power_mode">省电模式工具</string>
     <string name="settings_row_parallel_tools">并行工具调用</string>
     <string name="settings_summary_parallel_tools">允许模型在单轮内同时调用多个工具</string>
     <string name="settings_row_max_agent_steps">单轮最大步数</string>
@@ -528,5 +519,4 @@
     <string name="settings_row_prompt_preset">提示词预设</string>
     <string name="settings_summary_prompt_preset">附加到系统提示词中的角色模板</string>
     <string name="settings_prompt_preset_none">不使用预设</string>
-    <string name="settings_background_denied">后台保活未开启。请在系统设置中允许通知，以便查看和停止任务。</string>
 </resources>

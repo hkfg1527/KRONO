@@ -68,8 +68,6 @@ object SelfDefinedToolBook {
         "vibrate_device",
         "adjust_matrix_density",
         "change_matrix_mode",
-        "set_system_power_mode",
-        "query_time_weather",
         "web_search",
         SearchToolGate.TOOL_PROVIDER_SEARCH,
         ShellPolicy.TOOL_REMEMBER_FACT,

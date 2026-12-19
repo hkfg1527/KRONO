@@ -1,6 +1,11 @@
 package com.example.myapplication.presentation.ui.scroll
 
+import android.os.SystemClock
 import android.view.View
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import com.example.myapplication.presentation.ui.settings.ScrollHapticTracker
+import com.example.myapplication.presentation.ui.settings.vibrateScrollTick
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -198,18 +203,34 @@ fun Modifier.silkyRotary(state: TransformingLazyColumnState): Modifier {
     val view = LocalView.current
     val modeState = remember(view) { ScrollInputModeRegistry.stateFor(view) }
     val rotaryGain = LocalRotaryGain.current.coerceIn(0.5f, 3.0f)
-    // Activity 层表冠通道：像素语义增量，直接喂给同一个 ScrollableState（不经过手势层，
-    // 因此不会和 rotaryScrollable 双滚：Activity 吞掉事件时 Compose 根本收不到）。
+    val hapticTracker = remember(state) { ScrollHapticTracker() }
+    // Activity 层表冠通道：像素语义增量，直接喂给同一个 ScrollableState，并补上被绕过的滚动震动。
     LaunchedEffect(state, modeState, rotaryGain) {
         RotaryBus.events.collect { delta ->
             modeState.value = ScrollInputMode.CROWN
+            if (hapticTracker.onRotaryDelta(delta, SystemClock.elapsedRealtime())) {
+                view.context.vibrateScrollTick()
+            }
             state.dispatchRawDelta(delta * rotaryGain)
         }
+    }
+    // 触摸与惯性滚动：列表锚点项切换时触发轻柔刻度震动（参考 Wear OS 系统列表手感）。
+    LaunchedEffect(state) {
+        snapshotFlow { state.anchorItemIndex }
+            .distinctUntilChanged()
+            .collect { idx ->
+                if (hapticTracker.onItemBoundary(idx, SystemClock.elapsedRealtime())) {
+                    view.context.vibrateScrollTick()
+                }
+            }
     }
     return this
         .trackPointerScrollIntent(modeState)
         .onPreRotaryScrollEvent { event ->
             modeState.value = ScrollInputMode.CROWN
+            if (hapticTracker.onRotaryDelta(event.verticalScrollPixels, SystemClock.elapsedRealtime())) {
+                view.context.vibrateScrollTick()
+            }
             if (abs(rotaryGain - 1f) > 0.01f) {
                 state.dispatchRawDelta(event.verticalScrollPixels * rotaryGain)
                 true

@@ -92,10 +92,11 @@ class AppearanceSettingsTest {
     // ---------- 强调色档 ----------
 
     @Test
-    fun thereAreFivePresetsAndTheDefaultIsTheTokenItself() {
-        assertEquals(5, AccentPreset.values().size)
+    fun thereAreSixPresetsAndTheDefaultIsTheMonoToken() {
+        assertEquals(6, AccentPreset.values().size)
         assertEquals(Wear.Palette.Accent.toArgb(), AccentPreset.Default.color.toArgb())
-        // 没有覆盖时，强调色必须逐位等于令牌 #4FC3F7
+        assertEquals(AccentPreset.MONO, AccentPreset.Default)
+        // 没有覆盖时，强调色必须逐位等于黑白灰令牌 #E4E4E4
         assertNull(WearAppearance.accentOverride)
         assertEquals(Wear.Palette.Accent, WearAppearance.accent)
     }

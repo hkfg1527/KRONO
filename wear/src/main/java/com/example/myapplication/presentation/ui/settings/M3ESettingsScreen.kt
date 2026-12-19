@@ -185,7 +185,7 @@ fun M3ESettingsScreen(
                 pullProgress = pullProgress,
                 pillController = pillController,
                 onOpen = { sectionId, origin ->
-                    context.vibrateConfirm()
+                    context.vibrateTick()
                     // 主页打开是新的一次访问。详情返回沿用这次访问的列表位置。
                     sectionScrollStates[sectionId] = TransformingLazyColumnState()
                     pillOrigin = origin
@@ -218,7 +218,7 @@ fun M3ESettingsScreen(
                             // 「重看新手引导」没有可看的详情页：点下去是一条就地命令，
                             // 直接置回开关让主界面切屏，不铺一层只有一颗按钮的子页。
                             val actionId = (sections.itemOf(it)?.control as? SettingControl.Action)?.actionId
-                            context.vibrateConfirm()
+                            context.vibrateTick()
                             if (actionId == ACTION_REPLAY_ONBOARDING) {
                                 store.replayOnboarding()
                                 refresh()
@@ -261,7 +261,6 @@ fun M3ESettingsScreen(
                                 control = control,
                                 onPick = { picked ->
                                     store.applyChoice(item.key, picked)
-                                    store.applyProviderProfile(picked)
                                     refresh()
                                     back()
                                 },
@@ -344,10 +343,6 @@ fun M3ESettingsScreen(
                                                     ?.let { applyAccentPreset(context, it) }
                                             }
                                             store.applyChoice(item.key, picked)
-                                        }
-                                        SettingsKey.PROVIDER_PROFILE -> {
-                                            store.applyChoice(item.key, picked)
-                                            store.applyProviderProfile(picked)
                                         }
                                         else -> store.applyChoice(item.key, picked)
                                     }

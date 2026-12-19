@@ -41,8 +41,6 @@ class ConsoleApiTest {
         "toolDeviceStatusEnabled" to true,
         "toolVibrateEnabled" to true,
         "toolMatrixDensityEnabled" to true,
-        "toolPowerModeEnabled" to true,
-        "toolWeatherEnabled" to true,
         "toolWebSearchEnabled" to true,
         "isMcpEnabled" to true,
         "mcpEndpoint" to "http://127.0.0.1:8000/sse",
@@ -405,8 +403,8 @@ class ConsoleApiTest {
         val expected = listOf(
             "baseUrl", "apiKey", "modelName", "temperature", "maxOutputTokens", "customSystemPrompt",
             "securityMode", "maxContextTurns", "asrProvider", "baiduApiKey", "baiduSecretKey", "asrEnabled",
-            "toolDeviceStatusEnabled", "toolVibrateEnabled", "toolMatrixDensityEnabled", "toolPowerModeEnabled",
-            "toolWeatherEnabled", "toolWebSearchEnabled", "isMcpEnabled", "mcpEndpoint", "matrixSpacingDp",
+            "toolDeviceStatusEnabled", "toolVibrateEnabled", "toolMatrixDensityEnabled",
+            "toolWebSearchEnabled", "isMcpEnabled", "mcpEndpoint", "matrixSpacingDp",
             "streamMode", "hasCompletedOnboarding",
         )
         for (key in expected) assertTrue("缺少字段 " + key, settings.containsKey(key))

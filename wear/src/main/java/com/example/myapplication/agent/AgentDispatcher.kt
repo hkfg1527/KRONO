@@ -1001,16 +1001,17 @@ class AgentDispatcher(
         return try {
             val json = JSONObject(outputJson)
             when (toolName) {
-                "get_device_status" -> "电量 ${json.optInt("battery_level_percent", 0)}% · 温控 ${json.optDouble("battery_temperature_celsius", 0.0)}℃"
+                "get_device_status" -> {
+                    val pct = if (json.isNull("battery_level_percent")) "未知" else "${json.optInt("battery_level_percent")}%"
+                    val temp = if (json.isNull("battery_temperature_celsius")) null else "${json.optDouble("battery_temperature_celsius")}℃"
+                    if (temp != null) "电量 $pct · 温度 $temp" else "电量 $pct"
+                }
                 "web_search" -> "已检索 ${json.optInt("results_count", 1)} 条互联网最新事实"
-                // 这个工具**从不**返回 temperature / weather 两个键（它只回 weather_status），
-                // 以前带默认值 "22℃"/"晴朗" 就等于替用户编造了一条天气结果 ——
-                // 工具胶囊上写着 22℃·晴朗，人会以为真查到了。
-                "query_time_weather" -> json.optString("weather_status").takeIf { it.isNotBlank() }
-                    ?.let { "天气不可用（$it）" }
-                    ?: "已读取本地时间"
-                "vibrate_device" -> "触觉脉冲已触发"
-                "set_system_power_mode" -> if (json.optBoolean("ultra_saving_enabled", false)) "极致省电已开启" else "标准性能已恢复"
+                "vibrate_device" -> when (json.optString("status")) {
+                    "success" -> "触觉反馈已触发"
+                    "unavailable" -> "设备无振动马达"
+                    else -> "振动触发失败"
+                }
                 "adjust_matrix_density" -> "点阵网格已更新"
                 ShellPolicy.TOOL_RUN_SHELL ->
                     "exit " + json.optInt("exit_code", -1) + " · 后端 " + json.optString("backend", "?")

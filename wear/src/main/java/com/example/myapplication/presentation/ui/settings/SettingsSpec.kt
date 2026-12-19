@@ -60,6 +60,8 @@ sealed interface SettingControl {
          * 量纲差 100 倍。换算只在这里做一次，取值为真值时永远不被 `*100` 污染。
          */
         val percent: Boolean = false,
+        /** 是否为连续无级滑杆：拖拽时不按格吸附，保留精细连续读数（如震动强度）。 */
+        val continuous: Boolean = false,
     ) : SettingControl {
 
         /** 区间内的档数（两端之间的中间档）：`Slider` 的 `steps` 就是这个数。 */
@@ -184,12 +186,10 @@ enum class SettingsKey {
     SANDBOX_LEVEL,
     TOOL_DEVICE_STATUS,
     TOOL_VIBRATE,
-    TOOL_WEATHER,
     TOOL_WEB_SEARCH,
     TOOL_CLOCK,
     TOOL_CALENDAR,
     TOOL_MATRIX_DENSITY,
-    TOOL_POWER_MODE,
     PARALLEL_TOOL_CALLS,
     MAX_AGENT_STEPS,
     IDLE_SPIN_STOP_AFTER,
@@ -311,7 +311,6 @@ data class SettingsValues(
     val compressThreshold: Float,
     val toolDeviceStatus: Boolean,
     val toolVibrate: Boolean,
-    val toolWeather: Boolean,
     val toolWebSearch: Boolean,
     val asr: Boolean,
     val autoSpeak: Boolean,
@@ -322,6 +321,7 @@ data class SettingsValues(
     val rotaryGain: Float,
     val haptics: Boolean,
     val hapticAmplitude: HapticAmplitude,
+    val hapticStrength: Float = hapticAmplitude.scale,
     val animations: Boolean,
     val compact: Boolean,
     val memoryEnabled: Boolean,
@@ -340,7 +340,8 @@ data class SettingsValues(
     val modelTempOverride: Float? = null,
     val modelTopPOverride: Float? = null,
     val fontScaleTier: FontScaleTier = FontScaleTier.STANDARD,
-    val accentPreset: String = "MONET",
+    val accentPreset: String = "MONO",
+    val capabilities: PlatformCapabilities = PlatformCapabilities.AllSupported,
     val memoryEntryCount: Int = 0,
     /** 闹钟 / 倒计时工具开关（[SettingsKey.TOOL_CLOCK]）。 */
     val toolClock: Boolean = true,
@@ -377,7 +378,6 @@ data class SettingsValues(
     val summaryModel: String = "",
     val sandboxLevel: SandboxLevel = SandboxLevel.FULL,
     val toolMatrixDensity: Boolean = true,
-    val toolPowerMode: Boolean = true,
     val parallelToolCalls: Boolean = AgentPreferences.DEFAULT_PARALLEL_TOOL_CALLS,
     val maxAgentSteps: Int = StepBudgetGate.DEFAULT_MAX_STEPS,
     val idleSpinStopAfter: Int = AgentLoopPolicy.IDLE_SPIN_STOP_AFTER,
@@ -547,7 +547,7 @@ fun validateSettingText(key: SettingsKey, raw: String): EndpointProblem? = when 
  *
  * 顺序即 `docs/HANDOFF.md` §7 的顺序（该节随 0.0.0.292 扩容到 36 项），两套外壳都不许重排。
  */
-fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf(
+fun buildSettingsSections(values: SettingsValues): List<SettingSection> = PlatformCapabilities.filterSections(listOf(
     SettingSection(
         SettingsSectionId.CONNECTION,
         listOf(
@@ -1065,11 +1065,6 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                 control = SettingControl.Toggle(values.toolVibrate),
             ),
             SettingItem(
-                SettingsKey.TOOL_WEATHER,
-                R.string.settings_row_tool_weather,
-                control = SettingControl.Toggle(values.toolWeather),
-            ),
-            SettingItem(
                 SettingsKey.TOOL_WEB_SEARCH,
                 R.string.settings_row_tool_web_search,
                 control = SettingControl.Toggle(values.toolWebSearch),
@@ -1090,11 +1085,6 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                 SettingsKey.TOOL_MATRIX_DENSITY,
                 R.string.settings_row_tool_matrix_density,
                 control = SettingControl.Toggle(values.toolMatrixDensity),
-            ),
-            SettingItem(
-                SettingsKey.TOOL_POWER_MODE,
-                R.string.settings_row_tool_power_mode,
-                control = SettingControl.Toggle(values.toolPowerMode),
             ),
             SettingItem(
                 SettingsKey.PARALLEL_TOOL_CALLS,
@@ -1226,10 +1216,12 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                 R.string.settings_summary_asr_provider,
                 SettingControl.Choice(
                     values.asrProvider,
-                    listOf(
-                        ChoiceOption("SYSTEM", R.string.settings_asr_system),
-                        ChoiceOption("BAIDU", R.string.settings_asr_baidu),
-                    ),
+                    buildList {
+                        if (values.capabilities.hasSpeechRecognizer) {
+                            add(ChoiceOption("SYSTEM", R.string.settings_asr_system))
+                        }
+                        add(ChoiceOption("BAIDU", R.string.settings_asr_baidu))
+                    },
                 ),
                 enabled = values.asr,
             ),
@@ -1344,8 +1336,15 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                 R.string.settings_summary_accent_preset,
                 SettingControl.Choice(
                     values.accentPreset,
-                    listOf(ChoiceOption("MONET", R.string.settings_accent_monet)) +
-                        AccentPreset.entries.map { ChoiceOption(it.name, it.labelRes) },
+                    buildList {
+                        add(ChoiceOption(AccentPreset.MONO.name, AccentPreset.MONO.labelRes))
+                        if (values.capabilities.hasDynamicColor) {
+                            add(ChoiceOption("MONET", R.string.settings_accent_monet))
+                        }
+                        AccentPreset.entries.filterNot { it == AccentPreset.MONO }.forEach {
+                            add(ChoiceOption(it.name, it.labelRes))
+                        }
+                    },
                 ),
             ),
             SettingItem(
@@ -1382,9 +1381,15 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
             SettingItem(
                 SettingsKey.HAPTIC_STRENGTH,
                 R.string.settings_row_haptic_strength,
-                control = SettingControl.Choice(
-                    values.hapticAmplitude.name,
-                    HapticAmplitude.entries.map { ChoiceOption(it.name, it.labelRes) },
+                control = SettingControl.Number(
+                    value = values.hapticStrength,
+                    min = AgentPreferences.MIN_HAPTIC_STRENGTH,
+                    max = AgentPreferences.MAX_HAPTIC_STRENGTH,
+                    step = 0.01f,
+                    decimals = 0,
+                    unitRes = R.string.settings_unit_percent,
+                    percent = true,
+                    continuous = true,
                 ),
                 enabled = values.haptics,
             ),
@@ -1484,7 +1489,7 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
             ),
         ),
     ),
-)
+), values.capabilities)
 
 /** 全部行（扁平化）：终端要一个不分区的总表，路由要按 key 找行。 */
 fun List<SettingSection>.allItems(): List<SettingItem> = flatMap { it.items }

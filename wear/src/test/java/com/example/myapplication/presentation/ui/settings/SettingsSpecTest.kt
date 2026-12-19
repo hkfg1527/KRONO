@@ -60,7 +60,6 @@ class SettingsSpecTest {
         compressThreshold = 0.8f,
         toolDeviceStatus = true,
         toolVibrate = false,
-        toolWeather = true,
         toolWebSearch = true,
         asr = true,
         autoSpeak = autoSpeak,
@@ -121,9 +120,9 @@ class SettingsSpecTest {
             SettingsKey.COMPRESS_THRESHOLD, SettingsKey.CONTEXT_WINDOW_TOKENS, SettingsKey.KEEP_LAST_TURNS,
             SettingsKey.COMPACT_STRATEGY, SettingsKey.SUMMARY_MODEL, SettingsKey.SESSION_RETENTION_DAYS,
             SettingsKey.SECURITY_MODE, SettingsKey.APPROVAL_POLICY, SettingsKey.SANDBOX_LEVEL,
-            SettingsKey.TOOL_DEVICE_STATUS, SettingsKey.TOOL_VIBRATE, SettingsKey.TOOL_WEATHER,
+            SettingsKey.TOOL_DEVICE_STATUS, SettingsKey.TOOL_VIBRATE,
             SettingsKey.TOOL_WEB_SEARCH, SettingsKey.TOOL_CLOCK, SettingsKey.TOOL_CALENDAR,
-            SettingsKey.TOOL_MATRIX_DENSITY, SettingsKey.TOOL_POWER_MODE,
+            SettingsKey.TOOL_MATRIX_DENSITY,
             SettingsKey.PARALLEL_TOOL_CALLS, SettingsKey.MAX_AGENT_STEPS, SettingsKey.IDLE_SPIN_STOP_AFTER,
             SettingsKey.TOOL_RESULT_MAX_CHARS, SettingsKey.SHELL_TIMEOUT_SECONDS, SettingsKey.APPROVAL_ALLOW_THRESHOLD,
             SettingsKey.SUBAGENT_ENABLED, SettingsKey.SUBAGENT_MAX_DEPTH, SettingsKey.SUBAGENT_IDLE_SPIN_LIMIT,
@@ -224,8 +223,11 @@ class SettingsSpecTest {
         assertEquals(FontScaleTier.STANDARD.name, fontScale.current)
 
         val accent = item(SettingsKey.ACCENT_PRESET).control as SettingControl.Choice
-        assertEquals(listOf("MONET") + AccentPreset.entries.map { it.name }, accent.options.map { it.value })
-        assertEquals("MONET", accent.current)
+        assertEquals(
+            listOf("MONO", "MONET") + AccentPreset.entries.filterNot { it == AccentPreset.MONO }.map { it.name },
+            accent.options.map { it.value },
+        )
+        assertEquals("MONO", accent.current)
         assertTrue("强调色选项必须全部带本地化标签", accent.options.all { it.labelRes != null })
     }
 
@@ -401,7 +403,7 @@ class SettingsSpecTest {
         assertEquals(SettingsSectionId.GENERATION, sections.sectionOfKey(SettingsKey.FOLD_THOUGHT)?.id)
         assertEquals(SettingsSectionId.CONTEXT, sections.sectionOfKey(SettingsKey.FOLLOW_REPLY)?.id)
         assertEquals(SettingsSectionId.APPEARANCE, sections.sectionOfKey(SettingsKey.BAR_HIDE_SECONDS)?.id)
-        assertEquals(98, sections.allItems().size)
+        assertEquals(96, sections.allItems().size)
     }
 
     @Test

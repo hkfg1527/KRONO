@@ -108,8 +108,6 @@ class Phase3SettingsExpansionTest {
         assertEquals(SandboxLevel.WORKSPACE, prefs.sandboxLevel)
         store.applyToggle(SettingsKey.TOOL_MATRIX_DENSITY, false)
         assertFalse(prefs.toolMatrixDensityEnabled)
-        store.applyToggle(SettingsKey.TOOL_POWER_MODE, false)
-        assertFalse(prefs.toolPowerModeEnabled)
         store.applyToggle(SettingsKey.PARALLEL_TOOL_CALLS, false)
         assertFalse(prefs.parallelToolCalls)
         store.applyNumber(SettingsKey.MAX_AGENT_STEPS, 40f)
@@ -155,7 +153,9 @@ class Phase3SettingsExpansionTest {
         store.applyChoice(SettingsKey.ACTIVE_PROMPT_PRESET, "brief")
         assertEquals("brief", prefs.activePromptPresetId)
 
-        val sections = buildSettingsSections(store.snapshot())
+        val sections = buildSettingsSections(
+            store.snapshot().copy(capabilities = PlatformCapabilities.AllSupported)
+        )
         val customHdrCtrl = sections.itemOf(SettingsKey.CUSTOM_HEADERS)!!.control as SettingControl.Text
         assertTrue("CUSTOM_HEADERS 必须是密钥屏蔽输入", customHdrCtrl.secret)
         assertEquals(MASKED_SECRET, customHdrCtrl.display)

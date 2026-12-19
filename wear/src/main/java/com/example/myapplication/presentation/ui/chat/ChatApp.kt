@@ -113,9 +113,6 @@ fun KronoApp(
             liveSpacingDp = spacing
             preferences.matrixSpacingDp = spacing
         }
-        toolRegistry.onPowerModeChange = { ultra ->
-            preferences.ultraSaving = ultra
-        }
         onDispose {
             voiceInputManager.destroy()
         }

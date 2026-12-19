@@ -76,7 +76,11 @@ class SettingsStore(context: Context) {
             ?: ReasoningEffort.fromStored(prefs.reasoningEffort)
         val appearanceStore = AppearanceStore.of(appContext)
         val fontScaleTier = FontScaleTier.nearest(appearanceStore.fontScale())
-        val accentPreset = appearanceStore.accent()?.let { AccentPreset.of(it).name } ?: MONET_PRESET
+        val accentPreset = when {
+            appearanceStore.useMonetAccent() -> MONET_PRESET
+            else -> appearanceStore.accent()?.let { AccentPreset.of(it).name } ?: MONO_PRESET
+        }
+        val capabilities = capabilities()
         val memoryCount = AgentMemory(appContext).listEntries().size
         val disabledMcpList = runCatching {
             val raw = prefs.mcpDisabledToolsJson.trim()
@@ -128,7 +132,6 @@ class SettingsStore(context: Context) {
             approvalPolicy = prefs.toolApprovalPolicy.storageKey,
             toolDeviceStatus = prefs.toolDeviceStatusEnabled,
             toolVibrate = prefs.toolVibrateEnabled,
-            toolWeather = prefs.toolWeatherEnabled,
             toolWebSearch = prefs.toolWebSearchEnabled,
             toolClock = prefs.toolClockEnabled,
             toolCalendar = prefs.toolCalendarEnabled,
@@ -141,6 +144,7 @@ class SettingsStore(context: Context) {
             rotaryGain = prefs.rotaryScrollGain,
             haptics = prefs.hapticsEnabled,
             hapticAmplitude = prefs.hapticAmplitude,
+            hapticStrength = prefs.hapticStrength,
             animations = prefs.animationsEnabled,
             compact = prefs.compactMode,
             memoryEnabled = prefs.memoryEnabled,
@@ -158,6 +162,7 @@ class SettingsStore(context: Context) {
             modelTopPOverride = modelConfig?.topPOverride?.toFloat(),
             fontScaleTier = fontScaleTier,
             accentPreset = accentPreset,
+            capabilities = capabilities,
             memoryEntryCount = memoryCount,
             clockFormat = prefs.clockFormat,
             sessionRetentionDays = prefs.sessionRetentionDays,
@@ -182,7 +187,6 @@ class SettingsStore(context: Context) {
             summaryModel = prefs.summaryModel,
             sandboxLevel = prefs.sandboxLevel,
             toolMatrixDensity = prefs.toolMatrixDensityEnabled,
-            toolPowerMode = prefs.toolPowerModeEnabled,
             parallelToolCalls = prefs.parallelToolCalls,
             maxAgentSteps = prefs.maxAgentSteps,
             idleSpinStopAfter = prefs.idleSpinStopAfter,
@@ -255,7 +259,6 @@ class SettingsStore(context: Context) {
             SettingsKey.AUTO_COMPRESS -> prefs.autoCompressContext = on
             SettingsKey.TOOL_DEVICE_STATUS -> prefs.toolDeviceStatusEnabled = on
             SettingsKey.TOOL_VIBRATE -> prefs.toolVibrateEnabled = on
-            SettingsKey.TOOL_WEATHER -> prefs.toolWeatherEnabled = on
             SettingsKey.TOOL_WEB_SEARCH -> prefs.toolWebSearchEnabled = on
             SettingsKey.TOOL_CLOCK -> prefs.toolClockEnabled = on
             SettingsKey.TOOL_CALENDAR -> prefs.toolCalendarEnabled = on
@@ -267,7 +270,6 @@ class SettingsStore(context: Context) {
             SettingsKey.MEMORY_ENABLED -> prefs.memoryEnabled = on
             SettingsKey.PROVIDER_SEARCH -> prefs.providerManagedSearchEnabled = on
             SettingsKey.TOOL_MATRIX_DENSITY -> prefs.toolMatrixDensityEnabled = on
-            SettingsKey.TOOL_POWER_MODE -> prefs.toolPowerModeEnabled = on
             SettingsKey.PARALLEL_TOOL_CALLS -> prefs.parallelToolCalls = on
             SettingsKey.SUBAGENT_ENABLED -> prefs.subAgentEnabled = on
             SettingsKey.ASR_LIVE_TRANSCRIPT -> prefs.asrLiveTranscript = on
@@ -290,6 +292,7 @@ class SettingsStore(context: Context) {
             SettingsKey.TTS_RATE -> prefs.ttsSpeechRate = value
             SettingsKey.TTS_VOLUME -> prefs.ttsVolume = value
             SettingsKey.ROTARY_GAIN -> prefs.rotaryScrollGain = value
+            SettingsKey.HAPTIC_STRENGTH -> prefs.hapticStrength = value
             SettingsKey.RETRY_BACKOFF_MS -> prefs.retryBackoffMs = value.roundToInt()
             SettingsKey.NET_DIAG_TIMEOUT_MS -> prefs.netDiagTimeoutMs = value.roundToInt()
             SettingsKey.MCP_MAX_TOOL_PAGES -> prefs.mcpMaxToolPages = value.roundToInt()
@@ -426,18 +429,13 @@ class SettingsStore(context: Context) {
             }
             SettingsKey.ACCENT_PRESET -> {
                 val normalized = value.trim().uppercase()
-                if (normalized == MONET_PRESET) {
-                    clearAccentOverride(appContext)
-                    appContext.getSharedPreferences(AppearanceStore.FileName, Context.MODE_PRIVATE)
-                        .edit()
-                        .remove(AppearanceStore.KEY_ACCENT)
-                        .apply()
-                    Snapshot.withMutableSnapshot {
-                        WearAppearance.accentOverride = null
+                when (normalized) {
+                    MONET_PRESET -> applyMonetAccent(appContext)
+                    MONO_PRESET -> clearAccentOverride(appContext)
+                    else -> {
+                        val preset = AccentPreset.values().firstOrNull { it.name == normalized } ?: return
+                        applyAccentPreset(appContext, preset)
                     }
-                } else {
-                    val preset = AccentPreset.values().firstOrNull { it.name == normalized } ?: return
-                    applyAccentPreset(appContext, preset)
                 }
             }
             else -> return
@@ -684,6 +682,20 @@ class SettingsStore(context: Context) {
         failed
     }
 
+    private var capabilitiesCache: PlatformCapabilities? = null
+    private var capabilitiesCacheAt = 0L
+
+    /** 探测并缓存宿主设备真实能力，避免滚动时频繁查询系统服务。 */
+    private fun capabilities(): PlatformCapabilities {
+        val now = SystemClock.elapsedRealtime()
+        val cached = capabilitiesCache
+        if (cached != null && now - capabilitiesCacheAt < CapabilitiesTtlMs) return cached
+        return PlatformCapabilities.detect(appContext).also {
+            capabilitiesCache = it
+            capabilitiesCacheAt = now
+        }
+    }
+
     /** 仅清空长期记忆内容，保留接口/密钥/模型等全部连接与偏好设置。 */
     fun clearOnlyMemory() {
         AgentMemory(appContext).clearLongTermMemory()
@@ -691,7 +703,9 @@ class SettingsStore(context: Context) {
     }
 }
 
+private const val MONO_PRESET = "MONO"
 private const val MONET_PRESET = "MONET"
+private const val CapabilitiesTtlMs = 5_000L
 
 /** 控制台事实的缓存时长：够让刚启动的服务一秒内被看见，又不让滚动路径反复枚举网卡。 */
 private const val ConsoleFactsTtlMs = 1_000L
