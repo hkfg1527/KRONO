@@ -528,4 +528,5 @@
     <string name="settings_row_prompt_preset">提示词预设</string>
     <string name="settings_summary_prompt_preset">附加到系统提示词中的角色模板</string>
     <string name="settings_prompt_preset_none">不使用预设</string>
+    <string name="settings_background_denied">后台保活未开启。请在系统设置中允许通知，以便查看和停止任务。</string>
 </resources>

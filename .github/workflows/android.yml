@@ -2,7 +2,7 @@ name: Android CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'compat/android-11']
   pull_request:
   workflow_dispatch:
 
@@ -62,3 +62,7 @@ jobs:
       # Robolectric 的 android-all 由 Gradle 配置算：本地目录不存在时自动走在线下载（CI 就是这种情况）。
       - name: Unit tests
         run: ./gradlew :wear:testDebugUnitTest --console=plain
+
+      - name: Android 11 compatibility tests and release compilation
+        if: github.ref == 'refs/heads/compat/android-11' || github.base_ref == 'compat/android-11'
+        run: ./gradlew :wear:testDebugUnitTest :wear:compileReleaseKotlin -PcompatMinSdk=30 --console=plain

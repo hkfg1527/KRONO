@@ -1,5 +1,9 @@
 # KRONO · 腕上独立智能体
 
+> **Android 11 普通手表适配中** · [接手任务与验收方法](CONTRIBUTING.md#android-11) · [查看自动测试](https://github.com/hkfg1527/KRONO/actions/workflows/android.yml?query=branch%3Acompat%2Fandroid-11)
+>
+> 请从 `compat/android-11` 开发，PR 的目标分支也选 `compat/android-11`。首个任务是在没有 Wear OS 共享库的 Android 11 上验证首次启动和文字输入。下方 v4.0.0 下载链接指向旧的 Wear OS 正式版。
+
 在 Wear OS 圆形手表上用语音、文字或图片提问，让模型调用闹钟、计时器和日历等工具。手表直接连接你配置的模型服务，无需手机伴侣应用。日常对话无需 Root。
 
 [下载 v4.0.0](https://github.com/hkfg1527/KRONO/releases/tag/v4.0.0) · [首次使用](#首次使用) · [工具与权限](#工具与权限) · [常见问题](#常见问题) · [更新日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md)

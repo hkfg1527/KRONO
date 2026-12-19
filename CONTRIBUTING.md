@@ -4,6 +4,23 @@
 
 较大的功能或交互调整请先开 Issue 说明使用场景。报告问题时给出设备、系统 API、应用版本、操作步骤、预期和实际结果。日志只保留必要的错误行，移除密钥、地址、访问码、设备标识和对话内容。
 
+## Android 11
+
+目标是在允许安装 Android 应用的普通安卓手表上完成首次启动、文字对话和设置操作。优先验证 API 30、无 Google Wear 共享库、192dp 圆屏、无 Root 的环境。OPPO 具体机型和固件尚未实测。
+
+1. 在 GitHub [创建 Fork](https://github.com/hkfg1527/KRONO/fork) 时取消只复制默认分支的选项。从 `compat/android-11` 新建工作分支。已有 Fork 也可从上游同步该分支。
+2. **第一项任务** 在 [Android 11 单测目录](wear/src/testAndroid11/java/com/example/myapplication/presentation) 增加 API 30 的 Robolectric 启动测试。启动 [MainActivity](wear/src/main/java/com/example/myapplication/presentation/MainActivity.kt)，从首次引导进入对话页，打开文字输入，确认没有语音服务时仍能输入和返回。无需真实模型密钥。先提交可复现的失败，再修复首个阻塞点。
+3. 提交 PR 时选择上游 `hkfg1527/KRONO` 的 **`compat/android-11`** 作为 base。在 Checks 看默认包和兼容包结果。首次贡献可能需维护者批准运行。无需上传安装包、密钥或设备标识。
+4. 有真表时记录型号、固件、API、ABI 和最小复现步骤。分别核对冷启动、软键盘避让、返回手势、通知开关和无系统时钟时的提示。只使用维护者验签的正式包，保留已有数据。
+
+| 入口 | 当前状态 |
+| --- | --- |
+| [模块配置](wear/build.gradle.kts) 和 [清单](wear/src/main/AndroidManifest.xml) | `-PcompatMinSdk=30` 放宽手表特征与 Wear 共享库要求。默认包保持 API 33 和原有要求。两种构建使用相同应用 ID。 |
+| [清单测试](wear/src/test/java/com/example/myapplication/WatchManifestTest.kt) | 检查合并后的清单，防止依赖重新引入必需条件。 |
+| [通知判断](wear/src/main/java/com/example/myapplication/presentation/ui/settings/BackgroundTaskNotifications.kt) | 已有 API 30 测试。后台任务设置仍在单独开发，本分支暂未接入该设置。 |
+
+在独立克隆中使用下文的 Gradle Wrapper，兼容包参数为 `:wear:testDebugUnitTest :wear:compileReleaseKotlin -PcompatMinSdk=30 --console=plain`。去掉属性再验证默认包。若使用 Robolectric 离线依赖目录，需要同时准备 API 30 和 35。CI 不持有发布证书。
+
 ## 从哪里读源码
 
 项目只有一个应用模块 [wear](wear)。应用 ID 为 `dev.ghr.wristagent`，Kotlin 命名空间为 `com.example.myapplication`。不要按应用 ID 推断源码包路径。

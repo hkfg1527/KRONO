@@ -26,6 +26,10 @@ android {
 
     // 实验包：-PcompatMinSdk=30 出给非 Wear OS / API 30 手表试装；默认仍是 33 的主包
     val compatMinSdk = providers.gradleProperty("compatMinSdk").orNull?.toIntOrNull()
+    // API 30 的 Robolectric 无法加载默认 minSdk 33 的资源包。
+    if (compatMinSdk == 30) {
+        sourceSets.getByName("test").kotlin.directories.add("src/testAndroid11/java")
+    }
 
     defaultConfig {
         applicationId = "dev.ghr.wristagent"
@@ -95,6 +99,7 @@ android {
             providers.gradleProperty("robolectricDepsDir").getOrElse("D:/gradle-home/robolectric-deps")
         )
         unitTests.all { test ->
+            test.systemProperty("krono.compatMinSdk", compatMinSdk?.toString().orEmpty())
             if (robolectricDeps.isDirectory) {
                 test.systemProperty("robolectric.offline", "true")
                 test.systemProperty("robolectric.dependency.dir", robolectricDeps.absolutePath)

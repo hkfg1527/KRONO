@@ -538,4 +538,5 @@
     <string name="settings_row_prompt_preset">Prompt preset</string>
     <string name="settings_summary_prompt_preset">Active role template appended to system prompt</string>
     <string name="settings_prompt_preset_none">None (default)</string>
+    <string name="settings_background_denied">Background tasks are off. Allow notifications in system settings to view and stop tasks.</string>
 </resources>
