@@ -35,6 +35,27 @@ class AgentDispatcherBugFixesTest {
 
     private val context = ApplicationProvider.getApplicationContext<Application>()
 
+    // Drain the POST before replying. Closing a socket with unread bytes can
+    // reset the connection before the client sees the approval request.
+    private fun drainRequest(socket: java.net.Socket) {
+        socket.soTimeout = 5_000
+        // One character per byte, including multibyte UTF-8 prompts.
+        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.ISO_8859_1))
+        var remaining = 0L
+        while (true) {
+            val line = checkNotNull(reader.readLine()) { "Incomplete request headers" }
+            if (line.isEmpty()) break
+            if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                remaining = line.substringAfter(':').trim().toLong()
+            }
+        }
+        while (remaining > 0) {
+            val consumed = reader.skip(remaining)
+            check(consumed > 0) { "Incomplete request body" }
+            remaining -= consumed
+        }
+    }
+
     private fun newDispatcher(
         prefs: AgentPreferences = AgentPreferences(FakeSharedPreferences()).apply {
             apiKey = "sk-test"
@@ -51,19 +72,19 @@ class AgentDispatcherBugFixesTest {
     fun sseCancelDoesNotEmitErrorOrCommitPartialAssistantTurn() = runBlocking {
         val server = ServerSocket(0)
         val firstChunkSent = CountDownLatch(1)
+        val releaseServer = CountDownLatch(1)
         val serverThread = thread {
             server.use { srv ->
                 val sock = srv.accept()
                 sock.use { s ->
-                    val reader = BufferedReader(InputStreamReader(s.getInputStream()))
-                    while (reader.readLine().orEmpty().isNotEmpty()) Unit
+                    drainRequest(s)
                     val out = s.getOutputStream()
                     val header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
                     val sse = "data: {\"choices\":[{\"delta\":{\"content\":\"半截\"}}]}\n\n"
                     out.write((header + sse).toByteArray(Charsets.UTF_8))
                     out.flush()
                     firstChunkSent.countDown()
-                    Thread.sleep(4_000)
+                    releaseServer.await(4, TimeUnit.SECONDS)
                 }
             }
         }
@@ -87,9 +108,11 @@ class AgentDispatcherBugFixesTest {
                 dispatcher.getConversationHistory().lastOrNull()?.role == AgentRole.ASSISTANT
             )
         } finally {
+            releaseServer.countDown()
             runCatching { server.close() }
             serverThread.join(1_000)
         }
+        assertFalse("取消用例结束时模拟服务器线程仍在运行", serverThread.isAlive)
     }
 
     @Test
@@ -98,12 +121,12 @@ class AgentDispatcherBugFixesTest {
         // 正文永远带着流式光标。用户看到的是"点了停止还在动"。
         val server = ServerSocket(0)
         val firstChunkSent = CountDownLatch(1)
+        val releaseServer = CountDownLatch(1)
         val serverThread = thread {
             server.use { srv ->
                 val sock = srv.accept()
                 sock.use { s ->
-                    val reader = BufferedReader(InputStreamReader(s.getInputStream()))
-                    while (reader.readLine().orEmpty().isNotEmpty()) Unit
+                    drainRequest(s)
                     val out = s.getOutputStream()
                     val header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
                     val sse = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"先想一想\"}}]}\n\n" +
@@ -111,7 +134,7 @@ class AgentDispatcherBugFixesTest {
                     out.write((header + sse).toByteArray(Charsets.UTF_8))
                     out.flush()
                     firstChunkSent.countDown()
-                    Thread.sleep(4_000)
+                    releaseServer.await(4, TimeUnit.SECONDS)
                 }
             }
         }
@@ -141,26 +164,28 @@ class AgentDispatcherBugFixesTest {
             }
             assertEquals("取消后所有胶囊都必须脱离流式态：$stillStreaming", emptyList<ConversationBlock>(), stillStreaming)
         } finally {
+            releaseServer.countDown()
             runCatching { server.close() }
             serverThread.join(1_000)
         }
+        assertFalse("取消用例结束时模拟服务器线程仍在运行", serverThread.isAlive)
     }
 
     @Test
     fun nonStreamingCancelDuringBodyReadDoesNotEmitFakeNetworkError() = runBlocking {
         val server = ServerSocket(0)
         val bodyStarted = CountDownLatch(1)
+        val releaseServer = CountDownLatch(1)
         val serverThread = thread {
             server.use { srv ->
                 val sock = srv.accept()
                 sock.use { s ->
-                    val reader = BufferedReader(InputStreamReader(s.getInputStream()))
-                    while (reader.readLine().orEmpty().isNotEmpty()) Unit
+                    drainRequest(s)
                     val out = s.getOutputStream()
                     out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"choices\":".toByteArray())
                     out.flush()
                     bodyStarted.countDown()
-                    Thread.sleep(4_000)
+                    releaseServer.await(4, TimeUnit.SECONDS)
                 }
             }
         }
@@ -180,9 +205,11 @@ class AgentDispatcherBugFixesTest {
 
             assertNull("非流式取消断 socket 不得报假网络异常", finalState?.errorMessage)
         } finally {
+            releaseServer.countDown()
             runCatching { server.close() }
             serverThread.join(1_000)
         }
+        assertFalse("取消用例结束时模拟服务器线程仍在运行", serverThread.isAlive)
     }
 
     @Test
@@ -192,8 +219,7 @@ class AgentDispatcherBugFixesTest {
             server.use { srv ->
                 val sock = srv.accept()
                 sock.use { s ->
-                    val reader = BufferedReader(InputStreamReader(s.getInputStream()))
-                    while (reader.readLine().orEmpty().isNotEmpty()) Unit
+                    drainRequest(s)
                     val payload = JSONObject().apply {
                         put("choices", JSONArray().put(JSONObject().apply {
                             put("message", JSONObject().apply {
@@ -250,14 +276,14 @@ class AgentDispatcherBugFixesTest {
     fun cancelDisconnectsInFlightSubAgentHttpRequestImmediately() = runBlocking {
         val server = ServerSocket(0)
         val accepted = CountDownLatch(2)
+        val releaseServer = CountDownLatch(1)
         val serverThread = thread {
             server.use { srv ->
                 // 1st req: main loop asks run_subagent
                 val s1 = srv.accept()
                 accepted.countDown()
                 s1.use { sock ->
-                    val r1 = BufferedReader(InputStreamReader(sock.getInputStream()))
-                    while (r1.readLine().orEmpty().isNotEmpty()) Unit
+                    drainRequest(sock)
                     val p1 = JSONObject().apply {
                         put("choices", JSONArray().put(JSONObject().apply {
                             put("message", JSONObject().apply {
@@ -281,9 +307,8 @@ class AgentDispatcherBugFixesTest {
                 val s2 = srv.accept()
                 accepted.countDown()
                 s2.use { sock ->
-                    val r2 = BufferedReader(InputStreamReader(sock.getInputStream()))
-                    while (r2.readLine().orEmpty().isNotEmpty()) Unit
-                    Thread.sleep(10_000)
+                    drainRequest(sock)
+                    releaseServer.await(10, TimeUnit.SECONDS)
                 }
             }
         }
@@ -304,9 +329,11 @@ class AgentDispatcherBugFixesTest {
             val elapsed = System.currentTimeMillis() - start
             assertTrue("cancelCurrentExecution 必须立刻打断子代理阻塞连接(<1500ms)，实际 ${elapsed}ms", elapsed < 1_500)
         } finally {
+            releaseServer.countDown()
             runCatching { server.close() }
             serverThread.join(1_000)
         }
+        assertFalse("取消用例结束时模拟服务器线程仍在运行", serverThread.isAlive)
     }
 
     @Test
@@ -339,35 +366,7 @@ class AgentDispatcherBugFixesTest {
                     val idx = reqCount
                     runCatching {
                         sock.use { s ->
-                            val input = s.getInputStream()
-                            var contentLength = 0
-                            // 按字节逐行读 HTTP 头直到 \r\n 空行，再按 Content-Length 读取精确字节数（避免 UTF-8 多字节字符数 < Content-Length 阻塞）
-                            fun readHeaderLine(): String? {
-                                val bytes = java.io.ByteArrayOutputStream()
-                                while (true) {
-                                    val b = input.read()
-                                    if (b == -1) return if (bytes.size() == 0) null else bytes.toString(Charsets.UTF_8.name())
-                                    if (b == '\n'.code) break
-                                    if (b != '\r'.code) bytes.write(b)
-                                }
-                                return bytes.toString(Charsets.UTF_8.name())
-                            }
-                            while (true) {
-                                val line = readHeaderLine() ?: break
-                                if (line.isEmpty()) break
-                                if (line.startsWith("Content-Length:", ignoreCase = true)) {
-                                    contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
-                                }
-                            }
-                            if (contentLength > 0) {
-                                val buf = ByteArray(contentLength)
-                                var read = 0
-                                while (read < contentLength) {
-                                    val n = input.read(buf, read, contentLength - read)
-                                    if (n <= 0) break
-                                    read += n
-                                }
-                            }
+                            drainRequest(s)
                             val p = JSONObject().apply {
                                 put("choices", JSONArray().put(JSONObject().apply {
                                     put("message", JSONObject().apply {
