@@ -10,6 +10,7 @@ import androidx.annotation.StringRes
 import com.example.myapplication.R
 import com.example.myapplication.agent.AgentExecutionState
 import com.example.myapplication.agent.AgentGateway
+import com.example.myapplication.agent.ApprovalChoice
 import com.example.myapplication.agent.GestureAction
 import com.example.myapplication.agent.GestureRequestQueue
 import com.example.myapplication.agent.ReplySpeech
@@ -106,7 +107,7 @@ class ChatViewModel(
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
     /** 审批挂起项的续体：放行/拒绝/停止/返回键都通过它交回结论，AtomicReference 防止跨线程重复恢复。 */
-    private val pendingContinuation = AtomicReference<CancellableContinuation<Boolean>?>(null)
+    private val pendingContinuation = AtomicReference<CancellableContinuation<ApprovalChoice>?>(null)
     private var executionJob: Job? = null
     private var executionEpoch: Long = 0L
     private var cancelledEpoch: Long = -1L
@@ -299,7 +300,7 @@ class ChatViewModel(
         noticeJob?.cancel()
         compactJob?.cancel()
         inboxJob?.cancel()
-        pendingContinuation.getAndSet(null)?.let { if (it.isActive) it.resume(false) }
+        pendingContinuation.getAndSet(null)?.let { if (it.isActive) it.resume(ApprovalChoice.DENY) }
     }
 
     // ======================== 发送与执行 ========================
@@ -415,7 +416,7 @@ class ChatViewModel(
         // 停止键必须立刻闭麦：正文停了、声音还在念上一段，用户会以为没停下来
         replySpeaker?.stop()
         cancelExecutionJob()
-        pendingContinuation.getAndSet(null)?.let { if (it.isActive) it.resume(false) }
+        pendingContinuation.getAndSet(null)?.let { if (it.isActive) it.resume(ApprovalChoice.DENY) }
         _uiState.update {
             it.freezeActiveStream().copy(
                 // 挂起项必须跟停止一起清：底栏强制展开、浮层文案与滑块风险都读它，
@@ -601,7 +602,7 @@ class ChatViewModel(
      */
     private suspend fun awaitApprovalDecision(toolName: String, risk: RiskAssessment): Boolean {
         val stale = pendingContinuation.getAndSet(null)
-        stale?.let { if (it.isActive) it.resume(false) }
+        stale?.let { if (it.isActive) it.resume(ApprovalChoice.DENY) }
 
         _uiState.update {
             it.copy(
@@ -615,9 +616,9 @@ class ChatViewModel(
                 isApprovalCollapsing = false
             )
         }
-        suspend fun awaitDecision(): Boolean = suspendCancellableCoroutine { continuation ->
+        suspend fun awaitDecision(): ApprovalChoice = suspendCancellableCoroutine { continuation ->
             val previous = pendingContinuation.getAndSet(continuation)
-            previous?.let { if (it.isActive) it.resume(false) }
+            previous?.let { if (it.isActive) it.resume(ApprovalChoice.DENY) }
             continuation.invokeOnCancellation {
                 if (pendingContinuation.compareAndSet(continuation, null)) {
                     _uiState.update {
@@ -630,7 +631,7 @@ class ChatViewModel(
                 }
             }
         }
-        val decision: Boolean? = if (approvalWaitTimeoutMs <= 0L) {
+        val decision: ApprovalChoice? = if (approvalWaitTimeoutMs <= 0L) {
             awaitDecision()
         } else {
             withTimeoutOrNull(approvalWaitTimeoutMs) { awaitDecision() }
@@ -648,11 +649,20 @@ class ChatViewModel(
             showNotice(R.string.ui_approval_timeout, isError = true)
             android.util.Log.i("ChatViewModel", "审批等待超时，按拒绝处理：tool=" + toolName)
         }
-        return decision == true
+        if (decision == ApprovalChoice.ALLOW_AND_REMEMBER) {
+            ApprovalRememberPolicy.keyOf(risk)?.let { key ->
+                gateway.updatePreferences { it.rememberShellCommand(key) }
+            }
+        }
+        return decision != null && decision != ApprovalChoice.DENY
     }
 
     /** 放行：先播塌缩动画，动画走完才把结论交回 Agent。 */
     fun approvePending() {
+        completePendingApproval(ApprovalChoice.ALLOW_ONCE)
+    }
+
+    private fun completePendingApproval(choice: ApprovalChoice) {
         val approved = pendingContinuation.get() ?: return
         if (_uiState.value.isApprovalCollapsing) return
         // 钉住这一次点击对应的那一份续体。塌缩动画（[approvalCollapseMs]）走完前，这期间审批可能
@@ -671,28 +681,18 @@ class ChatViewModel(
                 )
             }
             if (approved.isActive) {
-                approved.resume(true)
+                approved.resume(choice)
             }
         }
     }
 
     /**
-     * 记住后放行：先把归一化命令写进 allowlist，再走正常放行。
+     * 动画结束且原审批成功交回后，才允许记住归一化命令。
      * 破坏性命令写不进去（[AgentPreferences.rememberShellCommand] 直接拒绝），
      * 因此这条路径不可能把危险命令变成"以后不再问"。
      */
     fun approvePendingAndRemember() {
-        val pending = _uiState.value.pendingApproval
-        if (pendingContinuation.get() == null || _uiState.value.isApprovalCollapsing) return
-        // 键就取 [ApprovalRememberPolicy] 的那一个：写进 allowlist 的字符串与 AgentDispatcher
-        // 下次命中判定读的字符串同源，中间不再有第二套归一化。
-        val key = ApprovalRememberPolicy.keyOf(pending?.risk)
-        if (pending == null || key == null) {
-            approvePending()
-            return
-        }
-        gateway.updatePreferences { it.rememberShellCommand(key) }
-        approvePending()
+        completePendingApproval(ApprovalChoice.ALLOW_AND_REMEMBER)
     }
 
     /** 拒绝 / 返回键退出审批：立刻交回 false，不走塌缩动画。 */
@@ -703,7 +703,7 @@ class ChatViewModel(
         // 与放行同一条顺序：先摘状态与续体再交回结论，否则引擎就地发起的下一次审批会被这里抹掉。
         val answered = pendingContinuation.getAndSet(null)
         _uiState.update { it.copy(bottomBlockMode = BottomBlockMode.IDLE, pendingApproval = null) }
-        answered?.let { if (it.isActive) it.resume(false) }
+        answered?.let { if (it.isActive) it.resume(ApprovalChoice.DENY) }
     }
 
     /** 审批滑块进度：0=拒绝，1=放行，由底栏回调驱动点阵着色。 */
@@ -721,7 +721,7 @@ class ChatViewModel(
             gateway.stop()
             replySpeaker?.stop()
             cancelExecutionJob()
-            pendingContinuation.getAndSet(null)?.let { if (it.isActive) it.resume(false) }
+            pendingContinuation.getAndSet(null)?.let { if (it.isActive) it.resume(ApprovalChoice.DENY) }
             _uiState.update {
                 it.freezeActiveStream().copy(
                     pendingApproval = null,
