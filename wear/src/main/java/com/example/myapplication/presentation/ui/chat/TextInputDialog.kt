@@ -336,12 +336,22 @@ internal fun TextInputDialog(
                                 .fillMaxSize()
                                 .padding(
                                     horizontal = if (isCompactLayout) 6.dp else Wear.Space.Md,
-                                    vertical = if (isCompactLayout) 5.dp else Wear.Space.Md
+                                    vertical = if (isCompactLayout) {
+                                        MultimodalDialogLayoutPolicy.CompactVerticalPaddingDp.dp
+                                    } else {
+                                        MultimodalDialogLayoutPolicy.NormalVerticalPaddingDp.dp
+                                    }
                                 )
                                 .graphicsLayer { alpha = currentMorph().contentAlpha },
                             horizontalAlignment = Alignment.CenterHorizontally,
                             // 192dp 与 IME 压缩态下将可滚动区域与底部主按钮区分离，确保发送键永远可见不被遮挡
-                            verticalArrangement = Arrangement.spacedBy(if (isCompactLayout) 3.dp else Wear.Space.Xs)
+                            verticalArrangement = Arrangement.spacedBy(
+                                if (isCompactLayout) {
+                                    MultimodalDialogLayoutPolicy.CompactItemSpacingDp.dp
+                                } else {
+                                    MultimodalDialogLayoutPolicy.NormalItemSpacingDp.dp
+                                }
+                            )
                         ) {
                             Column(
                                 modifier = Modifier
@@ -635,6 +645,11 @@ internal data class MultimodalDialogLayoutSpec(
  * 在卡片受圆屏高度或输入法压缩时按优先级收紧边距、缩略图条与按钮高度，保证输入框与发送键始终在卡内可用。
  */
 internal object MultimodalDialogLayoutPolicy {
+    const val CompactVerticalPaddingDp: Float = 5f
+    const val NormalVerticalPaddingDp: Float = 12f
+    const val CompactItemSpacingDp: Float = 3f
+    const val NormalItemSpacingDp: Float = 4f
+
     fun compute(
         availableCardHeightDp: Float,
         hasAttachments: Boolean,
@@ -642,8 +657,8 @@ internal object MultimodalDialogLayoutPolicy {
         imeVisible: Boolean = false,
     ): MultimodalDialogLayoutSpec {
         val isCompact = imeVisible || availableCardHeightDp <= 168f
-        val verticalPaddingTotal = if (isCompact) 10f else 16f
-        val itemSpacing = if (isCompact) 3f else 4f
+        val verticalPaddingTotal = if (isCompact) CompactVerticalPaddingDp * 2f else NormalVerticalPaddingDp * 2f
+        val itemSpacing = if (isCompact) CompactItemSpacingDp else NormalItemSpacingDp
         val rowCount = 2 + (if (hasAttachments) 1 else 0) + (if (hasSecondaryRow) 1 else 0)
         val spacingTotal = (rowCount - 1) * itemSpacing
 

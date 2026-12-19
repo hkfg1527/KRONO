@@ -12,7 +12,8 @@
 
 ## [未发布]
 
-- 新增非 Wear OS 普通原生安卓手表适配（`-PcompatMinSdk=30`，兼容 API 30+ 圆屏与方/矩形屏）：移除未使用的 `play-services-wearable` 依赖（消除合并清单中的 GMS Activity 与版本元数据），放开 `android.hardware.microphone` 必需硬件特征，补充 Shizuku Android 11+ `<queries>` 包可见性；`ScreenMetrics` 统一读取 `isScreenRound`，非圆屏下聊天顶栏与设置页切换为带渐变遮罩的平直居中时钟（修复无 `AppScaffold` 时 `ScreenScaffold.timeText` 槽位未组合上树的问题）；根布局避让系统栏与屏幕挖孔，设置页与终端 3 个输入浮层接入 `imePadding()`；触觉反馈在不支持 `Composition` primitive 时回退为等比幅值单次震动；语音服务探测与控制台前台服务启动增加异常保护；系统遥测按实际平台与屏形描述宿主设备，并补齐 API 30 圆/方屏端到端与兼容守卫测试（真机待验证）。
+- 修复文字输入弹窗常规档垂直内边距计算少算 8dp 导致「选图」按钮底边被裁切的问题，并修复无 `AppScaffold` 时圆屏设置页顶部弧形时钟不显示的问题（OPPO `OWW251` Android 11 实机复验通过）。
+- 新增非 Wear OS 普通原生安卓手表适配（`-PcompatMinSdk=30`，兼容 API 30+ 圆屏与方/矩形屏）：移除未使用的 `play-services-wearable` 依赖（消除合并清单中的 GMS Activity 与版本元数据），放开 `android.hardware.microphone` 必需硬件特征，补充 Shizuku Android 11+ `<queries>` 包可见性；`ScreenMetrics` 统一读取 `isScreenRound`，非圆屏下聊天顶栏与设置页切换为带渐变遮罩的平直居中时钟（修复无 `AppScaffold` 时 `ScreenScaffold.timeText` 槽位未组合上树的问题）；根布局避让系统栏与屏幕挖孔，设置页与终端 3 个输入浮层接入 `imePadding()`；触觉反馈在不支持 `Composition` primitive 时回退为等比幅值单次震动；语音服务探测与控制台前台服务启动增加异常保护；系统遥测按实际平台与屏形描述宿主设备，并补齐 API 30 圆/方屏端到端与兼容守卫测试。
 - 普通安卓手表试验包（`-PcompatMinSdk=30`）允许缺少手表硬件特征和 Wear OS 共享库。增加 Android 11 通知开关判断及回归测试，后台任务设置接入和真机验证待完成。
 - 修复“记住并放行”在审批超时或取消后仍记住命令的问题。仅在审批成功后保存本次授权。
 - 修复子代理在取消或超时后仍采纳迟到回复、继续执行同批工具的问题。已执行的工具仍计入回执。

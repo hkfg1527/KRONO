@@ -131,4 +131,27 @@ class MultimodalDialogLayoutPolicyTest {
         assertEquals("挤压时输入框回到 24dp 可用行高", 24f, spec.inputMinHeightDp, 0.01f)
         assertFalse("撑不下就要如实报告，交给滚动兜底", spec.fitsWithoutClipping)
     }
+
+    @Test
+    fun normalCardPaddingMatchesActualSpaceMdSoSecondaryRowIsNeverClipped() {
+        // 实机 OPPO OWW251（233dp 圆屏）卡片高 = 233 * 0.8 = 186.4dp（常规档）。
+        // 实际外层垂直内边距 = Wear.Space.Md (12dp) * 2 = 24dp，行距 = Wear.Space.Xs (4dp) * 2 = 8dp，
+        // 若策略少算了 8dp 内边距，输入框会多占 8dp，直接把「选图」按钮底边裁掉。
+        val cardHeight233 = 233f * 0.8f
+        val spec = MultimodalDialogLayoutPolicy.compute(
+            availableCardHeightDp = cardHeight233,
+            hasAttachments = false,
+            hasSecondaryRow = true,
+            imeVisible = false,
+        )
+        val realNonInputDp = 24f + 8f + spec.actionButtonHeightDp * 2f
+        assertTrue(
+            "常规档 nonInput(${spec.totalRequiredNonInputDp}dp) 不得低于实际占用(${realNonInputDp}dp)",
+            spec.totalRequiredNonInputDp + 0.01f >= realNonInputDp
+        )
+        assertTrue(
+            "实际总高(${realNonInputDp + spec.inputMinHeightDp}dp) 不得超过卡片高(${cardHeight233}dp)",
+            realNonInputDp + spec.inputMinHeightDp <= cardHeight233 + 0.01f
+        )
+    }
 }

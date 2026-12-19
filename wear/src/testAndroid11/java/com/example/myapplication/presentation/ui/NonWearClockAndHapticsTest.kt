@@ -100,6 +100,32 @@ class NonWearClockAndHapticsTest {
     }
 
     @Test
+    @Config(sdk = [30], qualifiers = "zh-rCN-w233dp-h233dp-round")
+    fun settingsScaffoldRendersCurvedClockOnRoundScreen() {
+        composeRule.setContent {
+            WearMaterialTheme {
+                val state = rememberTransformingLazyColumnState()
+                SettingsScreenScaffold(state = state, onBack = {}) {
+                    item {
+                        androidx.wear.compose.material3.Text("设置项")
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val timePattern = Regex("""^\d{1,2}:\d{2}(?:\s*[AP]M)?$""")
+        val matched = composeRule.onAllNodes(
+            androidx.compose.ui.test.SemanticsMatcher("clock text") { node ->
+                val text = node.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) { null }
+                    ?.joinToString(" ").orEmpty()
+                timePattern.matches(text.trim())
+            },
+            useUnmergedTree = true,
+        ).fetchSemanticsNodes()
+        assertTrue("圆屏设置页顶部必须渲染弧形时钟节点", matched.isNotEmpty())
+    }
+
+    @Test
     @Config(sdk = [30], qualifiers = "zh-rCN-w192dp-h192dp-round")
     fun hapticsFallBackToOneShotWhenPrimitivesUnsupported() {
         ShadowVibrator.reset()

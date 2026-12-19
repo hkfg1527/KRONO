@@ -57,6 +57,7 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TimeText
 import com.example.myapplication.R
 import com.example.myapplication.presentation.ui.FlatTopClock
+import com.example.myapplication.presentation.ui.TopClockBar
 import com.example.myapplication.presentation.ui.metrics.rememberScreenMetrics
 import com.example.myapplication.presentation.ui.scroll.CircleFit
 import com.example.myapplication.presentation.ui.scroll.SilkyMotion
@@ -153,7 +154,8 @@ fun SettingsScreenScaffold(
             scrollState = state,
             // 官方边键：贴圆下缘的月牙形按钮，列表能往上滚时自己出来
             edgeButton = { if (showEdgeButton && !pinned) SettingsEdgeBackButton(onBack) },
-            timeText = if (showTimeText && screenMetrics.isRound) { { TimeText() } } else null,
+            // 项目未挂载 AppScaffold，ScreenScaffold.timeText 槽位不会绘制；统一由外层叠加层承载
+            timeText = null,
             scrollIndicator = { ScrollIndicator(state) },
         ) { contentPadding ->
         val layoutDirection = LocalLayoutDirection.current
@@ -221,8 +223,12 @@ fun SettingsScreenScaffold(
             list(Modifier)
         }
         }
-        if (showTimeText && !screenMetrics.isRound) {
-            FlatTopClock(showMask = true, modifier = Modifier.align(Alignment.TopCenter))
+        if (showTimeText) {
+            if (screenMetrics.isRound) {
+                TopClockBar(modifier = Modifier.fillMaxSize())
+            } else {
+                FlatTopClock(showMask = true, modifier = Modifier.align(Alignment.TopCenter))
+            }
         }
     }
 }
