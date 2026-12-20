@@ -1,7 +1,11 @@
 package com.example.myapplication.agent.mcp
 
 import java.net.URI
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.URISyntaxException
+import java.net.UnknownHostException
 import java.net.URL
 
 /**
@@ -72,8 +76,18 @@ object McpEndpointPolicy {
         }
         val host = uri.host
         if (host == null || host.isBlank()) {
+            val rawAuthorityHost = uri.rawAuthority
+                ?.substringAfterLast('@')
+                ?.substringBefore(':')
+                .orEmpty()
+            if (rawAuthorityHost.isNotEmpty() && rawAuthorityHost.all { it in '0'..'9' || it == '.' }) {
+                return McpEndpointVerdict.Reject(
+                    "MCP 端点使用非规范数字主机地址，出于内网安全考虑已拒绝：" + trimmed
+                )
+            }
             return McpEndpointVerdict.Reject("MCP 端点缺少主机名：" + trimmed)
         }
+        literalNetworkRejection(host)?.let { return McpEndpointVerdict.Reject(it) }
         val port = when {
             uri.port > 0 -> uri.port
             normalizedScheme == "https" -> 443
@@ -126,5 +140,101 @@ object McpEndpointPolicy {
             return McpRedirect.Refuse("拒绝跨端口重定向：" + origin.port + " -> " + target.port)
         }
         return McpRedirect.Follow(target)
+    }
+
+    /** 可直接用测试构造的 DNS 答案验证策略，不依赖外部 DNS 服务。 */
+    internal fun resolvedAddressRejection(host: String, addresses: List<InetAddress>): String? {
+        if (addresses.isEmpty()) return "MCP 端点主机名没有可用地址：" + host
+        val allowLoopback = isExplicitLoopbackHost(host)
+        if (allowLoopback && addresses.any { !it.isLoopbackAddress }) {
+            return "MCP 回环端点解析到了非回环地址：" + host
+        }
+        if (addresses.any { isDeniedAddress(it, allowLoopback) }) {
+            return "MCP 端点指向内网或特殊用途网络地址：" + host
+        }
+        return null
+    }
+
+    private fun literalNetworkRejection(host: String): String? {
+        val bareHost = host.removePrefix("[").removeSuffix("]")
+        val address = when {
+            bareHost.contains(':') -> {
+                if ('%' in bareHost) return "MCP 端点不支持带区域标识的 IPv6 地址：" + host
+                try {
+                    InetAddress.getByName(bareHost)
+                } catch (_: UnknownHostException) {
+                    return "MCP 端点 IPv6 地址无效：" + host
+                }
+            }
+            bareHost.all { it in '0'..'9' || it == '.' } -> {
+                val octets = parseCanonicalIpv4(bareHost)
+                    ?: return "MCP 端点使用非规范数字主机地址，出于内网安全考虑已拒绝：" + host
+                InetAddress.getByAddress(octets)
+            }
+            else -> return null
+        }
+        return if (isDeniedAddress(address, allowLoopback = true)) {
+            "MCP 端点指向内网或特殊用途网络地址：" + host
+        } else {
+            null
+        }
+    }
+
+    private fun parseCanonicalIpv4(host: String): ByteArray? {
+        val pieces = host.split('.')
+        if (pieces.size != 4) return null
+        val octets = ByteArray(4)
+        for (index in pieces.indices) {
+            val piece = pieces[index]
+            if (piece.isEmpty() || (piece.length > 1 && piece[0] == '0') || piece.any { it !in '0'..'9' }) return null
+            val value = piece.toIntOrNull() ?: return null
+            if (value !in 0..255) return null
+            octets[index] = value.toByte()
+        }
+        return octets
+    }
+
+    private fun isExplicitLoopbackHost(host: String): Boolean {
+        val bareHost = host.removePrefix("[").removeSuffix("]")
+        if (bareHost.equals("localhost", ignoreCase = true)) return true
+        val address = when {
+            ':' in bareHost && '%' !in bareHost -> runCatching { InetAddress.getByName(bareHost) }.getOrNull()
+            bareHost.all { it in '0'..'9' || it == '.' } -> parseCanonicalIpv4(bareHost)?.let { runCatching { InetAddress.getByAddress(it) }.getOrNull() }
+            else -> null
+        }
+        return address?.isLoopbackAddress == true
+    }
+
+    private fun isDeniedAddress(address: InetAddress, allowLoopback: Boolean): Boolean {
+        if (address.isLoopbackAddress) return !allowLoopback
+        if (address.isAnyLocalAddress || address.isLinkLocalAddress || address.isSiteLocalAddress || address.isMulticastAddress) return true
+
+        val bytes = address.address.map { it.toInt() and 0xff }
+        if (address is Inet4Address) {
+            val first = bytes[0]
+            val second = bytes[1]
+            val third = bytes[2]
+            return first == 0 || first == 10 ||
+                (first == 100 && second in 64..127) ||
+                (first == 172 && second in 16..31) ||
+                (first == 192 && (second == 0 && (third == 0 || third == 2) || second == 88 && third == 99 || second == 168)) ||
+                (first == 198 && (second in 18..19 || second == 51 && third == 100)) ||
+                (first == 203 && second == 0 && third == 113) ||
+                first >= 224
+        }
+
+        if (address is Inet6Address) {
+            val first = bytes[0]
+            val second = bytes[1]
+            val third = bytes[2]
+            val fourth = bytes[3]
+            val uniqueLocal = (first and 0xfe) == 0xfc
+            val documentation = first == 0x20 && second == 0x01 && third == 0x0d && fourth == 0xb8
+            val transitionTunnel = first == 0x20 && second == 0x01 && third == 0x00 && fourth == 0x00 ||
+                first == 0x20 && second == 0x02
+            val globalUnicast = (first and 0xe0) == 0x20
+            return uniqueLocal || documentation || transitionTunnel || !globalUnicast
+        }
+        return true
     }
 }

@@ -45,6 +45,7 @@ import androidx.compose.runtime.State
 import com.example.myapplication.presentation.ui.settings.LocalAnimationsEnabled
 import com.example.myapplication.presentation.ui.settings.motionSpec
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -284,6 +285,7 @@ fun BottomInteractiveBlock(
     // 右翼正由 SessionDrawer 形变代管时同样隐去：抽屉从右翼矩形起形变，
     // 自己画了一份"右翼残影"，真翼不隐身就是两份图标同框。
     suppressRightWing: Boolean = false,
+    approvalRequestId: String? = null,
 ) {
     val scope = rememberCoroutineScope()
     // 动画开关：关掉后所有形变/弹射/滑块回弹都走 snap，直接落到目标值，不残留中间态
@@ -1116,24 +1118,27 @@ fun BottomInteractiveBlock(
                     },
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                ApprovalTrack(
-                    modifier = Modifier.fillMaxWidth(),
-                    trackWidth = approvalCapsuleWidth,
-                    trackHeight = ApprovalCapsuleHeight,
-                    cooldownSeconds = cooldownSeconds,
-                    approvalTone = approvalTone,
-                    allowThreshold = approvalAllowThreshold,
-                    onAllow = onAllow,
-                    onReject = onReject,
-                    onApprovalProgress = onApprovalProgress
-                )
-                if (rememberable) {
-                    RememberAndAllowBand(
-                        modifier = Modifier
-                            .width(approvalRememberWidth)
-                            .height(ApprovalRememberBandHeight),
-                        onRememberAndAllow = onRememberAndAllow
+                // An in-progress gesture/hold belongs to the request it started on.
+                key(approvalRequestId) {
+                    ApprovalTrack(
+                        modifier = Modifier.fillMaxWidth(),
+                        trackWidth = approvalCapsuleWidth,
+                        trackHeight = ApprovalCapsuleHeight,
+                        cooldownSeconds = cooldownSeconds,
+                        approvalTone = approvalTone,
+                        allowThreshold = approvalAllowThreshold,
+                        onAllow = onAllow,
+                        onReject = onReject,
+                        onApprovalProgress = onApprovalProgress
                     )
+                    if (rememberable) {
+                        RememberAndAllowBand(
+                            modifier = Modifier
+                                .width(approvalRememberWidth)
+                                .height(ApprovalRememberBandHeight),
+                            onRememberAndAllow = onRememberAndAllow
+                        )
+                    }
                 }
             }
         } else {

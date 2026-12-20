@@ -21,6 +21,25 @@ class ProcessExecTest {
     }
 
     @Test
+    fun aNonInteractiveChildReceivesEofBeforeWait() {
+        var reachedEof = false
+        val fake = object : Process() {
+            override fun getOutputStream() = object : java.io.ByteArrayOutputStream() {
+                override fun close() { reachedEof = true }
+            }
+            override fun getInputStream() = java.io.ByteArrayInputStream("read EOF".toByteArray())
+            override fun getErrorStream() = java.io.ByteArrayInputStream(byteArrayOf())
+            override fun waitFor() = if (reachedEof) 0 else 1
+            override fun waitFor(timeout: Long, unit: java.util.concurrent.TimeUnit) = reachedEof
+            override fun exitValue() = waitFor()
+            override fun destroy() = Unit
+        }
+        val result = ProcessExec.collect(fake, 100)
+        assertTrue(result.isSuccess)
+        assertEquals("read EOF", result.stdout)
+    }
+
+    @Test
     fun hugeOutputIsCappedInsteadOfLoadedWhole() {
         val fake = processWith(lines = 300, charsPerLine = 2048)
         val result = ProcessExec.collect(fake, timeoutMs = 5000)

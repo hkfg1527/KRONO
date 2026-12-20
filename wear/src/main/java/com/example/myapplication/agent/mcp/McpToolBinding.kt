@@ -15,7 +15,9 @@ import kotlinx.coroutines.sync.withLock
 data class McpRegisteredTool(
     val localName: String,
     val remote: McpRemoteTool
-)
+) {
+    internal fun disabledBy(names: Set<String>) = localName in names || remote.name in names
+}
 
 data class McpSnapshot(
     val endpoint: McpEndpoint? = null,
@@ -70,7 +72,8 @@ class McpToolBinding(
      * catch 分支（正是它曾经清空整份清单），没有接缝就一条用例也写不出来。
      */
     private val callToolOverride: (suspend (McpClient, String, McpJson.Obj) -> McpCallResult)? = null,
-    private val maxToolPagesSource: (() -> Int)? = null
+    private val maxToolPagesSource: (() -> Int)? = null,
+    private val disabledToolsSource: () -> Set<String> = { emptySet() }
 ) : Closeable {
 
     @Volatile
@@ -96,11 +99,20 @@ class McpToolBinding(
 
     fun snapshot(): McpSnapshot = snapshotValue
 
+    internal fun isDisabled(localName: String, names: Set<String>): Boolean =
+        localName in names || (names.isNotEmpty() && snapshotValue.tools.any {
+            it.localName == localName && it.disabledBy(names)
+        })
+
     /** 工具清单读取口：只读缓存，需要时丢一次后台刷新，绝不在这里阻塞。 */
-    fun toolDefinitions(reserved: Set<String>): List<ToolDefinition> {
+    fun toolDefinitions(reserved: Set<String>, refreshWhenStale: Boolean = true): List<ToolDefinition> {
         if (!enabledSource()) return emptyList()
-        ensureFresh()
+        if (refreshWhenStale) ensureFresh()
         val snapshot = snapshotValue
+        if (!refreshWhenStale) {
+            val endpoint = (McpEndpointPolicy.parse(endpointSource()) as? McpEndpointVerdict.Accept)?.endpoint
+            if (endpoint == null || snapshot.endpoint != endpoint) return emptyList()
+        }
         if (snapshot.tools.isEmpty()) return emptyList()
         val host = snapshot.endpoint?.authority ?: ""
         return snapshot.tools
@@ -253,6 +265,10 @@ class McpToolBinding(
         val started = now()
         return try {
             val session = sessionFor(endpoint)
+            // 冷启动发现工具后才能核对远端原名。审批、发现期间撤销权限也必须生效。
+            if (entry.disabledBy(disabledToolsSource())) {
+                return failure(callId, localName, "tool_denied", "该 MCP 工具已禁用").copy(isError = true)
+            }
             val outcome = callToolOverride?.invoke(session, entry.remote.name, arguments)
                 ?: session.callTool(entry.remote.name, arguments)
             ToolResult(

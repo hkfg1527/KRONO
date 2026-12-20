@@ -91,10 +91,11 @@ fun M3ESettingsScreen(
     store: SettingsStore,
     onBack: () -> Unit,
     initialSection: SettingsSectionId? = null,
+    migrationAvailable: Boolean = false,
 ) {
     val context = LocalContext.current
     var values by remember { mutableStateOf(store.snapshot()) }
-    val sections = remember(values) { buildSettingsSections(values) }
+    val sections = remember(values, migrationAvailable) { buildSettingsSections(values, migrationAvailable) }
     var route by remember(initialSection) { mutableStateOf(initialRouteFor(initialSection)) }
     val sectionsState = rememberTransformingLazyColumnState()
     val sectionScrollStates = remember { mutableMapOf<SettingsSectionId, TransformingLazyColumnState>() }
@@ -131,6 +132,7 @@ fun M3ESettingsScreen(
     fun refresh() {
         values = store.snapshot()
     }
+    val requestBackgroundTaskChange = rememberBackgroundTaskToggle(store) { refresh() }
 
     LaunchedEffect(route) {
         if (route != M3ERoute.Sections) hasVisitedSections = true
@@ -211,8 +213,12 @@ fun M3ESettingsScreen(
                         listState = sectionListState,
                         pillController = pillController,
                         onToggle = { key, on ->
-                            store.applyToggle(key, on)
-                            refresh()
+                            if (key == SettingsKey.BACKGROUND_TASKS) {
+                                requestBackgroundTaskChange(on)
+                            } else {
+                                store.applyToggle(key, on)
+                                refresh()
+                            }
                         },
                         onOpenDetail = {
                             // 「重看新手引导」没有可看的详情页：点下去是一条就地命令，
@@ -398,6 +404,12 @@ fun M3ESettingsScreen(
                         // 动作行按 [SettingControl.Action.actionId] 分发：数据层（SettingsSpec）说明
                         // "这一行是什么动作"，外壳只决定"怎么跑"。加新动作是加一条分支，不是改行样式。
                         is SettingControl.Action -> when (control.actionId) {
+                            ACTION_ABOUT -> AboutPage(onBack = back)
+                            ACTION_LEGACY_HISTORY_MIGRATION -> LegacyHistoryMaintenancePage(onBack = back)
+                            ACTION_OWNER_ARTIFACTS -> OwnerArtifactsPage(onBack = back)
+                            ACTION_CURRENT_CAPABILITIES -> CurrentCapabilitiesPage(onBack = back)
+                            ACTION_LOCAL_TASK_DETAILS -> LocalTaskDetailsPage(onBack = back)
+
                             ACTION_DIAG_EXPORT -> M3EDiagExportPage(
                                 item = item,
                                 onExport = {
@@ -748,6 +760,7 @@ internal enum class SectionIcon {
     VOICE,
     APPEARANCE,
     MEMORY,
+    RUNTIME,
 }
 
 /** 分区卡片的视觉规格：图标 + Monet 色调角色。 */
@@ -766,6 +779,7 @@ internal fun sectionVisualSpec(id: SettingsSectionId): SectionVisualSpec = when 
     SettingsSectionId.VOICE -> SectionVisualSpec(SectionIcon.VOICE, MonetTonalRole.TERTIARY)
     SettingsSectionId.APPEARANCE -> SectionVisualSpec(SectionIcon.APPEARANCE, MonetTonalRole.PRIMARY)
     SettingsSectionId.MEMORY -> SectionVisualSpec(SectionIcon.MEMORY, MonetTonalRole.SECONDARY)
+    SettingsSectionId.RUNTIME -> SectionVisualSpec(SectionIcon.RUNTIME, MonetTonalRole.TERTIARY)
 }
 
 @Composable
@@ -805,6 +819,13 @@ private fun sectionSubtitle(id: SettingsSectionId, values: SettingsValues): Stri
     }
     SettingsSectionId.APPEARANCE -> "${values.fontScaleTier.percent} · ${values.accentPreset}"
     SettingsSectionId.MEMORY -> stringResource(R.string.settings_section_items, values.memoryEntryCount)
+    SettingsSectionId.RUNTIME -> stringResource(
+        if (values.runtime.effectiveMode == com.example.myapplication.agent.RuntimeMode.DETACHED) {
+            R.string.settings_runtime_detached
+        } else {
+            R.string.settings_runtime_standard
+        },
+    )
 }
 
 @Composable
@@ -948,6 +969,17 @@ internal fun sectionIconVector(icon: SectionIcon): ImageVector = ImageVector.Bui
                 lineTo(19f, 12f)
                 moveTo(12f, 16f)
                 lineTo(17f, 16f)
+            }
+        }
+        SectionIcon.RUNTIME -> {
+            path(stroke = stroke, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(20f, 12f)
+                arcTo(8f, 8f, 0f, true, true, 4f, 12f)
+                arcTo(8f, 8f, 0f, true, true, 20f, 12f)
+                moveTo(10f, 8.5f)
+                lineTo(15.5f, 12f)
+                lineTo(10f, 15.5f)
+                close()
             }
         }
         SectionIcon.MEMORY -> {

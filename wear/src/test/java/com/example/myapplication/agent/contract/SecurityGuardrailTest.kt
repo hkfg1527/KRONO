@@ -130,6 +130,19 @@ class SecurityGuardrailTest {
     }
 
     @Test
+    fun removeToolIsClassifiedAsSystemControlInStandardMode() {
+        val result = guardrail.assessTool(
+            toolName = "remove_tool",
+            argsJson = "{}",
+            mode = SecurityMode.STANDARD
+        )
+
+        assertFalse(result.isHardBlocked)
+        assertTrue("删除自定义工具会改变可执行能力，必须进入审批", result.isHighRisk)
+        assertTrue(result.riskSummary.isNotBlank())
+    }
+
+    @Test
     fun testExpertMode_allowsAllExceptHardBlacklist() {
         // 大佬模式：除硬黑名单外全部放行
         val result = guardrail.assessTool(

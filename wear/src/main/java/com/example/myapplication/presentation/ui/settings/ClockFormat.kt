@@ -7,7 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.example.myapplication.R
-import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.RuntimeDependencies
 import com.example.myapplication.agent.SettingsChangeBus
 
 /**
@@ -50,5 +50,5 @@ fun clockPattern(format: ClockFormat): String = when (format) {
 fun rememberClockFormat(): ClockFormat {
     val context = LocalContext.current
     val revision by SettingsChangeBus.revision.collectAsState()
-    return remember(revision) { AgentPreferences(context).clockFormat }
+    return remember(revision) { RuntimeDependencies.from(context).preferences.clockFormat }
 }

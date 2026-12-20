@@ -1,0 +1,34 @@
+<resources>
+    <string name="tool_chip_device">Device</string>
+    <string name="tool_chip_personal">Lists</string>
+    <string name="tool_chip_plan">Plan</string>
+    <string name="tool_chip_reminder">Reminder</string>
+    <string name="tool_chip_monitor">Monitor</string>
+    <string name="tool_chip_root_diagnose">Root check</string>
+    <string name="tool_chip_time_calc">Date math</string>
+    <string name="tool_chip_web_fetch">Read page</string>
+    <string name="tool_chip_calendar_view">View calendar</string>
+    <string name="tool_chip_next_alarm">Next alarm</string>
+    <string name="tool_chip_run_shell">Shell</string>
+    <string name="tool_chip_memory_search">Find memory</string>
+    <string name="tool_chip_memory_update">Edit memory</string>
+    <string name="tool_chip_memory_forget">Forget</string>
+    <string name="tool_chip_fs_read">Read file</string>
+    <string name="tool_chip_fs_write">Write file</string>
+    <string name="tool_chip_fs_edit">Edit file</string>
+    <string name="tool_chip_fs_grep">Search text</string>
+    <string name="tool_chip_fs_glob">Find files</string>
+    <string name="tool_chip_fs_inspect">Checksum</string>
+    <string name="tool_chip_fs_copy">Copy file</string>
+    <string name="tool_chip_fs_append">Append</string>
+    <string name="tool_chip_fs_compare">Compare</string>
+    <string name="tool_chip_set_alarm">Alarm</string>
+    <string name="tool_chip_start_timer">Timer</string>
+    <string name="tool_chip_create_calendar_event">Event</string>
+    <string name="tool_chip_run_subagent">Subagent</string>
+    <string name="tool_chip_define_tool">Define tool</string>
+    <string name="tool_chip_list_tools">List tools</string>
+    <string name="tool_chip_remove_tool">Remove tool</string>
+    <string name="tool_chip_remember_fact">Remember</string>
+    <string name="tool_chip_provider_web_search">Provider search</string>
+</resources>

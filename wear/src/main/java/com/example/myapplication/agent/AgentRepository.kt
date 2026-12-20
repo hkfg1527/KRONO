@@ -32,6 +32,9 @@ interface AgentGateway {
     /** 取消当前执行（引擎内的 isCancelled 闸门）。 */
     fun stop()
 
+    /** Release resources owned by a deleted session, including detached shell jobs. */
+    fun closeSession() = Unit
+
     /** 重置当前会话的上下文（重新装载 system 记忆头）。 */
     fun clearSession()
 
@@ -107,6 +110,8 @@ class AgentRepository(
     )
 
     override fun stop() = dispatcher.cancelCurrentExecution()
+
+    override fun closeSession() = dispatcher.closeSession()
 
     override fun clearSession() = dispatcher.resetConversation()
 

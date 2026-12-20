@@ -121,4 +121,12 @@ class SessionStoreTest {
         assertTrue("障碍消失后必须能写进去，实际 $retry", retry.isSuccess)
         assertEquals("s1", store.load()?.activeSessionId)
     }
+
+    @Test fun saveIssuesDistinguishSpaceCapacityAndOtherFailures() {
+        assertEquals(SessionSaveIssue.CAPACITY, sessionSaveIssue(SessionSnapshotLimitException()))
+        assertEquals(SessionSaveIssue.DISK_SPACE, sessionSaveIssue(java.nio.file.FileSystemException(
+            "private-path", null, "No space left on device")))
+        assertEquals(SessionSaveIssue.OTHER, sessionSaveIssue(java.io.IOException("private-path")))
+        assertNull(sessionSaveIssue(null))
+    }
 }

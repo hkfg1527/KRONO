@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.example.myapplication.agent.contract.AgentMemory
 import com.example.myapplication.agent.contract.ConversationBlock
+import com.example.myapplication.agent.contract.SecurityMode
 import com.example.myapplication.agent.remote.ConsoleJson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -220,10 +221,107 @@ class AgentDispatcherResponsesAndMemoryTest {
             systemMsg.contains("用户住在杭州且喜欢简洁回答")
         )
         assertTrue("getMemoryFactCount 必须计入结构化记忆条目", dispatcher.getMemoryFactCount() >= 1)
+        assertEquals(1, dispatcher.getMemoryFactCount())
+        memory.rememberFact("偏好公制单位", AgentPreferences.MAX_MEMORY_FACTS)
+        memory.addEntry("城市：上海\n语言：中文")
+        assertEquals(3, dispatcher.getMemoryFactCount())
+        dispatcher.syncSystemPromptNowForTest()
+        val updated = dispatcher.getConversationHistory().first().content.orEmpty()
+        for (text in listOf("偏好公制单位", "城市：上海\n语言：中文")) {
+            assertEquals(1, Regex(Regex.escape(text)).findAll(updated).count())
+        }
+        assertEquals(3, memory.listEntries().size)
 
         dispatcher.clearLongTermMemory()
         assertTrue("clearLongTermMemory 必须同时清空结构化记忆条目", memory.listEntries().isEmpty())
         assertEquals(0, dispatcher.getMemoryFactCount())
+    }
+
+    @Test
+    fun perToolAskRuleRequiresConfirmationEvenWhenGlobalPolicyIsNever() = runBlocking {
+        ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 6_000
+            val prefs = AgentPreferences(FakeSharedPreferences()).apply {
+                baseUrl = "http://127.0.0.1:${server.localPort}/v1"
+                apiKey = "sk-ask-rule"
+                streamMode = false
+                requestRetries = 0
+                securityMode = SecurityMode.EXPERT
+                toolApprovalPolicy = ToolApprovalPolicy.NEVER
+                toolRulesJson = """{"get_device_status":"ask"}"""
+                toolDeviceStatusEnabled = true
+            }
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val dispatcher = AgentDispatcher(app, AgentToolRegistry(app, prefs), prefs)
+            val approvals = mutableListOf<String>()
+            dispatcher.onRequireConfirmation = { toolName, _, _ ->
+                approvals += toolName
+                true
+            }
+            val job = async(Dispatchers.IO) { dispatcher.executeUserPrompt("查设备状态") {} }
+
+            server.accept().use { socket ->
+                readHttpRequest(socket)
+                writeJsonResponse(
+                    socket,
+                    """{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"ask-1","type":"function","function":{"name":"get_device_status","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"""
+                )
+            }
+            server.accept().use { socket ->
+                readHttpRequest(socket)
+                writeJsonResponse(
+                    socket,
+                    """{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"""
+                )
+            }
+
+            job.await()
+            assertEquals("ASK 必须覆盖全局 NEVER 自动放行", listOf("get_device_status"), approvals)
+        }
+    }
+
+    @Test fun modelGetsPortableNamesAndAliasWritesStillAskAndAuditRejection() = runBlocking {
+        ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 8000
+            val prefs = AgentPreferences(FakeSharedPreferences()).apply {
+                baseUrl = "http://127.0.0.1:${server.localPort}/v1"
+                apiKey = "test-wire"
+                streamMode = false
+                requestRetries = 0
+                securityMode = SecurityMode.EXPERT
+                toolApprovalPolicy = ToolApprovalPolicy.RISKY
+            }
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val dispatcher = AgentDispatcher(app, AgentToolRegistry(app, prefs), prefs)
+            val requests = mutableListOf<String>()
+            val descriptions = mutableListOf<String>()
+            dispatcher.onRequireConfirmation = { name, _, risk ->
+                requests += name
+                descriptions += risk.whatItDoes
+                false
+            }
+            val job = async(Dispatchers.IO) { dispatcher.executeUserPrompt("保存文件") {} }
+            val tools = server.accept().use { socket ->
+                val payload = readHttpRequest(socket).second
+                writeJsonResponse(socket,
+                    """{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"write","type":"function","function":{"name":"fs_write","arguments":"{\"path\":\"private.txt\",\"content\":\"sensitive\"}"}}]},"finish_reason":"tool_calls"}]}""")
+                payload.getJSONArray("tools")
+            }
+            server.accept().use { socket ->
+                readHttpRequest(socket)
+                writeJsonResponse(socket, """{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}""")
+            }
+            job.await()
+            val names = (0 until tools.length()).map { tools.getJSONObject(it).getJSONObject("function").getString("name") }
+            assertTrue(names.toString(), "fs_write" in names && "fs.write" !in names)
+            assertEquals(1, names.count { it == "device" || it == "get_device_status" })
+            assertEquals(listOf("fs_write"), requests)
+            assertFalse(java.io.File(app.filesDir, "workspace/private.txt").exists())
+            val entries = RuntimeDependencies.from(app).auditLogStore.readAll().getOrThrow()
+            assertTrue(entries.any { it.toolName == "fs_write" && it.outcome == AuditOutcome.DENIED })
+            assertTrue("审批卡必须展示将写入的文件", descriptions.single().contains("private.txt"))
+            assertFalse(descriptions.single().contains("sensitive"))
+        }
     }
 
     private fun readHttpRequest(socket: java.net.Socket): Pair<String, JSONObject> {

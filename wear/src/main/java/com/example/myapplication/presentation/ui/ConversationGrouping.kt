@@ -32,7 +32,42 @@ data class ToolVisualMeta(
 ) {
     companion object {
         fun resolve(toolName: String): ToolVisualMeta {
+            com.example.myapplication.agent.toolbox.WatchTools.wireAliases[toolName]?.let {
+                return resolve(it).copy(toolName = toolName)
+            }
             return when (toolName) {
+                "device" -> ToolVisualMeta(toolName, R.string.tool_chip_device, 0xFF10B981)
+                "personal" -> ToolVisualMeta(toolName, R.string.tool_chip_personal, 0xFF10B981)
+                "plan" -> ToolVisualMeta(toolName, R.string.tool_chip_plan, 0xFF10B981)
+                "reminder" -> ToolVisualMeta(toolName, R.string.tool_chip_reminder, 0xFF10B981)
+                "monitor" -> ToolVisualMeta(toolName, R.string.tool_chip_monitor, 0xFF10B981)
+                "root_diagnose" -> ToolVisualMeta(toolName, R.string.tool_chip_root_diagnose, 0xFFF97316)
+                "time_calc" -> ToolVisualMeta(toolName, R.string.tool_chip_time_calc, 0xFF10B981)
+                "web_fetch" -> ToolVisualMeta(toolName, R.string.tool_chip_web_fetch, 0xFF10B981)
+                "calendar_view" -> ToolVisualMeta(toolName, R.string.tool_chip_calendar_view, 0xFF10B981)
+                "next_alarm" -> ToolVisualMeta(toolName, R.string.tool_chip_next_alarm, 0xFF10B981)
+                "run_shell" -> ToolVisualMeta(toolName, R.string.tool_chip_run_shell, 0xFFF97316)
+                "memory_search" -> ToolVisualMeta(toolName, R.string.tool_chip_memory_search, 0xFF8B5CF6)
+                "memory_update" -> ToolVisualMeta(toolName, R.string.tool_chip_memory_update, 0xFF8B5CF6)
+                "memory_forget" -> ToolVisualMeta(toolName, R.string.tool_chip_memory_forget, 0xFF8B5CF6)
+                "fs.read" -> ToolVisualMeta(toolName, R.string.tool_chip_fs_read, 0xFF38BDF8)
+                "fs.write" -> ToolVisualMeta(toolName, R.string.tool_chip_fs_write, 0xFF38BDF8)
+                "fs.edit" -> ToolVisualMeta(toolName, R.string.tool_chip_fs_edit, 0xFF38BDF8)
+                "fs.grep" -> ToolVisualMeta(toolName, R.string.tool_chip_fs_grep, 0xFF38BDF8)
+                "fs.glob" -> ToolVisualMeta(toolName, R.string.tool_chip_fs_glob, 0xFF38BDF8)
+                "fs_inspect" -> ToolVisualMeta(toolName, R.string.tool_chip_fs_inspect, 0xFF38BDF8)
+                "fs_copy" -> ToolVisualMeta(toolName, R.string.tool_chip_fs_copy, 0xFF38BDF8)
+                "fs_append" -> ToolVisualMeta(toolName, R.string.tool_chip_fs_append, 0xFF38BDF8)
+                "fs_compare" -> ToolVisualMeta(toolName, R.string.tool_chip_fs_compare, 0xFF38BDF8)
+                "set_alarm" -> ToolVisualMeta(toolName, R.string.tool_chip_set_alarm, 0xFF10B981)
+                "start_timer" -> ToolVisualMeta(toolName, R.string.tool_chip_start_timer, 0xFF10B981)
+                "create_calendar_event" -> ToolVisualMeta(toolName, R.string.tool_chip_create_calendar_event, 0xFF10B981)
+                "run_subagent" -> ToolVisualMeta(toolName, R.string.tool_chip_run_subagent, 0xFF10B981)
+                "define_tool" -> ToolVisualMeta(toolName, R.string.tool_chip_define_tool, 0xFF10B981)
+                "list_tools" -> ToolVisualMeta(toolName, R.string.tool_chip_list_tools, 0xFF10B981)
+                "remove_tool" -> ToolVisualMeta(toolName, R.string.tool_chip_remove_tool, 0xFF10B981)
+                "remember_fact" -> ToolVisualMeta(toolName, R.string.tool_chip_remember_fact, 0xFF10B981)
+                "provider_web_search" -> ToolVisualMeta(toolName, R.string.tool_chip_provider_web_search, 0xFF10B981)
                 "web_search" -> ToolVisualMeta(
                     toolName = toolName,
                     displayNameRes = R.string.tools_name_web_search,

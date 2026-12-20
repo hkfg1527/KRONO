@@ -93,6 +93,8 @@ class StreamAccumulator {
 
     /** 已累积的正文文本。 */
     val content: String get() = contentBuilder.toString()
+    internal val contentLength: Int get() = contentBuilder.length
+    internal val reasoningLength: Int get() = reasoningBuilder.length
 
     /** Latest token usage reported during the stream. */
     var usage: StreamDelta.Usage? = null
@@ -103,21 +105,21 @@ class StreamAccumulator {
         private set
 
     /** 应用一批事件（不做 JSON 解析，便于单测）。 */
-    fun applyAll(deltas: List<StreamDelta>) {
-        deltas.forEach { delta ->
-            when (delta) {
-                is StreamDelta.Content -> contentBuilder.append(delta.text)
-                is StreamDelta.Reasoning -> reasoningBuilder.append(delta.text)
-                is StreamDelta.ToolCall -> {
-                    val part = toolCallParts.getOrPut(delta.index) { ToolCallPart() }
-                    if (!delta.id.isNullOrBlank()) part.id = delta.id
-                    part.name.append(delta.nameDelta)
-                    part.arguments.append(delta.argumentsDelta)
-                }
-                is StreamDelta.Usage -> usage = delta
-                is StreamDelta.Finish -> finishReason = delta.reason
-                StreamDelta.Done -> Unit
+    fun applyAll(deltas: List<StreamDelta>) = deltas.forEach(::applyDelta)
+
+    internal fun applyDelta(delta: StreamDelta) {
+        when (delta) {
+            is StreamDelta.Content -> contentBuilder.append(delta.text)
+            is StreamDelta.Reasoning -> reasoningBuilder.append(delta.text)
+            is StreamDelta.ToolCall -> {
+                val part = toolCallParts.getOrPut(delta.index) { ToolCallPart() }
+                if (!delta.id.isNullOrBlank()) part.id = delta.id
+                part.name.append(delta.nameDelta)
+                part.arguments.append(delta.argumentsDelta)
             }
+            is StreamDelta.Usage -> usage = delta
+            is StreamDelta.Finish -> finishReason = delta.reason
+            StreamDelta.Done -> Unit
         }
     }
 

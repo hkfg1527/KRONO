@@ -1,6 +1,8 @@
 package com.example.myapplication.agent
 
 import com.example.myapplication.agent.remote.ConsoleJson
+import com.example.myapplication.agent.tools.CalendarPolicy
+import com.example.myapplication.agent.tools.WearClockPolicy
 
 /** 自写工具的声明档位；实际执行时以渲染后的命令重新分档，声明值只用于展示与审批文案。 */
 enum class SelfToolDanger(val storage: String) {
@@ -77,8 +79,11 @@ object SelfDefinedToolBook {
         ShellPolicy.TOOL_DEFINE_TOOL,
         ShellPolicy.TOOL_LIST_TOOLS,
         ShellPolicy.TOOL_REMOVE_TOOL,
+        WearClockPolicy.TOOL_SET_ALARM,
+        WearClockPolicy.TOOL_START_TIMER,
+        CalendarPolicy.TOOL_CREATE_EVENT,
         SubAgentPolicy.TOOL_NAME
-    )
+    ) + com.example.myapplication.agent.toolbox.WatchTools.names
 
     private val namePattern = Regex("^[a-z][a-z0-9_]{2,31}$")
 

@@ -9,7 +9,7 @@ import org.junit.Test
 /** 嵌套循环的收口条件：取消、无工具、能量提示、空转、超时。 */
 class SubAgentRunnerExitTest {
 
-    private fun toolSpec(name: String, arguments: String = "no-args") =
+    private fun toolSpec(name: String, arguments: String = "{}") =
         ToolCall(id = "call_" + name + "_" + arguments.hashCode(), name = name, arguments = arguments)
 
     private fun runner(
@@ -147,7 +147,7 @@ class SubAgentRunnerExitTest {
         val subject = runner(
             requestTurn = { _, _ ->
                 requests += 1
-                SubAgentTurn(content = "", toolCalls = listOf(toolSpec("get_device_status", "x=1")))
+                SubAgentTurn(content = "", toolCalls = listOf(toolSpec("get_device_status", "{\"x\":1}")))
             },
             executeTool = { executed += 1; ToolResult(it.id, it.name, "ok") }
         )
@@ -166,7 +166,7 @@ class SubAgentRunnerExitTest {
         val subject = runner(
             requestTurn = { history, _ ->
                 if (history.none { it.role == AgentRole.TOOL }) {
-                    SubAgentTurn(content = "", toolCalls = listOf(toolSpec("run_shell", "command=id")))
+                    SubAgentTurn(content = "", toolCalls = listOf(toolSpec("run_shell", "{\"command\":\"id\"}")))
                 } else {
                     SubAgentTurn(content = "工具挂了，我改用结论")
                 }

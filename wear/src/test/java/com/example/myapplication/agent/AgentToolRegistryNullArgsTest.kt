@@ -21,6 +21,29 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class AgentToolRegistryNullArgsTest {
 
+    @Test fun calendarWithoutDateLinksCanStillOpenButMustNotClaimDateNavigation() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val info = ResolveInfo().apply {
+            activityInfo = ActivityInfo().apply { packageName = "com.google.android.calendar" }
+        }
+        val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALENDAR)
+        shadowOf(app.packageManager).addResolveInfoForIntent(main, info)
+        val registry = AgentToolRegistry(app, AgentPreferences(FakeSharedPreferences()))
+        val launched = mutableListOf<Intent>()
+        registry.onLaunchIntent = { launched += it; null }
+        val result = registry.executeTool(ToolCall("calendar", "calendar_view", """{"date":"2028-02-29"}"""))
+        assertFalse(result.output, result.isError)
+        assertEquals(Intent.ACTION_MAIN, launched.single().action)
+        assertEquals("com.google.android.calendar", launched.single().`package`)
+        val payload = JSONObject(result.output)
+        assertFalse(payload.getBoolean("date_requested"))
+        assertFalse(payload.getBoolean("verified"))
+        assertEquals("2028-02-29", payload.getString("date"))
+        val invalid = registry.executeTool(ToolCall("calendar", "calendar_view", """{"date":"2027-02-29"}"""))
+        assertEquals(true, invalid.isError)
+        assertEquals(1, launched.size)
+    }
+
     @Test
     fun runShellAndStartTimerIgnoreJsonNullOptionalFields() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Application>()

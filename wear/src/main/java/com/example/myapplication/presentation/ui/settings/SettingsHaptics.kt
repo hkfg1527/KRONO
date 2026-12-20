@@ -4,7 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
-import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.RuntimeDependencies
 
 /**
  * 设置页的触觉反馈：两档语义 + 一个按档位缩放的官方 primitive。
@@ -16,7 +16,7 @@ import com.example.myapplication.agent.AgentPreferences
 
 /** 滚动刻度 / 选项切换：一次轻"滴"。 */
 fun Context.vibrateTick() {
-    val preferences = AgentPreferences(this)
+    val preferences = RuntimeDependencies.from(this).preferences
     if (!preferences.hapticsEnabled) return
     vibratePrimitive(
         primitive = VibrationEffect.Composition.PRIMITIVE_TICK,
@@ -26,7 +26,7 @@ fun Context.vibrateTick() {
 
 /** 破坏性操作与真实提交的唯一确认震动：一次、短促，与滚动刻度震动彻底分开。 */
 fun Context.vibrateConfirm() {
-    val preferences = AgentPreferences(this)
+    val preferences = RuntimeDependencies.from(this).preferences
     if (!preferences.hapticsEnabled) return
     vibratePrimitive(
         primitive = VibrationEffect.Composition.PRIMITIVE_CLICK,

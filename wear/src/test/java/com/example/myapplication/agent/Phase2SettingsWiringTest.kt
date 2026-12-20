@@ -170,6 +170,63 @@ class Phase2SettingsWiringTest {
     }
 
     @Test
+    fun subagentHonorsPerToolAskWhenGlobalPolicyIsNever() = runBlocking {
+        ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 5_000
+            val prefs = AgentPreferences(FakeSharedPreferences()).apply {
+                baseUrl = "http://127.0.0.1:${server.localPort}/v1"
+                apiKey = "sk-subagent-ask"
+                modelName = "deepseek-chat"
+                modelConfigsJson = ModelConfigCodec.encode(
+                    ModelConfigBook(listOf(ModelConfig(id = "deepseek-chat", supportsToolCall = true)))
+                )
+                subAgentEnabled = true
+                securityMode = com.example.myapplication.agent.contract.SecurityMode.EXPERT
+                subagentMaxDepth = 1
+                idleSpinStopAfter = 8
+                toolApprovalPolicy = ToolApprovalPolicy.NEVER
+                toolRulesJson = """{"get_device_status":"ask"}"""
+                streamMode = false
+                requestRetries = 0
+                toolDeviceStatusEnabled = true
+            }
+            val dispatcher = AgentDispatcher(app, AgentToolRegistry(app, prefs), prefs)
+            val approvals = mutableListOf<String>()
+            dispatcher.onRequireConfirmation = { toolName, _, _ ->
+                approvals += toolName
+                true
+            }
+            val job = async(Dispatchers.IO) { dispatcher.executeUserPrompt("委派查设备状态") {} }
+
+            server.accept().use { socket ->
+                readRequest(socket)
+                writeJsonResponse(
+                    socket,
+                    """{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"mc-ask","type":"function","function":{"name":"run_subagent","arguments":"{\"task\":\"查设备状态\"}"}}]},"finish_reason":"tool_calls"}]}"""
+                )
+            }
+            server.accept().use { socket ->
+                readRequest(socket)
+                writeJsonResponse(
+                    socket,
+                    """{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"sc-ask","type":"function","function":{"name":"get_device_status","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"""
+                )
+            }
+            server.accept().use { socket ->
+                readRequest(socket)
+                writeJsonResponse(socket, """{"choices":[{"message":{"role":"assistant","content":"子代理结果"},"finish_reason":"stop"}]}""")
+            }
+            server.accept().use { socket ->
+                readRequest(socket)
+                writeJsonResponse(socket, """{"choices":[{"message":{"role":"assistant","content":"完成"},"finish_reason":"stop"}]}""")
+            }
+
+            job.await()
+            assertEquals("子代理必须遵守显式 ASK", listOf("get_device_status"), approvals)
+        }
+    }
+
+    @Test
     fun perModelContextWindowTokensDrivesAutoCompaction() = runBlocking {
         ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { server ->
             server.soTimeout = 5_000

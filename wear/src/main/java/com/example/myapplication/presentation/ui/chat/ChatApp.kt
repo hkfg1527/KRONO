@@ -25,7 +25,6 @@ import androidx.compose.ui.platform.LocalContext
 import com.example.myapplication.agent.AgentPreferences
 import com.example.myapplication.agent.SettingsChangeBus
 import com.example.myapplication.agent.AgentToolRegistry
-import com.example.myapplication.agent.remote.ConsoleBridge
 import com.example.myapplication.presentation.ChatViewModel
 import com.example.myapplication.presentation.ExternalPrompt
 import com.example.myapplication.presentation.ui.OnboardingScreen
@@ -93,13 +92,6 @@ fun KronoApp(
             // 首启读一次的快照，不在这里改就得杀进程才看得到引导页。
             // 引导页自己收尾时会把它置回 true，那一跳不会再触发切屏。
             if (!preferences.hasCompletedOnboarding) currentScreen = AppScreen.ONBOARDING
-        }
-    }
-
-    DisposableEffect(viewModel) {
-        ConsoleBridge.onCompactNow = { viewModel.compactNowForConsole() }
-        onDispose {
-            ConsoleBridge.onCompactNow = null
         }
     }
 

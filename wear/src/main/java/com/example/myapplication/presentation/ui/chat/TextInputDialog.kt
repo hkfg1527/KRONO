@@ -144,7 +144,8 @@ internal fun TextInputDialog(
      * 传 null 表示调用方没有接入语音链路，按钮整块不出现；
      * 亮屏 / 锁屏 / 摇腕 / 常驻监听等自动唤起路径已因续航问题整体删除，这里不存在任何自动触发。
      */
-    onVoiceInput: (() -> Unit)? = null
+    onVoiceInput: (() -> Unit)? = null,
+    originalChatRequired: Boolean = false
 ) {
     val animationsEnabled = LocalAnimationsEnabled.current
     var phase by remember { mutableStateOf(MorphPhase.Hidden) }
@@ -351,6 +352,10 @@ internal fun TextInputDialog(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(if (isCompactLayout) 3.dp else Wear.Space.Xs)
                             ) {
+                                if (originalChatRequired) {
+                                    Text(stringResource(R.string.ui_draft_bound_to_previous_chat),
+                                        style = Wear.TextBody, textAlign = TextAlign.Center)
+                                }
                                 // 输入框保持可用最小高度；超窄屏 IME 弹出时可通过内部滚动访问附加项
                                 BasicTextField(
                                     value = shownText,
@@ -359,7 +364,7 @@ internal fun TextInputDialog(
                                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                     keyboardActions = KeyboardActions(
-                                        onSend = { closeWithSnapshot(onSubmit) }
+                                        onSend = { if (!originalChatRequired) closeWithSnapshot(onSubmit) }
                                     ),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -473,7 +478,7 @@ internal fun TextInputDialog(
                                 }
                                 Button(
                                     onClick = { closeWithSnapshot(onSubmit) },
-                                    enabled = submitEnabled,
+                                    enabled = submitEnabled && !originalChatRequired,
                                     contentPadding = buttonContentPadding,
                                     modifier = Modifier
                                         .weight(1f)

@@ -84,7 +84,7 @@ class SubAgentDispatchEndToEndTest {
                 if (histories.size == 1) {
                     SubAgentTurn(
                         content = "",
-                        toolCalls = listOf(ToolCall(id = "sub-1", name = "get_device_status", arguments = "no-args"))
+                        toolCalls = listOf(ToolCall(id = "sub-1", name = "get_device_status", arguments = "{}"))
                     )
                 } else {
                     SubAgentTurn(content = "  设备已运行 3 天，一切正常。  ")

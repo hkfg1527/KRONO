@@ -9,16 +9,21 @@ import com.example.myapplication.R
 import com.example.myapplication.agent.AgentPreferences
 import com.example.myapplication.agent.ApiProtocol
 import com.example.myapplication.agent.GestureAction
+import com.example.myapplication.agent.ExtensionKind
+import com.example.myapplication.agent.extensions.AndroidExtensions
 import com.example.myapplication.agent.ModelCapabilityResolver
 import com.example.myapplication.agent.ModelConfig
 import com.example.myapplication.agent.ModelConfigCodec
 import com.example.myapplication.agent.PromptPresetPolicy
 import com.example.myapplication.agent.ReasoningEffort
 import com.example.myapplication.agent.ReplyStyle
+import com.example.myapplication.agent.RuntimeMode
+import com.example.myapplication.agent.RootChannel
 import com.example.myapplication.agent.SandboxLevel
 import com.example.myapplication.agent.SettingsChangeBus
 import com.example.myapplication.agent.TtsQueueMode
-import com.example.myapplication.agent.contract.AgentMemory
+import com.example.myapplication.agent.RuntimeDependencies
+import com.example.myapplication.agent.runtime.runtimeNotificationsAvailable
 import com.example.myapplication.agent.contract.MemoryEntry
 import com.example.myapplication.agent.net.DiagnosticSummaryFormatter
 import com.example.myapplication.agent.net.DiagnosticTimeouts
@@ -47,7 +52,9 @@ import kotlin.math.roundToInt
 class SettingsStore(context: Context) {
 
     private val appContext = context.applicationContext
-    private val prefs = AgentPreferences(appContext)
+    private val runtime = RuntimeDependencies.from(appContext)
+    private val prefs = runtime.preferences
+    private val extensions by lazy { AndroidExtensions.from(appContext) }
 
     @Volatile
     private var lastFetchStatus: String = ""
@@ -77,7 +84,7 @@ class SettingsStore(context: Context) {
         val appearanceStore = AppearanceStore.of(appContext)
         val fontScaleTier = FontScaleTier.nearest(appearanceStore.fontScale())
         val accentPreset = appearanceStore.accent()?.let { AccentPreset.of(it).name } ?: MONET_PRESET
-        val memoryCount = AgentMemory(appContext).listEntries().size
+        val memoryCount = runtime.memory.listEntries().size
         val disabledMcpList = runCatching {
             val raw = prefs.mcpDisabledToolsJson.trim()
             if (raw.isEmpty() || raw == "[]") "" else {
@@ -130,6 +137,10 @@ class SettingsStore(context: Context) {
             toolVibrate = prefs.toolVibrateEnabled,
             toolWeather = prefs.toolWeatherEnabled,
             toolWebSearch = prefs.toolWebSearchEnabled,
+            toolPersonal = prefs.toolPersonalEnabled,
+            toolPlanning = prefs.toolPlanningEnabled,
+            toolWorkspace = prefs.toolWorkspaceEnabled,
+            toolMonitor = prefs.toolMonitorEnabled,
             toolClock = prefs.toolClockEnabled,
             toolCalendar = prefs.toolCalendarEnabled,
             asr = prefs.asrEnabled,
@@ -203,8 +214,25 @@ class SettingsStore(context: Context) {
             sideKeyLong = prefs.sideKeyLongAction,
             activePromptPresetId = prefs.activePromptPresetId,
             promptPresetOptions = presetOptions,
+            runtime = runtimeSettings(),
         )
     }
+
+    private fun runtimeSettings() = RuntimeSettings(
+        runtimeMode = prefs.runtimeMode,
+        rootChannel = prefs.rootChannel,
+        rootAvailable = runtime.privilege.status.value.rootAvailable,
+        pythonState = extensions.settingsState(ExtensionKind.PYTHON),
+        cliState = extensions.settingsState(ExtensionKind.CLI),
+        pythonExtensionEnabled = prefs.pythonExtensionEnabled,
+        cliExtensionEnabled = prefs.cliExtensionEnabled,
+        backgroundTasksEnabled = prefs.backgroundTasksEnabled,
+        backgroundNotificationsAvailable = runtimeNotificationsAvailable(appContext),
+        maxConcurrentTasks = prefs.maxConcurrentTasks,
+        modelCallBudget = prefs.modelCallBudget,
+        modelRepeatLimit = prefs.modelRepeatLimit,
+        modelRunTimeoutSeconds = prefs.modelRunTimeoutSeconds,
+    )
 
     /** 控制台的两个运行时事实：监听地址与服务端认可的访问码。 */
     private class ConsoleFacts(val address: String, val code: String)
@@ -243,6 +271,15 @@ class SettingsStore(context: Context) {
 
     fun applyToggle(key: SettingsKey, on: Boolean) {
         when (key) {
+            SettingsKey.BACKGROUND_TASKS -> prefs.backgroundTasksEnabled = on
+            SettingsKey.PYTHON_EXTENSION -> {
+                if (on && !runtimeSettings().pythonReady) return
+                prefs.pythonExtensionEnabled = on
+            }
+            SettingsKey.CLI_EXTENSION -> {
+                if (on && !runtimeSettings().cliReady) return
+                prefs.cliExtensionEnabled = on
+            }
             SettingsKey.WIFI_ONLY -> prefs.wifiOnlyRequests = on
             SettingsKey.MCP_ENABLED -> prefs.isMcpEnabled = on
             SettingsKey.DEFAULT_THINKING -> prefs.defaultThinkingEnabled = on
@@ -257,6 +294,10 @@ class SettingsStore(context: Context) {
             SettingsKey.TOOL_VIBRATE -> prefs.toolVibrateEnabled = on
             SettingsKey.TOOL_WEATHER -> prefs.toolWeatherEnabled = on
             SettingsKey.TOOL_WEB_SEARCH -> prefs.toolWebSearchEnabled = on
+            SettingsKey.TOOL_PERSONAL -> prefs.toolPersonalEnabled = on
+            SettingsKey.TOOL_PLANNING -> prefs.toolPlanningEnabled = on
+            SettingsKey.TOOL_WORKSPACE -> prefs.toolWorkspaceEnabled = on
+            SettingsKey.TOOL_MONITOR -> prefs.toolMonitorEnabled = on
             SettingsKey.TOOL_CLOCK -> prefs.toolClockEnabled = on
             SettingsKey.TOOL_CALENDAR -> prefs.toolCalendarEnabled = on
             SettingsKey.ASR -> prefs.asrEnabled = on
@@ -279,6 +320,10 @@ class SettingsStore(context: Context) {
 
     fun applyNumber(key: SettingsKey, value: Float) {
         when (key) {
+            SettingsKey.MAX_CONCURRENT_TASKS -> prefs.maxConcurrentTasks = value.roundToInt()
+            SettingsKey.MODEL_CALL_BUDGET -> prefs.modelCallBudget = value.roundToInt()
+            SettingsKey.MODEL_REPEAT_LIMIT -> prefs.modelRepeatLimit = value.roundToInt()
+            SettingsKey.MODEL_RUN_TIMEOUT_SECONDS -> prefs.modelRunTimeoutSeconds = value.roundToInt()
             SettingsKey.TIMEOUT -> prefs.requestTimeoutSeconds = value.roundToInt()
             SettingsKey.BAR_HIDE_SECONDS -> prefs.bottomBarAutoHideMs = value.roundToInt() * 1000L
             SettingsKey.REQUEST_RETRIES -> prefs.requestRetries = value.roundToInt()
@@ -359,6 +404,22 @@ class SettingsStore(context: Context) {
 
     fun applyChoice(key: SettingsKey, value: String) {
         when (key) {
+            SettingsKey.ROOT_CHANNEL -> {
+                val channel = RootChannel.entries.firstOrNull { it.name == value } ?: return
+                prefs.rootChannel = channel
+                if (channel == RootChannel.OFF) {
+                    prefs.runtimeMode = RuntimeMode.STANDARD
+                    prefs.cliExtensionEnabled = false
+                    prefs.pythonExtensionEnabled = false
+                }
+                runtime.privilege.refreshAsync()
+            }
+            SettingsKey.RUNTIME_MODE -> {
+                val mode = RuntimeMode.entries.firstOrNull { it.name == value } ?: return
+                val state = runtimeSettings()
+                if (mode == RuntimeMode.DETACHED && !(state.cliReady && state.cliExtensionEnabled)) return
+                prefs.runtimeMode = mode
+            }
             SettingsKey.PROVIDER_PROFILE -> {
                 applyProviderProfile(value)
                 return
@@ -640,11 +701,11 @@ class SettingsStore(context: Context) {
     }
 
     /** 读取全部结构化长期记忆条目。 */
-    fun listMemoryEntries(): List<MemoryEntry> = AgentMemory(appContext).listEntries()
+    fun listMemoryEntries(): List<MemoryEntry> = runtime.memory.listEntries()
 
     /** 新增一条长期记忆条目。 */
     fun addMemoryEntry(content: String): MemoryEntry? {
-        val created = AgentMemory(appContext).addEntry(
+        val created = runtime.memory.addEntry(
             rawText = content,
             maxFacts = AgentPreferences.MAX_MEMORY_FACTS,
             maxLength = prefs.memoryMaxFactLength,
@@ -655,7 +716,7 @@ class SettingsStore(context: Context) {
 
     /** 删除指定 id 的长期记忆条目。 */
     fun deleteMemoryEntry(id: String): Boolean {
-        val removed = AgentMemory(appContext).deleteEntry(id)
+        val removed = runtime.memory.deleteEntry(id)
         if (removed) SettingsChangeBus.bump()
         return removed
     }
@@ -686,7 +747,7 @@ class SettingsStore(context: Context) {
 
     /** 仅清空长期记忆内容，保留接口/密钥/模型等全部连接与偏好设置。 */
     fun clearOnlyMemory() {
-        AgentMemory(appContext).clearLongTermMemory()
+        runtime.memory.clearLongTermMemory()
         SettingsChangeBus.bump()
     }
 }

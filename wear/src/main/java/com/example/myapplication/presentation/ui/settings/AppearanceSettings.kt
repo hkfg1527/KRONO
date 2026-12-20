@@ -10,7 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.example.myapplication.R
-import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.RuntimeDependencies
 import com.example.myapplication.agent.SettingsChangeBus
 import com.example.myapplication.appearance.SettingsStyle
 import com.example.myapplication.presentation.ui.theme.MonetAccent
@@ -161,7 +161,7 @@ internal object AppearanceBootstrap {
         installed = true
         AppearanceStore.of(context).install()
         // 外观预设的真值在偏好仓库里（导入导出与控制台都读它），这里只做一次运行时镜像。
-        WearAppearance.style = AgentPreferences(context).settingsStyle
+        WearAppearance.style = RuntimeDependencies.from(context).preferences.settingsStyle
     }
 
     /** 测试用：让下一次 [ensure] 重新灌一遍。 */
@@ -202,6 +202,6 @@ fun applyMonetAccent(context: Context) {
  * 外观预设写入：偏好仓库是真值（导入导出与控制台都读它），[WearAppearance.style] 是运行时镜像。
  */
 fun applySettingsStyle(context: Context, style: SettingsStyle) {
-    AgentPreferences(context).settingsStyle = style
+    RuntimeDependencies.from(context).preferences.settingsStyle = style
     WearAppearance.style = style
 }

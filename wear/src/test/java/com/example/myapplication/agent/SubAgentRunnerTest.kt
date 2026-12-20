@@ -15,7 +15,7 @@ import org.junit.Test
  */
 class SubAgentRunnerTest {
 
-    private fun toolSpec(name: String, arguments: String = "no-args") =
+    private fun toolSpec(name: String, arguments: String = "{}") =
         ToolCall(id = "call_" + name + "_" + arguments.hashCode(), name = name, arguments = arguments)
 
     private fun registryTool(name: String) =
@@ -141,7 +141,7 @@ class SubAgentRunnerTest {
                 histories += history.toList()
                 req += 1
                 if (req <= 3) {
-                    SubAgentTurn(content = "", toolCalls = listOf(toolSpec("get_device_status", "same=1")))
+                    SubAgentTurn(content = "", toolCalls = listOf(toolSpec("get_device_status", "{\"same\":1}")))
                 } else {
                     SubAgentTurn(content = "收到提醒并收口")
                 }

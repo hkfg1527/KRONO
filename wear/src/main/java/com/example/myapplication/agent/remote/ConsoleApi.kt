@@ -324,7 +324,10 @@ class ConsoleApi(
         if (content.isEmpty()) return errorJson(400, "bad_request", "content")
 
         if (id.isNotEmpty()) {
-            if (!port.update(id, content)) return errorJson(404, "not_found")
+            if (!port.update(id, content)) {
+                return if (port.list().any { it.id == id }) errorJson(400, "memory_rejected", "content")
+                else errorJson(404, "not_found")
+            }
             val updated = port.list().firstOrNull { it.id == id } ?: MemoryEntry(id = id, content = content)
             return jsonResponse(200, linkedMapOf<String, Any?>("ok" to true, "entry" to updated.toJsonMap()))
         }

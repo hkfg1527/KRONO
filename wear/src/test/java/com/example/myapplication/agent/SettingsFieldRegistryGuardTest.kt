@@ -127,7 +127,8 @@ class SettingsFieldRegistryGuardTest {
         val newFlags = listOf(
             "AutoSpeakReplies", "AsrLiveTranscript",
             "ProviderManagedSearchEnabled", "DefaultThinkingEnabled", "VisionEnabled", "MemoryEnabled", "AutoCompressContext",
-            "CompactMode", "AnimationsEnabled", "SubAgentEnabled", "McpEnabled"
+            "CompactMode", "AnimationsEnabled", "SubAgentEnabled", "McpEnabled",
+            "PythonExtensionEnabled", "CliExtensionEnabled", "BackgroundTasksEnabled",
         )
         assertEquals("这些新增开关必须可读写（不在覆盖集里说明被改名或退化成只读）：", emptyList<String>(), newFlags - covered)
     }

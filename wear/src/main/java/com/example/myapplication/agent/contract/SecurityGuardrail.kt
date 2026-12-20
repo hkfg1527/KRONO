@@ -98,7 +98,11 @@ class SecurityGuardrail {
         }
 
         // 判定该工具是否属于高危系统修改类
-        val isSystemControlTool = toolName in listOf("set_system_power_mode", "adjust_matrix_density")
+        val isSystemControlTool = toolName in listOf(
+            "set_system_power_mode",
+            "adjust_matrix_density",
+            "remove_tool"
+        )
 
         return when (mode) {
             SecurityMode.EXPERT -> RiskAssessment(
@@ -110,10 +114,10 @@ class SecurityGuardrail {
 
             SecurityMode.STANDARD -> {
                 if (isSystemControlTool) {
-                    val summary = if (toolName == "set_system_power_mode") {
-                        "该操作将变更系统功耗设置，可能影响后台同步频率。"
-                    } else {
-                        "该操作将调整手表屏幕点阵间距。"
+                    val summary = when (toolName) {
+                        "set_system_power_mode" -> "仅修改应用省电偏好，不会挂起系统后台进程。"
+                        "adjust_matrix_density" -> "该操作将调整应用内的背景点阵间距。"
+                        else -> "该操作将删除自定义工具定义，后续 Agent 将无法继续调用它。"
                     }
                     RiskAssessment(
                         isHardBlocked = false,
@@ -134,7 +138,11 @@ class SecurityGuardrail {
 
             SecurityMode.NOVICE -> {
                 if (isSystemControlTool) {
-                    val summary = "高危确认：将调整系统电源或显示策略，已锁定 3 秒防误触。"
+                    val summary = if (toolName == "remove_tool") {
+                        "高危确认：将删除自定义工具定义，已锁定 3 秒防误触。"
+                    } else {
+                        "高危确认：将调整系统电源或显示策略，已锁定 3 秒防误触。"
+                    }
                     RiskAssessment(
                         isHardBlocked = false,
                         isHighRisk = true,

@@ -1,5 +1,7 @@
 package com.example.myapplication.agent
 
+import kotlinx.coroutines.withTimeoutOrNull
+
 /**
  * 工具结果回灌给模型前的裁剪策略。
  *
@@ -20,12 +22,46 @@ object ToolOutputPolicy {
     fun truncate(content: String?, role: String, limit: Int): String? {
         if (content == null) return null
         if (role != AgentRole.TOOL) return content
-        val clamped = clampMaxChars(limit)
-        if (content.length <= clamped) return content
-        // take() 按 UTF-16 code unit 切：切点正落在代理对中间时会留下孤立高位代理，
-        // 序列化成 UTF-8 变成 U+FFFD，模型看到的就是乱码。整对丢弃，宁可少留一个字。
-        val safeEnd = if (clamped > 0 && content[clamped - 1].isHighSurrogate()) clamped - 1 else clamped
-        val dropped = content.length - safeEnd
-        return content.take(safeEnd) + "\n……[truncated " + dropped + " chars]"
+        return boundedText(content, clampMaxChars(limit), MAX_MODEL_RECEIPT_BYTES)
+    }
+
+    internal const val MAX_MODEL_RECEIPT_BYTES = 64 * 1024
+    internal const val MAX_STORED_RECEIPT_BYTES = 192 * 1024
+    internal const val DEFAULT_RECEIPT_DEADLINE_MS = 90_000L
+
+    /** Does not replace or swallow the caller's cancellation (e.g. stop). */
+    internal suspend fun <T : Any> awaitReceipt(
+        timeoutMs: Long = DEFAULT_RECEIPT_DEADLINE_MS, read: suspend () -> T,
+    ): T? = withTimeoutOrNull(timeoutMs) { read() }
+
+    internal fun boundedStoredReceipt(result: ToolResult): ToolResult {
+        val text = boundedText(result.output, Int.MAX_VALUE, MAX_STORED_RECEIPT_BYTES)
+        return if (text === result.output) result else result.copy(output = text, isError = true)
+    }
+
+    private fun boundedText(content: String, charLimit: Int, byteLimit: Int): String {
+        // Reserve for the marker without building a second full UTF-8 copy.
+        val maxPrefixBytes = byteLimit - 128
+        var end = 0
+        var total = 0
+        while (end < content.length && end < charLimit) {
+            val char = content[end]
+            val width = if (char.isHighSurrogate() && end + 1 < content.length &&
+                content[end + 1].isLowSurrogate()) 2 else 1
+            val bytes = when {
+                char == '\u0000' || width == 1 && (char.isHighSurrogate() || char.isLowSurrogate()) ->
+                    return "[partial output: binary or invalid Unicode omitted; outcome unconfirmed]"
+                width == 2 -> 4
+                char.code <= 0x7f -> 1
+                char.code <= 0x7ff -> 2
+                else -> 3
+            }
+            if (end + width > charLimit || total + bytes > maxPrefixBytes) break
+            end += width
+            total += bytes
+        }
+        if (end == content.length) return content
+        val dropped = content.length - end
+        return content.take(end) + "\n……[truncated $dropped chars] [partial preview; not proof of tool success]"
     }
 }

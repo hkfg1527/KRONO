@@ -23,6 +23,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -65,6 +66,7 @@ import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 
@@ -96,6 +98,7 @@ import com.example.myapplication.presentation.ui.IdleBlockHeight
 import com.example.myapplication.presentation.ui.BottomInteractiveBlock
 import com.example.myapplication.presentation.ui.observeBottomWingSwipe
 import com.example.myapplication.agent.SettingsChangeBus
+import com.example.myapplication.agent.TaskStatus
 import com.example.myapplication.presentation.ui.M3eMotionRole
 import com.example.myapplication.presentation.ui.M3eMotionRouting
 import com.example.myapplication.presentation.ui.CameraCurve
@@ -174,6 +177,8 @@ fun ChatScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by viewModel.uiState.collectAsState()
+    val displayedApproval = state.pendingApproval
+    val latestExternalPrompt by rememberUpdatedState(externalPrompt)
 
     // 动画特效总开关（唯一真值来自 AgentPreferences，由 KronoApp 注入）：
     // 关掉后点阵整块不参与组合、激荡进度恒为 -1（没有波），底栏与审批的弹性由各组件自己降级
@@ -289,11 +294,14 @@ fun ChatScreen(
         }
     }
 
+    var pickerDraftSession by rememberSaveable { mutableStateOf<String?>(null) }
     val handlePickedImageUri: (Uri?) -> Unit = { uri ->
-        if (uri != null) {
+        val owner = pickerDraftSession
+        pickerDraftSession = null
+        if (uri != null && owner != null) {
             scope.launch {
                 ImageAttachmentProcessor.loadAndCompress(context, uri)
-                    .onSuccess { dataUrl -> viewModel.addDraftImage(dataUrl) }
+                    .onSuccess { dataUrl -> viewModel.addPickedDraftImage(owner, dataUrl) }
                     .onFailure { viewModel.showNotice(R.string.ui_image_load_failed, isError = true) }
             }
         }
@@ -324,7 +332,7 @@ fun ChatScreen(
 
     // 管理页自己按层处理返回，避免两个回调同时持有关闭逻辑。
     BackHandler(enabled = isApprovalFocus) {
-        viewModel.rejectPending()
+        viewModel.rejectPending(displayedApproval)
     }
 
     val recognizerPrompt = stringResource(R.string.wearchat_recognizer_prompt)
@@ -666,8 +674,14 @@ fun ChatScreen(
     }
 
     // 外部 intent prompt：进入主界面且空闲时触发一次，随后回清并记录序号防止重组重放
-    LaunchedEffect(externalPrompt, state.isExecuting) {
-        if (viewModel.consumeExternalPrompt(externalPrompt)) {
+    val busySessions = if (externalPrompt == null) 0 else state.sessions.count {
+        it.taskStatus == TaskStatus.RUNNING || it.taskStatus == TaskStatus.WAITING_APPROVAL
+    }
+    LaunchedEffect(externalPrompt, state.isExecuting, busySessions) {
+        val candidate = externalPrompt
+        if (viewModel.consumeExternalPrompt(candidate) { seq ->
+                if (latestExternalPrompt?.seq == seq) onClearExternalPrompt()
+            }) {
             onClearExternalPrompt()
         }
     }
@@ -797,7 +811,15 @@ fun ChatScreen(
         // 因此审批期间隐藏时钟：沉浸要的是干净，而不是留下一条状态栏残影。
         if (!isApprovalFocus) {
             // 时间状态由时钟自己持有：避免每秒让整棵 ChatScreen 重组
-            TopClockBar(modifier = Modifier.fillMaxSize())
+            val background = state.sessions.filter { it.id != state.activeSessionId }
+            TopClockBar(
+                modifier = Modifier.fillMaxSize(),
+                taskSignal = when {
+                    background.any { it.taskStatus == TaskStatus.WAITING_APPROVAL } -> TaskStatus.WAITING_APPROVAL
+                    background.any { it.taskStatus == TaskStatus.RUNNING } -> TaskStatus.RUNNING
+                    else -> null
+                },
+            )
         }
 
         // ================= 3.5 审批浮层：没有卡片也没有描边，文字浮在径向暗晕之上 =================
@@ -828,6 +850,7 @@ fun ChatScreen(
                 // 审批态需高于 ApprovalModalHost(20f)，保留滑轨/放行/拒绝交互，同时低于弹窗(30f)/抽屉(40f)
                 .then(if (isApprovalFocus) Modifier.zIndex(25f) else Modifier)
                 .padding(bottom = BottomBarBottomInset),
+            approvalRequestId = displayedApproval?.runtimeRequestId,
             cooldownSeconds = state.pendingApproval?.risk?.requireCooldownSeconds ?: 0,
             riskExplanation = state.pendingApproval?.risk?.riskSummary ?: "",
             // 放行阈值来自设置项：滑到多少算放行由用户调，不在代码里写死
@@ -856,19 +879,19 @@ fun ChatScreen(
             },
             onAllow = {
                 // 放行不立刻退出：先让整页塌缩成工具胶囊尺度，动画走完再交回结论
-                viewModel.approvePending()
+                viewModel.approvePending(displayedApproval)
             },
             // 记住并放行：先把归一化命令写进 allowlist，再走同一条放行路径 —— 下一条相同命令不再弹这一页
             rememberable = state.pendingApproval?.rememberable == true,
-            onRememberAndAllow = { viewModel.approvePendingAndRemember() },
+            onRememberAndAllow = { viewModel.approvePendingAndRemember(displayedApproval) },
             onReject = {
-                viewModel.rejectPending()
+                viewModel.rejectPending(displayedApproval)
             },
             onSwipeUpSettings = {
                 onOpenSettings() // 阻尼跟手上滑进入设置
             },
             isApprovalCollapsing = state.isApprovalCollapsing,
-            onApprovalProgress = { viewModel.onApprovalProgress(it) },
+            onApprovalProgress = { viewModel.onApprovalProgress(it, displayedApproval) },
             // 滑块着色跟着审批等级走：低风险绿、中度黄、重度黄红、致命红，滑到底仍是绿
             approvalTone = ApprovalTone.accentOf(
                 state.pendingApproval?.risk?.aiRiskLevel ?: RiskLevel.MEDIUM
@@ -892,7 +915,9 @@ fun ChatScreen(
         }
 
         // ================= 5. 瞬时提示条 (语音错误 / 模型切换反馈) =================
-        val inlineNotice = state.notice
+        // Hide transient banners while an over-limit approval has a deny-only action.
+        val hiddenApprovalTarget = state.hiddenApprovalTarget
+        val inlineNotice = state.notice.takeUnless { hiddenApprovalTarget != null }
         if (inlineNotice != null) {
             val noticeText = stringResource(inlineNotice.textRes, *inlineNotice.args.toTypedArray())
             if (noticeText.isNotBlank()) {
@@ -914,10 +939,24 @@ fun ChatScreen(
         // ================= 5.1 会话落盘失败：一行常驻说明，不会自己消失 =================
         // 与瞬时提示共用底部同一个槽位：同时在场会叠成两层，而提示条本身是"刚刚发生"的最高优先级，
         // 落盘失败等它消失后再露出来。手表上不弹窗、不 Toast，这一行就是全部反馈。
-        if (inlineNotice == null && state.sessionSaveFailed) {
+        val runtimeLimitNotice = when {
+            hiddenApprovalTarget != null -> stringResource(R.string.ui_hidden_approval_reject)
+            state.runtimeApprovalDetailsUnavailable -> stringResource(R.string.wearchat_notice_approval_details_exceed)
+            state.historyReadOnly -> stringResource(R.string.ui_history_read_only)
+            state.sessionSaveIssue == com.example.myapplication.agent.session.SessionSaveIssue.CAPACITY ->
+                stringResource(R.string.ui_history_capacity_reached)
+            state.sessionSaveIssue == com.example.myapplication.agent.session.SessionSaveIssue.DISK_SPACE ->
+                stringResource(R.string.ui_history_storage_full)
+            state.sessionSaveFailed -> SESSION_SAVE_FAILED_HINT
+            state.historyRecoveryActive -> stringResource(R.string.ui_history_recovery_notice)
+            state.storedImagesLimited -> stringResource(R.string.wearchat_notice_stored_images_limited)
+            state.runtimeProjectionLimited -> stringResource(R.string.wearchat_notice_runtime_projection_limited)
+            else -> null
+        }
+        if (inlineNotice == null && runtimeLimitNotice != null) {
             WearBanner(
-                text = SESSION_SAVE_FAILED_HINT,
-                tone = Tone.DANGER,
+                text = runtimeLimitNotice,
+                tone = if (state.sessionSaveFailed || state.runtimeApprovalDetailsUnavailable) Tone.DANGER else Tone.MUTED,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(
@@ -925,6 +964,11 @@ fun ChatScreen(
                         end = Wear.Space.Lg,
                         bottom = Wear.Size.BottomBarReserve
                     )
+                    .then(if (hiddenApprovalTarget != null) {
+                        Modifier.clickable(role = Role.Button) {
+                            viewModel.rejectHiddenApproval(hiddenApprovalTarget)
+                        }
+                    } else Modifier)
             )
         }
 
@@ -934,6 +978,7 @@ fun ChatScreen(
         TextInputDialog(
             visible = state.draft.isOpen,
             draft = state.draft,
+            originalChatRequired = state.draftSessionId?.let { it != state.activeSessionId } == true,
             onChange = { viewModel.changeDraft(it) },
             onCancel = { viewModel.cancelTextInput() },
             onSubmit = { viewModel.submitDraft() },
@@ -958,6 +1003,7 @@ fun ChatScreen(
             },
             onPickFromGallery = {
                 showAttachmentPicker = false
+                pickerDraftSession = state.draftSessionId
                 val outcome = launchSystemImagePickerSafe(
                     launchVisualMedia = {
                         imagePickerLauncher.launch(
@@ -969,6 +1015,7 @@ fun ChatScreen(
                     }
                 )
                 if (outcome == SystemImagePickerOutcome.Unavailable) {
+                    pickerDraftSession = null
                     viewModel.showNotice(R.string.wearchat_attachment_gallery_unavailable, isError = true)
                 }
             },
@@ -993,6 +1040,7 @@ fun ChatScreen(
 
         // ================= 7. Google M3 原生贴边自适应多会话抽屉 (支持快捷调试模型) =================
         if (state.isSessionDrawerOpen) {
+            val history by viewModel.historyDrawer.collectAsState()
             val rawModels = preferences.cachedRemoteModels
             SessionDrawer(
                 isOpen = true,
@@ -1001,7 +1049,10 @@ fun ChatScreen(
                 currentModelName = preferences.modelName,
                 availableModels = remember(rawModels) { ModelCycle.parse(rawModels) },
                 onSelectModel = { selectedModel -> viewModel.selectModel(selectedModel) },
-                onSelectSession = { id -> viewModel.switchToSession(id) },
+                onSelectSession = viewModel::openHistorySession,
+                onOpenTask = viewModel::switchToSession,
+                onStopTask = viewModel::stopDrawerTask,
+                taskPhases = state.taskPhases,
                 onCreateSession = { viewModel.createNewSession() },
                 onDeleteSession = { id -> viewModel.deleteSession(id) },
                 onCompactNow = { viewModel.compactContextNow() },
@@ -1010,7 +1061,13 @@ fun ChatScreen(
                     onOpenSettings()
                 },
                 onClose = { viewModel.closeSessionDrawer() },
-                preferences = preferences
+                preferences = preferences,
+                history = history,
+                historyReadOnly = state.historyReadOnly,
+                onHistoryQuery = viewModel::setHistoryQuery,
+                onShowHistory = viewModel::showHistoryPage,
+                onLeaveHistory = viewModel::leaveHistoryPage,
+                onHistoryPage = viewModel::requestHistoryPage,
             )
         }
 

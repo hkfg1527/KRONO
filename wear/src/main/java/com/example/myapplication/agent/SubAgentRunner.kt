@@ -10,7 +10,8 @@ import org.json.JSONObject
 data class SubAgentTurn(
     val content: String,
     val reasoning: String = "",
-    val toolCalls: List<ToolCall> = emptyList()
+    val toolCalls: List<ToolCall> = emptyList(),
+    val syntheticToolIds: Boolean = false,
 )
 
 /**
@@ -44,6 +45,8 @@ data class SubAgentReport(
         const val ERROR_REQUEST = "request_failed"
         const val ERROR_IDLE_SPIN = "idle_spin"
         const val ERROR_INVALID_TASK = "invalid_task"
+        const val ERROR_TOOL_BUDGET_EXCEEDED = StepBudgetGate.ERROR_TOOL_BUDGET_EXCEEDED
+        const val ERROR_MODEL_CALL_BUDGET_EXCEEDED = StepBudgetGate.ERROR_MODEL_CALL_BUDGET_EXCEEDED
     }
 }
 
@@ -66,7 +69,11 @@ class SubAgentRunner(
     /** 空转收口阈值，来自设置项 idle_spin_stop_after；子代理与主循环共用同一份判据。 */
     private val idleSpinStopAfter: Int = AgentLoopPolicy.IDLE_SPIN_STOP_AFTER,
     /** 子代理最大层数，来自设置项 subagent_max_depth。 */
-    private val subagentMaxDepth: Int = SubAgentPolicy.MAX_DEPTH
+    private val subagentMaxDepth: Int = SubAgentPolicy.MAX_DEPTH,
+    /** 与父任务共享的工具调用额度；为空时保持独立运行（供单测兼容）。 */
+    private val taskToolBudget: TaskBudgetCounter? = null,
+    private val sharedRemainingMs: (() -> Long)? = null,
+    private val sharedToolClaim: ((ToolCall, Boolean, Boolean) -> String?)? = null,
 ) {
     internal val effectiveMaxDepth: Int
         get() = clampMaxDepth(subagentMaxDepth)
@@ -106,14 +113,18 @@ class SubAgentRunner(
         val tools = availableTools().filter { it.name != SubAgentPolicy.TOOL_NAME }
 
         val executedCounter = intArrayOf(0)
-        val remainingMs = timeoutMs - (clock() - startedAt)
-        return withTimeoutOrNull(remainingMs) { loop(history, tools, startedAt, executedCounter) }
+        val ledger = ToolDispatchLedger()
+        val remainingMs = remaining(startedAt)
+        return withTimeoutOrNull(remainingMs) { loop(history, tools, startedAt, executedCounter, ledger) }
             ?: timedOut(executedCounter[0], startedAt)
     }
 
+    private fun remaining(startedAt: Long): Long =
+        (sharedRemainingMs?.invoke() ?: (timeoutMs - (clock() - startedAt))).coerceAtLeast(0L)
+
     private fun timedOut(executed: Int, startedAt: Long) = errorReport(
         type = SubAgentReport.ERROR_TIMEOUT,
-        message = "子代理超过 " + timeoutMs + "ms 未收口，已按超时结束",
+        message = "本次任务的子代理总时限已到",
         executed = executed,
         startedAt = startedAt
     )
@@ -122,7 +133,8 @@ class SubAgentRunner(
         history: MutableList<ChatMessage>,
         tools: List<ToolDefinition>,
         startedAt: Long,
-        executedCounter: IntArray
+        executedCounter: IntArray,
+        ledger: ToolDispatchLedger,
     ): SubAgentReport {
         var executed = 0
         var consecutiveToolTurns = 0
@@ -134,18 +146,19 @@ class SubAgentRunner(
         suspend fun stopIfNeeded(): SubAgentReport? {
             currentCoroutineContext().ensureActive()
             if (isCancelled()) return cancelled(executed, startedAt)
-            if (clock() - startedAt >= timeoutMs) return timedOut(executed, startedAt)
+            if (remaining(startedAt) <= 0L) return timedOut(executed, startedAt)
             return null
         }
 
         // 无轮数上限：退出只看取消 / 无工具 / 异常 / 提示后空转 / 超时
         while (true) {
             stopIfNeeded()?.let { return it }
-
             val turn = try {
                 requestTurn(history.toList(), tools)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ModelCallRejected) {
+                return errorReport(e.errorType, e.message, executed, startedAt)
             } catch (e: Exception) {
                 stopIfNeeded()?.let { return it }
                 return errorReport(
@@ -157,7 +170,8 @@ class SubAgentRunner(
             }
 
             stopIfNeeded()?.let { return it }
-            val calls = turn.toolCalls
+            val batch = ledger.normalize(turn.toolCalls)
+            val calls = batch.calls
             if (calls.isEmpty()) {
                 // 模型不再要工具：这就是子代理的最终结论
                 return SubAgentReport(
@@ -179,6 +193,14 @@ class SubAgentRunner(
 
             for (call in calls) {
                 stopIfNeeded()?.let { return it }
+                val conflict = call.id in batch.conflictingIds
+                val refused = if (sharedToolClaim != null) sharedToolClaim.invoke(call, conflict, turn.syntheticToolIds)
+                    else ledger.claim(call, conflict, turn.syntheticToolIds)
+                if (refused != null) {
+                    history += ChatMessage(AgentRole.TOOL, ToolDispatchLedger.refusal(refused),
+                        toolCallId = call.id, name = call.name, toolError = true)
+                    continue
+                }
                 // 深度契约的执行侧兜底：清单里没有 run_subagent 只是"不再告知模型"，
                 // 模型自造工具名（或工具回执里夹带的诱导）不会被提示词拦下，而 executeTool
                 // 那一侧的子代理没有深度概念 —— 不在这里拒，嵌套派发会以 parentDepth = 0 跑起来。
@@ -193,10 +215,23 @@ class SubAgentRunner(
                     )
                     continue
                 }
+                if (taskToolBudget != null && !taskToolBudget.tryConsume()) {
+                    return errorReport(
+                        type = SubAgentReport.ERROR_TOOL_BUDGET_EXCEEDED,
+                        message = StepBudgetGate.haltMessage(
+                            taskToolBudget.used,
+                            taskToolBudget.limit
+                        ),
+                        executed = executed,
+                        startedAt = startedAt
+                    )
+                }
                 val result = try {
                     executeTool(call)
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: ModelCallRejected) {
+                    return errorReport(e.errorType, e.message, executed, startedAt)
                 } catch (e: Exception) {
                     // 单个工具炸了不掐死子代理：把错误回执喂回去，让它换路子
                     ToolResult(

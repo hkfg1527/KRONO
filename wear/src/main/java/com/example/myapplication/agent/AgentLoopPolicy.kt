@@ -1,5 +1,9 @@
 package com.example.myapplication.agent
 
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicIntegerArray
+
 /** 空转检测的判定结果：继续、先提示一次、收口停手。 */
 enum class IdleSpinDecision { CONTINUE, NUDGE, STOP }
 
@@ -99,6 +103,9 @@ object StepBudgetGate {
     const val DEFAULT_MAX_STEPS = 24
     const val MIN_MAX_STEPS = 1
     const val MAX_MAX_STEPS = 100
+    const val ERROR_TOOL_BUDGET_EXCEEDED = "tool_budget_exceeded"
+    const val ERROR_MODEL_CALL_BUDGET_EXCEEDED = "model_call_budget_exceeded"
+    const val ERROR_MODEL_REPEAT_LIMIT_EXCEEDED = "model_repeat_limit_exceeded"
 
     fun clampMaxSteps(raw: Int): Int = raw.coerceIn(MIN_MAX_STEPS, MAX_MAX_STEPS)
 
@@ -109,4 +116,115 @@ object StepBudgetGate {
 
     fun haltMessage(stepCount: Int, maxSteps: Int): String =
         "已达到最大步数限制 ($stepCount/${clampMaxSteps(maxSteps)})"
+
+    fun modelCallBudgetMessage(used: Int, limit: Int): String =
+        "已达到任务模型调用上限 ($used/$limit)"
+}
+
+/**
+ * 线程安全的任务调用额度计数器，供主循环、并行批次与子代理原子扣减。
+ */
+class TaskBudgetCounter(
+    rawLimit: Int,
+    minLimit: Int = StepBudgetGate.MIN_MAX_STEPS,
+    maxLimit: Int = StepBudgetGate.MAX_MAX_STEPS
+) {
+    val limit: Int = rawLimit.coerceIn(minLimit, maxLimit)
+    private val consumed = AtomicInteger(0)
+
+    val used: Int get() = consumed.get()
+    val remaining: Int get() = (limit - consumed.get()).coerceAtLeast(0)
+    val isExhausted: Boolean get() = consumed.get() >= limit
+
+    fun tryConsume(count: Int = 1): Boolean {
+        require(count > 0) { "count must be positive" }
+        while (true) {
+            val current = consumed.get()
+            if (count > limit - current) return false
+            if (consumed.compareAndSet(current, current + count)) return true
+        }
+    }
+}
+
+internal class ModelCallRejected(val errorType: String, override val message: String) : Exception(message)
+
+/** 每次实际发送前统一检查。只留上一份请求的摘要，不保留对话、地址或凭据。 */
+class ModelCallBudget(rawLimit: Int, rawRepeatLimit: Int) {
+    private val total = TaskBudgetCounter(
+        rawLimit, AgentPreferences.MIN_MODEL_CALL_BUDGET, AgentPreferences.MAX_MODEL_CALL_BUDGET
+    )
+    private val repeatLimit = rawRepeatLimit.coerceIn(
+        AgentPreferences.MIN_MODEL_REPEAT_LIMIT, AgentPreferences.MAX_MODEL_REPEAT_LIMIT
+    )
+    private var previous: ByteArray? = null
+    private var consecutive = 0
+
+    fun fingerprint(endpoint: String, payload: ByteArray): ByteArray =
+        MessageDigest.getInstance("SHA-256").apply {
+            update(endpoint.toByteArray(Charsets.UTF_8))
+            update(0.toByte())
+        }.digest(payload)
+
+    @Synchronized
+    fun consume(fingerprint: ByteArray) {
+        if (total.isExhausted) {
+            throw ModelCallRejected(
+                StepBudgetGate.ERROR_MODEL_CALL_BUDGET_EXCEEDED,
+                StepBudgetGate.modelCallBudgetMessage(total.used, total.limit)
+            )
+        }
+        val same = fingerprint.contentEquals(previous)
+        if (same && consecutive >= repeatLimit) {
+            throw ModelCallRejected(
+                StepBudgetGate.ERROR_MODEL_REPEAT_LIMIT_EXCEEDED,
+                "相同的子模型请求已连续发送 $repeatLimit 次，请调整任务或直接总结。"
+            )
+        }
+        check(total.tryConsume())
+        consecutive = if (same) consecutive + 1 else 1
+        previous = fingerprint.copyOf()
+    }
+}
+
+internal enum class ModelDispatchRoute { MAIN, SUB_AGENT, RISK_NARRATION, OWNER_REVIEW, CONTROLLED_WORKER }
+
+/** Counts only explicit transport dispatch attempts made by this app. It is
+ * neither a provider billing oracle nor a log of prompts, URLs or credentials. */
+internal class ModelDispatchTally {
+    private val counts = AtomicIntegerArray(ModelDispatchRoute.entries.size * 2)
+    fun mark(route: ModelDispatchRoute, retry: Boolean) {
+        counts.incrementAndGet(route.ordinal * 2 + if (retry) 1 else 0)
+    }
+    fun attempts(route: ModelDispatchRoute, retry: Boolean): Int =
+        counts.get(route.ordinal * 2 + if (retry) 1 else 0)
+
+    fun snapshot(): ModelAttemptReceipt {
+        fun route(kind: ModelDispatchRoute) = AttemptCount(attempts(kind, false), attempts(kind, true))
+        return ModelAttemptReceipt(route(ModelDispatchRoute.MAIN), route(ModelDispatchRoute.SUB_AGENT),
+            route(ModelDispatchRoute.RISK_NARRATION), route(ModelDispatchRoute.OWNER_REVIEW),
+            route(ModelDispatchRoute.CONTROLLED_WORKER))
+    }
+}
+
+/** 单个顶层用户任务共享的原子额度（新任务新建实例，彼此隔离）。 */
+class TaskBudget(
+    val tools: TaskBudgetCounter,
+    val subModelCalls: ModelCallBudget,
+    modelRunTimeoutSeconds: Int,
+    val clockMs: () -> Long
+) {
+    internal val dispatches = ModelDispatchTally()
+    internal val toolDispatch = ToolDispatchLedger()
+    // 首次派发子代理时开始计时。并行和后续调用都读同一个截止时间。
+    private val deadlineMs by lazy { clockMs() + modelRunTimeoutSeconds * 1_000L }
+
+    fun remainingModelMs(): Long = (deadlineMs - clockMs()).coerceAtLeast(0L)
+
+    fun requireModelTime(): Int {
+        val remaining = remainingModelMs()
+        if (remaining == 0L) {
+            throw ModelCallRejected(SubAgentReport.ERROR_TIMEOUT, "本次任务的子代理总时限已到")
+        }
+        return remaining.toInt()
+    }
 }

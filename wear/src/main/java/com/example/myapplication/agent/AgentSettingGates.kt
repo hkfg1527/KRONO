@@ -1,6 +1,8 @@
 package com.example.myapplication.agent
 
 import com.example.myapplication.agent.contract.ConversationBlock
+import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.ceil
 
@@ -52,7 +54,8 @@ object ReplySpeech {
     fun spokenText(enabled: Boolean, blocks: List<ConversationBlock>): String? {
         if (!enabled) return null
         for (block in blocks.asReversed()) {
-            if (block is ConversationBlock.Text && !block.isUser) {
+            if (block is ConversationBlock.Text && block.isUser) return null
+            if (block is ConversationBlock.Text && !block.isStreaming) {
                 val text = block.content.trim()
                 if (text.isNotEmpty()) return text
             }
@@ -361,6 +364,78 @@ enum class SandboxLevel(val storageKey: String) {
 
 /** 沙箱判定结果。 */
 enum class SandboxDecision { ALLOW, BLOCK }
+
+/** Shared denial shape for tool access checks such as workspace paths and root-only execution. */
+data class ToolAccessRejection(val errorType: String, val message: String)
+
+data class ToolAccessCheck(
+    val resolvedFile: File? = null,
+    val rejection: ToolAccessRejection? = null,
+) {
+    val isAllowed: Boolean get() = resolvedFile != null && rejection == null
+}
+
+/** Central policy entry point for access requirements that cannot be satisfied by approval alone. */
+object ToolAccessPolicy {
+    fun rootAccessRejection(rootAvailable: Boolean): ToolAccessRejection? =
+        if (rootAvailable) {
+            null
+        } else {
+            ToolAccessRejection(
+                errorType = "root_unavailable",
+                message = "requireRoot=true 但 Root 通道未启用或不可用，已拒绝执行"
+            )
+        }
+
+    /** Resolve a requested file and reject canonical paths that escape the app workspace. */
+    fun resolveWorkspacePath(workspaceRoot: File, requestedPath: String): ToolAccessCheck {
+        if (requestedPath.isBlank() || requestedPath.indexOf('\u0000') >= 0) {
+            return ToolAccessCheck(
+                rejection = ToolAccessRejection("invalid_path", "文件路径为空或包含无效字符")
+            )
+        }
+
+        return try {
+            val absoluteRoot = workspaceRoot.absoluteFile
+            val root = workspaceRoot.canonicalFile
+            val caseInsensitive = File.separatorChar == '\\'
+            if (!root.path.equals(absoluteRoot.path, ignoreCase = caseInsensitive)) {
+                return ToolAccessCheck(
+                    rejection = ToolAccessRejection(
+                        "workspace_unavailable",
+                        "workspace 根目录不能是符号链接或包含路径跳转"
+                    )
+                )
+            }
+            val candidate = File(root, requestedPath).canonicalFile
+            val rootPath = root.path.trimEnd(File.separatorChar)
+            val candidatePath = candidate.path
+            val isRoot = candidatePath.equals(rootPath, ignoreCase = caseInsensitive)
+            val isDescendant = candidatePath.startsWith(
+                rootPath + File.separator,
+                ignoreCase = caseInsensitive
+            )
+            if (isRoot || isDescendant) {
+                ToolAccessCheck(resolvedFile = candidate)
+            } else {
+                ToolAccessCheck(
+                    rejection = ToolAccessRejection(
+                        "path_outside_workspace",
+                        "文件路径必须位于 workspace 目录内"
+                    )
+                )
+            }
+        } catch (_: IOException) {
+            ToolAccessCheck(
+                rejection = ToolAccessRejection("invalid_path", "无法解析文件路径")
+            )
+        } catch (_: SecurityException) {
+            ToolAccessCheck(
+                rejection = ToolAccessRejection("invalid_path", "无法访问文件路径")
+            )
+        }
+    }
+}
 
 /** 沙箱闸门：纯函数，输入等级与命令分档，输出放行或挡下。 */
 object SandboxGate {

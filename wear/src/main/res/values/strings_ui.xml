@@ -17,6 +17,7 @@
     <string name="ui_compact_skipped">Nothing to compress yet</string>
     <string name="ui_compact_busy">Finish current reply before compressing</string>
     <string name="ui_send_busy">Finish current reply before sending</string>
+    <string name="ui_task_limit_reached">Task limit reached. Finish or stop another task first.</string>
     <string name="ui_compact_failed">Compression failed: %1$s</string>
     <string name="ui_drawer_current_model">Current model</string>
     <string name="ui_drawer_model_count_tap_expand">%1$d models · tap to switch</string>
@@ -77,4 +78,11 @@
     <string name="ui_image_load_failed">Could not load selected image</string>
     <string name="ui_chat_thinking">Waiting for a summary from the model…</string>
     <string name="wearchat_notice_asr_disabled">Voice input is disabled in Settings</string>
+    <string name="ui_live_tasks">Live tasks</string>
+    <string name="ui_live_waiting">Review</string>
+    <string name="ui_live_running">Running</string>
+    <string name="ui_live_tool">Using tool</string>
+    <string name="ui_live_writing">Replying</string>
+    <string name="ui_receipt_unknown">Unconfirmed</string>
+    <string name="ui_receipt_check">Check the result before retrying. The action may already have taken effect.</string>
 </resources>

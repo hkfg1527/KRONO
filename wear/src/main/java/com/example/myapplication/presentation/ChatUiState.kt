@@ -31,11 +31,16 @@ data class PendingApproval(
     val toolName: String,
     val risk: RiskAssessment,
     /** 待执行命令原文：run_shell 与自写工具才有值，浮层用它替掉"改动"那一块。 */
-    val command: String = ""
+    val command: String = "",
+    val runtimeRequestId: String? = null,
+    val runtimeSessionId: String? = null
 ) {
     /** 是否允许"记住此命令"：破坏性命令恒为 false，记住也永不生效。判定唯一来源是 [ApprovalRememberPolicy]。 */
     val rememberable: Boolean get() = ApprovalRememberPolicy.keyOf(risk) != null
 }
+
+/** Opaque identity exposed only to the deny action when approval details cannot be displayed. */
+data class HiddenApprovalTarget(val sessionId: String, val requestId: String)
 
 /**
  * 瞬时提示条内容：语音错误与主键模式反馈共用一条通道。
@@ -88,7 +93,16 @@ data class ChatUiState(
      * 会话落盘失败（重试过一次仍失败）：由 [ChatViewModel] 写、聊天页只读。
      * 没有它，写盘失败的唯一症状是"重启后对话回到更早的一份"，没有任何人事先知道。
      */
-    val sessionSaveFailed: Boolean = false
+    val sessionSaveFailed: Boolean = false,
+    val runtimeProjectionLimited: Boolean = false,
+    val runtimeApprovalDetailsUnavailable: Boolean = false,
+    val storedImagesLimited: Boolean = false,
+    val hiddenApprovalTarget: HiddenApprovalTarget? = null,
+    val historyRecoveryActive: Boolean = false,
+    val historyReadOnly: Boolean = false,
+    val taskPhases: Map<String, Int> = emptyMap(),
+    val draftSessionId: String? = null,
+    val sessionSaveIssue: com.example.myapplication.agent.session.SessionSaveIssue? = null,
 ) {
     /** 时间线交错块：列表分组与镜头跟随的唯一数据源。 */
     val blocks: List<ConversationBlock> get() = agentState.conversationBlocks

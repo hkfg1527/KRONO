@@ -81,10 +81,10 @@ class SettingsSpecTest {
         buildSettingsSections(v).itemOf(key)!!
 
     @Test
-    fun pageHasEightSectionsInHandoffOrder() {
+    fun pageHasNineSectionsInHandoffOrder() {
         val sections = buildSettingsSections(values())
         assertEquals(
-            "整页固定八个分区，顺序即交接文档 §7 的顺序",
+            "九个分区顺序固定，运行模式与扩展位于原八个分区之后",
             listOf(
                 SettingsSectionId.CONNECTION,
                 SettingsSectionId.MCP,
@@ -94,6 +94,7 @@ class SettingsSpecTest {
                 SettingsSectionId.VOICE,
                 SettingsSectionId.APPEARANCE,
                 SettingsSectionId.MEMORY,
+                SettingsSectionId.RUNTIME,
             ),
             sections.map { it.id },
         )
@@ -120,7 +121,10 @@ class SettingsSpecTest {
             SettingsKey.CONTEXT_TURNS, SettingsKey.STREAM, SettingsKey.FOLLOW_REPLY, SettingsKey.AUTO_COMPRESS,
             SettingsKey.COMPRESS_THRESHOLD, SettingsKey.CONTEXT_WINDOW_TOKENS, SettingsKey.KEEP_LAST_TURNS,
             SettingsKey.COMPACT_STRATEGY, SettingsKey.SUMMARY_MODEL, SettingsKey.SESSION_RETENTION_DAYS,
+            SettingsKey.OWNER_ARTIFACTS, SettingsKey.CURRENT_CAPABILITIES, SettingsKey.LOCAL_TASK_DETAILS,
+            SettingsKey.LEGACY_HISTORY_MIGRATION,
             SettingsKey.SECURITY_MODE, SettingsKey.APPROVAL_POLICY, SettingsKey.SANDBOX_LEVEL,
+            SettingsKey.TOOL_PERSONAL, SettingsKey.TOOL_PLANNING, SettingsKey.TOOL_WORKSPACE, SettingsKey.TOOL_MONITOR,
             SettingsKey.TOOL_DEVICE_STATUS, SettingsKey.TOOL_VIBRATE, SettingsKey.TOOL_WEATHER,
             SettingsKey.TOOL_WEB_SEARCH, SettingsKey.TOOL_CLOCK, SettingsKey.TOOL_CALENDAR,
             SettingsKey.TOOL_MATRIX_DENSITY, SettingsKey.TOOL_POWER_MODE,
@@ -139,10 +143,23 @@ class SettingsSpecTest {
             SettingsKey.GESTURE_LONG_PRESS, SettingsKey.GESTURE_DOUBLE_TAP,
             SettingsKey.SIDE_KEY_SHORT, SettingsKey.SIDE_KEY_LONG, SettingsKey.ONBOARDING_REPLAY,
             SettingsKey.MEMORY_ENABLED, SettingsKey.MEMORY_MANAGE, SettingsKey.ACTIVE_PROMPT_PRESET, SettingsKey.SYSTEM_PROMPT,
+            SettingsKey.RUNTIME_MODE, SettingsKey.ROOT_CHANNEL, SettingsKey.PYTHON_EXTENSION,
+            SettingsKey.CLI_EXTENSION, SettingsKey.BACKGROUND_TASKS, SettingsKey.MAX_CONCURRENT_TASKS,
+            SettingsKey.MODEL_CALL_BUDGET, SettingsKey.MODEL_REPEAT_LIMIT, SettingsKey.MODEL_RUN_TIMEOUT_SECONDS,
+            SettingsKey.PROACTIVE_PROFILE, SettingsKey.ABOUT,
         )
         assertEquals("条目必须与交接文档 §7 一致，且不重不漏", expected, keys)
         assertEquals("枚举里的每个键都必须出现在页面上", SettingsKey.entries.size, keys.size)
         assertEquals("键不许重复", keys.size, keys.toSet().size)
+    }
+
+    @Test
+    fun localHistoryActionIsHiddenWithoutEligiblePreflight() {
+        assertNull(buildSettingsSections(values(), migrationAvailable = false)
+            .itemOf(SettingsKey.LEGACY_HISTORY_MIGRATION))
+        val action = buildSettingsSections(values(), migrationAvailable = true)
+            .itemOf(SettingsKey.LEGACY_HISTORY_MIGRATION)?.control as SettingControl.Action
+        assertEquals(ACTION_LEGACY_HISTORY_MIGRATION, action.actionId)
     }
 
     @Test
@@ -401,7 +418,9 @@ class SettingsSpecTest {
         assertEquals(SettingsSectionId.GENERATION, sections.sectionOfKey(SettingsKey.FOLD_THOUGHT)?.id)
         assertEquals(SettingsSectionId.CONTEXT, sections.sectionOfKey(SettingsKey.FOLLOW_REPLY)?.id)
         assertEquals(SettingsSectionId.APPEARANCE, sections.sectionOfKey(SettingsKey.BAR_HIDE_SECONDS)?.id)
-        assertEquals(98, sections.allItems().size)
+        assertEquals(SettingsSectionId.RUNTIME, sections.sectionOfKey(SettingsKey.RUNTIME_MODE)?.id)
+        assertEquals(SettingsSectionId.RUNTIME, sections.sectionOfKey(SettingsKey.ABOUT)?.id)
+        assertEquals(117, sections.allItems().size)
     }
 
     @Test

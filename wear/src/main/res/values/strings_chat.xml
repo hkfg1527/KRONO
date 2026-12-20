@@ -20,4 +20,7 @@
     <string name="wearchat_attachment_remove_image_cd">Remove image %1$d</string>
     <string name="wearchat_attachment_gallery_unavailable">No gallery app available on this watch</string>
     <string name="wearchat_attachment_phone_push_empty">No phone image queued yet. Upload via the phone web console first.</string>
+    <string name="wearchat_notice_approval_details_exceed">Approval details exceed the display limit. Stop the task to deny.</string>
+    <string name="wearchat_notice_stored_images_limited">Some image bodies exceed the local storage budget. Image counts are retained.</string>
+    <string name="wearchat_notice_runtime_projection_limited">The watch shows a limited preview. The original session is unchanged.</string>
 </resources>

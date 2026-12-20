@@ -1,5 +1,6 @@
 package com.example.myapplication.presentation.ui
 
+import com.example.myapplication.agent.TaskStatus
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -91,7 +92,7 @@ internal object TopClockMask {
  * 列表/底栏/点阵都不会被牵连。
  */
 @Composable
-fun TopClockBar(modifier: Modifier = Modifier) {
+fun TopClockBar(modifier: Modifier = Modifier, taskSignal: TaskStatus? = null) {
     // 时间制式来自设置页的 CLOCK_FORMAT（24 小时 / 12 小时）：换制式时重新建 formatter，
     // 图案由纯函数 clockPattern 决定（24 小时制与旧实现的 "HH:mm" 逐字相同，升级不变样）。
     val clockFormat = rememberClockFormat()
@@ -106,16 +107,18 @@ fun TopClockBar(modifier: Modifier = Modifier) {
             delay(1000L - System.currentTimeMillis() % 1000L)
         }
     }
-    TopClockBar(timeText = timeText, modifier = modifier)
+    TopClockBar(timeText = timeText, modifier = modifier, taskSignal = taskSignal)
 }
 
 @Composable
 fun TopClockBar(
     timeText: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    taskSignal: TaskStatus? = null,
 ) {
     // CurvedLayout 的 content 是 SubcomposeLayout 的非组合作用域，主题必须在外面读
     val arcStyle = MaterialTheme.typography.arcMedium
+    val runningColor = MaterialTheme.colorScheme.primary
     val maskBrush = remember {
         Brush.verticalGradient(
             *TopClockMask.Stops
@@ -154,6 +157,16 @@ fun TopClockBar(
                 fontSize = arcStyle.fontSize,
                 fontWeight = arcStyle.fontWeight
             )
+            if (taskSignal == TaskStatus.WAITING_APPROVAL || taskSignal == TaskStatus.RUNNING) {
+                val waiting = taskSignal == TaskStatus.WAITING_APPROVAL
+                curvedText(
+                    text = if (waiting) " !" else " •",
+                    color = if (waiting) Wear.Palette.Warning else runningColor,
+                    fontSize = arcStyle.fontSize,
+                    fontWeight = arcStyle.fontWeight,
+                    modifier = CurvedModifier.padding(outer = Wear.Space.Xs, inner = 0.dp, before = 0.dp, after = 0.dp),
+                )
+            }
         }
     }
 }

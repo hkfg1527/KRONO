@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -69,10 +70,14 @@ import com.example.myapplication.R
 import com.example.myapplication.agent.AgentPreferences
 import com.example.myapplication.agent.ModelConfigCodec
 import com.example.myapplication.agent.ChatSession
+import com.example.myapplication.agent.TaskStatus
 import com.example.myapplication.agent.ReasoningEffort
 import com.example.myapplication.agent.SandboxLevel
 import com.example.myapplication.agent.SettingsChangeBus
 import com.example.myapplication.agent.ToolApprovalPolicy
+import com.example.myapplication.agent.runtime.HistoryRecoveryStatus
+import com.example.myapplication.presentation.HistoryDrawerState
+import com.example.myapplication.presentation.isUnavailable
 import com.example.myapplication.presentation.ui.chat.ModalPointerBlockerScrim
 import com.example.myapplication.presentation.ui.chat.WingContainerTransformMath
 import com.example.myapplication.presentation.ui.chat.WingMenuHierarchy
@@ -132,7 +137,16 @@ fun SessionDrawer(
     onCompactNow: () -> Unit = {},
     onClose: () -> Unit,
     preferences: AgentPreferences? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    history: HistoryDrawerState? = null,
+    onShowHistory: () -> Unit = {},
+    onLeaveHistory: () -> Unit = {},
+    onHistoryPage: (Int) -> Unit = {},
+    historyReadOnly: Boolean = false,
+    onHistoryQuery: ((String) -> Unit)? = null,
+    onOpenTask: (String) -> Unit = onSelectSession,
+    onStopTask: ((String) -> Unit)? = null,
+    taskPhases: Map<String, Int> = emptyMap(),
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -174,9 +188,30 @@ fun SessionDrawer(
     if (!isOpen) return
 
     var menu by remember { mutableStateOf(WingMenuHierarchy.initial()) }
+    val page = history?.page
+    val liveTasks = sessions.filter {
+        it.taskStatus == TaskStatus.WAITING_APPROVAL || it.taskStatus == TaskStatus.RUNNING
+    }.sortedBy { it.taskStatus != TaskStatus.WAITING_APPROVAL }
+    val visibleSessions = if (history == null) sessions else page?.sessions.orEmpty()
+    // Only the displayed page is composed; the owner snapshot is used solely to gate deletion.
+    val deleteAvailableIds = remember(sessions, visibleSessions) {
+        val visibleIds = visibleSessions.mapTo(mutableSetOf()) { it.id }
+        sessions.asSequence().map { it.id }.filter(visibleIds::contains).toSet()
+    }
     // Agent 快捷是抽屉自己的二级页：右翼共享的 WingMenuPage 只有根/模型/会话三档。
     // 层级判据仍然只有一个（在根页 / 在子页），所以这里用布尔表达，不另立第三套状态机。
     var quickPageOpen by remember { mutableStateOf(false) }
+    var artifactsOpen by remember { mutableStateOf(false) }
+    val rootState = rememberTransformingLazyColumnState()
+    if (artifactsOpen) {
+        WearMaterialTheme {
+            Box(Modifier.fillMaxSize().background(Wear.Palette.Bg)) {
+                com.example.myapplication.presentation.ui.settings.OwnerArtifactsPage { artifactsOpen = false }
+            }
+            BackHandler { artifactsOpen = false }
+        }
+        return
+    }
 
     WearMaterialTheme {
         val motionScheme = MaterialTheme.motionScheme
@@ -221,6 +256,7 @@ fun SessionDrawer(
             } else if (atRoot) {
                 onClose()
             } else {
+                if (menu.page == WingMenuPage.Session) onLeaveHistory()
                 menu = WingMenuHierarchy.back(menu)
             }
         }
@@ -295,6 +331,7 @@ fun SessionDrawer(
                                 .graphicsLayer { alpha = currentMorph().contentAlpha }
                         ) {
                             DrawerPageList(
+                                rootState = rootState,
                                 page = menu.page,
                                 quickPageOpen = quickPageOpen,
                                 onBack = onBack,
@@ -303,7 +340,7 @@ fun SessionDrawer(
                                     if (showRoot) {
                                         SettingsRowFrame(index = 0, motion = motion, playEnter = false) {
                                             SettingsGroupLabel(
-                                                stringResource(R.string.ui_drawer_title),
+                                                stringResource(if (liveTasks.isEmpty()) R.string.ui_drawer_title else R.string.ui_live_tasks),
                                                 alignment = Alignment.Center,
                                             )
                                         }
@@ -478,11 +515,61 @@ fun SessionDrawer(
                                     }
 
                                     !showRoot && menu.page == WingMenuPage.Session -> {
+                                        // Keep navigation at fixed keys/positions while replacing the page.
+                                        if (history != null) {
+                                            if (onHistoryQuery != null) item(key = "history_search") {
+                                                SettingsRowFrame(index = 1, motion = motion, playEnter = false) {
+                                                    BasicTextField(
+                                                        value = history.query,
+                                                        onValueChange = onHistoryQuery,
+                                                        modifier = Modifier.fillMaxWidth().padding(Wear.Space.Sm),
+                                                        singleLine = true,
+                                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                            color = MaterialTheme.colorScheme.onSurface),
+                                                        decorationBox = { field ->
+                                                            Box {
+                                                                if (history.query.isEmpty()) androidx.wear.compose.material3.Text(
+                                                                    stringResource(R.string.ui_history_search_title),
+                                                                    style = MaterialTheme.typography.bodySmall)
+                                                                field()
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                            if (onHistoryQuery != null && history.query.isNotBlank()) item(key = "history_search_clear") {
+                                                SettingsNavRow(title = stringResource(R.string.ui_history_search_clear),
+                                                    value = "", onClick = { onHistoryQuery("") })
+                                            }
+                                            item(key = "history_next") {
+                                                SettingsRowFrame(index = 1, motion = motion, playEnter = false) {
+                                                    val next = page?.nextOffset
+                                                    SettingsNavRow(
+                                                        title = stringResource(R.string.ui_history_next),
+                                                        value = "",
+                                                        enabled = next != null,
+                                                        onClick = { next?.let(onHistoryPage) },
+                                                    )
+                                                }
+                                            }
+                                            item(key = "history_previous") {
+                                                SettingsRowFrame(index = 2, motion = motion, playEnter = false) {
+                                                    val previous = page?.previousOffset
+                                                    SettingsNavRow(
+                                                        title = stringResource(R.string.ui_history_previous),
+                                                        value = "",
+                                                        enabled = previous != null,
+                                                        onClick = { previous?.let(onHistoryPage) },
+                                                    )
+                                                }
+                                            }
+                                        }
                                         item(key = "session_compact") {
                                             SettingsRowFrame(index = 1, motion = motion, playEnter = false) {
                                                 SettingsNavRow(
                                                     title = stringResource(R.string.ui_drawer_compact_now),
                                                     value = "",
+                                                    enabled = !historyReadOnly,
                                                     onClick = {
                                                         context.vibrateTick()
                                                         onCompactNow()
@@ -495,6 +582,7 @@ fun SessionDrawer(
                                                 SettingsNavRow(
                                                     title = stringResource(R.string.ui_drawer_new_chat),
                                                     value = "",
+                                                    enabled = !historyReadOnly,
                                                     onClick = {
                                                         context.vibrateTick()
                                                         onCreateSession()
@@ -502,17 +590,67 @@ fun SessionDrawer(
                                                 )
                                             }
                                         }
+                                        if (history != null) {
+                                            if (history.loading) item(key = "history_loading") {
+                                                SettingsInfoRow(
+                                                    title = stringResource(R.string.ui_history_loading), value = "",
+                                                )
+                                            }
+                                            if (history.pageFailed) item(key = "history_retry") {
+                                                SettingsNavRow(
+                                                    title = stringResource(R.string.ui_history_page_failed),
+                                                    value = stringResource(R.string.ui_history_retry),
+                                                    onClick = { onHistoryPage(history.requestedOffset) },
+                                                )
+                                            }
+                                            if (history.selectionFailed) item(key = "history_open_failed") {
+                                                SettingsInfoRow(
+                                                    title = stringResource(R.string.ui_history_open_failed),
+                                                    subtitle = stringResource(R.string.ui_history_open_retry),
+                                                )
+                                            }
+                                            if (historyReadOnly) item(key = "history_read_only") {
+                                                SettingsInfoRow(title = stringResource(R.string.ui_history_read_only), value = "")
+                                            } else if (page?.limited == true) item(key = "history_limited") {
+                                                SettingsInfoRow(
+                                                    title = stringResource(R.string.ui_history_limited),
+                                                    subtitle = stringResource(R.string.ui_history_originals_kept),
+                                                )
+                                            }
+                                            if (page != null) {
+                                                if (visibleSessions.isEmpty()) item(key = "history_empty") {
+                                                    SettingsInfoRow(
+                                                        title = stringResource(R.string.ui_history_empty), value = "",
+                                                    )
+                                                } else item(key = "history_range") {
+                                                    SettingsInfoRow(
+                                                        title = stringResource(
+                                                            R.string.ui_history_range,
+                                                            page.offset + 1,
+                                                            page.offset + visibleSessions.size,
+                                                        ),
+                                                        value = "",
+                                                    )
+                                                }
+                                            }
+                                        }
                                         items(
-                                            count = sessions.size,
-                                            key = { idx -> "session_${sessions[idx].id}" }
+                                            count = visibleSessions.size,
+                                            key = { idx -> "session_${visibleSessions[idx].id}" }
                                         ) { idx ->
-                                            val session = sessions[idx]
+                                            val session = visibleSessions[idx]
+                                            val unavailable = page?.isUnavailable(session.id) == true
                                             SettingsRowFrame(index = idx + 3, motion = motion, playEnter = false) {
                                                 SessionRow(
                                                     session = session,
                                                     isSelected = session.id == activeSessionId,
+                                                    unavailable = unavailable,
+                                                    recoveryStatus = page?.recoveryStatus?.get(session.id),
+                                                    opening = session.id == history?.openingId,
                                                     onClick = { onSelectSession(session.id) },
-                                                    onDelete = { onDeleteSession(session.id) }
+                                                    onDelete = if (!historyReadOnly && !unavailable && session.id in deleteAvailableIds) {
+                                                        { onDeleteSession(session.id) }
+                                                    } else null,
                                                 )
                                             }
                                         }
@@ -520,7 +658,7 @@ fun SessionDrawer(
                                         // QuickMenuAndInboxTest 从会话子页一路点到这里，删除等于让用户翻回根页）。
                                         item(key = "session_settings") {
                                             SettingsRowFrame(
-                                                index = sessions.size + 3,
+                                                index = visibleSessions.size + 3,
                                                 motion = motion,
                                                 playEnter = false,
                                             ) {
@@ -538,10 +676,50 @@ fun SessionDrawer(
 
                                     else -> {
                                         // 底部月牙常驻，窄屏只留标题，宽屏把附加信息放在同一行。
+                                        liveTasks.forEachIndexed { index, task ->
+                                            item(key = "live_${task.id}") {
+                                                SettingsRowFrame(index = index + 1, motion = motion, playEnter = false) {
+                                                    val waiting = task.taskStatus == TaskStatus.WAITING_APPROVAL
+                                                    SettingsNavRow(
+                                                        title = task.title,
+                                                        titleMaxLines = 1,
+                                                        value = "",
+                                                        subtitle = stringResource(
+                                                            if (waiting) R.string.ui_live_waiting
+                                                            else taskPhases[task.id] ?: R.string.ui_live_running
+                                                        ),
+                                                        trailing = onStopTask?.let { stop ->
+                                                            {
+                                                                ConfirmDeleteButton(
+                                                                    label = stringResource(R.string.ui_bottom_stop),
+                                                                    color = dangerContentColor(),
+                                                                    onClick = { stop(task.id) },
+                                                                )
+                                                            }
+                                                        },
+                                                        onClick = {
+                                                            context.vibrateTick()
+                                                            onOpenTask(task.id)
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
                                         val rootRows = DrawerRootRow.entries.filter {
                                             it != DrawerRootRow.AgentQuick || preferences != null
                                         }
                                         rootRows.forEachIndexed { index, row ->
+                                            if (row == DrawerRootRow.Settings) {
+                                                item(key = "owner_artifacts") {
+                                                    SettingsRowFrame(index = index + 1, motion = motion, playEnter = false) {
+                                                        SettingsNavRow(
+                                                            title = stringResource(R.string.settings_owner_artifacts),
+                                                            value = "",
+                                                            onClick = { artifactsOpen = true },
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             item(key = "root_${row.name}") {
                                                 SettingsRowFrame(
                                                     index = index + 1,
@@ -562,13 +740,13 @@ fun SessionDrawer(
 
                                                         DrawerRootRow.Sessions -> SettingsNavRow(
                                                             title = stringResource(R.string.ui_drawer_section_sessions),
-                                                            value = if (screenMetrics.rootEntryShowsSubtitle) stringResource(
-                                                                R.string.ui_drawer_sessions_count,
-                                                                sessions.size,
-                                                            ) else "",
+                                                            value = if (screenMetrics.rootEntryShowsSubtitle && history == null) {
+                                                                stringResource(R.string.ui_drawer_sessions_count, sessions.size)
+                                                            } else "",
                                                             onClick = {
                                                                 context.vibrateTick()
                                                                 menu = WingMenuHierarchy.enter(menu, WingMenuPage.Session)
+                                                                onShowHistory()
                                                             },
                                                         )
 
@@ -608,13 +786,13 @@ fun SessionDrawer(
 
 @Composable
 private fun DrawerPageList(
+    rootState: androidx.wear.compose.foundation.lazy.TransformingLazyColumnState,
     page: WingMenuPage,
     quickPageOpen: Boolean,
     onBack: () -> Unit,
     content: TransformingLazyColumnScope.(SilkyMotion, Boolean, State<Float>) -> Unit,
 ) {
     val atRoot = page == WingMenuPage.Root && !quickPageOpen
-    val rootState = rememberTransformingLazyColumnState()
     val compact = rememberScreenMetrics().isCompact
     // 手势宿主不随层级重建。根页右滑时透出真实聊天，子页预览同一份根列表位置。
     SwipeToDismissBox(
@@ -722,12 +900,15 @@ private fun SessionRow(
     session: ChatSession,
     isSelected: Boolean,
     onClick: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: (() -> Unit)?,
+    unavailable: Boolean = false,
+    recoveryStatus: HistoryRecoveryStatus? = null,
+    opening: Boolean = false,
 ) {
     val timeStr = remember(session.createdAt) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(session.createdAt))
     }
-    var confirmingDelete by remember(session.id) { mutableStateOf(false) }
+    var confirmingDelete by remember(session.id, onDelete != null, opening, unavailable) { mutableStateOf(false) }
 
     LaunchedEffect(session.id, confirmingDelete) {
         if (confirmingDelete) {
@@ -746,9 +927,17 @@ private fun SessionRow(
     // 与设置页同一条行原语（胶囊 / 行高 / 内边距全取 SettingsLayout），只把删除确认塞进 trailing
     SettingsNavRow(
         title = if (confirmingDelete) stringResource(R.string.ui_drawer_delete_confirm) else session.title,
-        value = if (confirmingDelete) "" else timeStr,
+        value = if (confirmingDelete || unavailable || opening) "" else timeStr,
+        subtitle = when {
+            opening -> stringResource(R.string.ui_history_opening)
+            recoveryStatus == HistoryRecoveryStatus.TOO_LARGE -> stringResource(R.string.ui_history_too_large)
+            recoveryStatus == HistoryRecoveryStatus.DAMAGED -> stringResource(R.string.ui_history_damaged)
+            unavailable -> stringResource(R.string.ui_history_unavailable)
+            recoveryStatus == HistoryRecoveryStatus.BACKUP -> stringResource(R.string.ui_history_backup)
+            else -> null
+        },
         onClick = onClick,
-        enabled = !confirmingDelete,
+        enabled = !confirmingDelete && !unavailable && !opening,
         containerColor = containerColor,
         leading = {
             // 当前会话唯一高亮标记点（6dp）
@@ -770,7 +959,7 @@ private fun SessionRow(
                         color = dangerContentColor(),
                         onClick = {
                             confirmingDelete = false
-                            onDelete()
+                            onDelete?.invoke()
                         }
                     )
                     ConfirmDeleteButton(
@@ -779,7 +968,7 @@ private fun SessionRow(
                         onClick = { confirmingDelete = false }
                     )
                 }
-            } else {
+            } else if (onDelete != null && !opening) {
                 DeleteButton(onClick = { confirmingDelete = true })
             }
         },

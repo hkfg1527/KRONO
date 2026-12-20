@@ -85,12 +85,12 @@ class SettingsM3EMonetRichUiTest {
         assertEquals("非法容器宽退回 0", 0f, PillHeaderMorphMath.titleOffsetX(0f, 80f, 1f), 1e-3f)
     }
 
-    // ---- c) 8/8 分区图标与 Monet 色调角色映射 ----
+    // ---- c) 9/9 分区图标与 Monet 色调角色映射 ----
 
     @Test
-    fun allEightSectionsMapToDistinctNonDefaultIconsAndMonetRoles() {
+    fun allNineSectionsMapToDistinctNonDefaultIconsAndMonetRoles() {
         val sections = SettingsSectionId.entries
-        assertEquals("应包含全部 8 个设置分区", 8, sections.size)
+        assertEquals("应包含全部 9 个设置分区", 9, sections.size)
 
         val specs = sections.map { it to sectionVisualSpec(it) }
         val tonalRoles = setOf(
@@ -108,7 +108,7 @@ class SettingsM3EMonetRichUiTest {
         }
 
         val distinctIcons = specs.map { it.second.icon }.distinct()
-        assertEquals("8 个分区的图标必须互不相同", sections.size, distinctIcons.size)
+        assertEquals("9 个分区的图标必须互不相同", sections.size, distinctIcons.size)
 
         val usedRoles = specs.map { it.second.tonalRole }.toSet()
         assertEquals("PRIMARY/SECONDARY/TERTIARY 三种角色均须被使用", tonalRoles, usedRoles)

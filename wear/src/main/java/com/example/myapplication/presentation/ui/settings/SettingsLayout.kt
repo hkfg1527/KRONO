@@ -28,6 +28,7 @@ import com.example.myapplication.presentation.ui.scroll.rememberListCrownWeight
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -207,7 +208,7 @@ fun SettingsScreenScaffold(
         }
         if (pinned) {
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                list(Modifier.weight(1f))
+                list(Modifier.weight(1f).clipToBounds())
                 SettingsEdgeBackButton(onBack, size = EdgeButtonSize.ExtraSmall)
             }
         } else {

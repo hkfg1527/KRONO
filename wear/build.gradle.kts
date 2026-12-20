@@ -18,7 +18,19 @@ val keystoreProperties = Properties().apply {
 val releaseKeystoreFile = keystoreProperties.getProperty("storeFile")?.let { rootProject.file(it) }
 val hasReleaseSigning = releaseKeystoreFile != null && releaseKeystoreFile.exists()
 
+// Default APK stays Kotlin-only. Local opt-in requires Android NDK 28.2 and CMake 3.22.1.
+val withNativePty = providers.gradleProperty("kronoNativePty").orNull == "true"
+
 android {
+    if (withNativePty) {
+        ndkVersion = "28.2.13676358"
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
+        }
+    }
     namespace = "com.example.myapplication"
     compileSdk {
         version = release(37)
@@ -26,8 +38,13 @@ android {
 
     // 实验包：-PcompatMinSdk=30 出给非 Wear OS / API 30 手表试装；默认仍是 33 的主包
     val compatMinSdk = providers.gradleProperty("compatMinSdk").orNull?.toIntOrNull()
+    // API 30 的 Robolectric 无法加载默认 minSdk 33 的资源包。
+    if (compatMinSdk == 30) {
+        sourceSets.getByName("test").kotlin.directories.add("src/testAndroid11/java")
+    }
 
     defaultConfig {
+        if (withNativePty) ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
         applicationId = "dev.ghr.wristagent"
         minSdk = compatMinSdk ?: 33
         targetSdk = 37
@@ -95,6 +112,7 @@ android {
             providers.gradleProperty("robolectricDepsDir").getOrElse("D:/gradle-home/robolectric-deps")
         )
         unitTests.all { test ->
+            test.systemProperty("krono.compatMinSdk", compatMinSdk?.toString().orEmpty())
             if (robolectricDeps.isDirectory) {
                 test.systemProperty("robolectric.offline", "true")
                 test.systemProperty("robolectric.dependency.dir", robolectricDeps.absolutePath)

@@ -230,13 +230,21 @@ private fun primarySummary(summary: String?): String? {
     return first?.takeIf { it.isNotEmpty() } ?: summary?.trim()?.takeIf { it.isNotEmpty() }
 }
 
+private fun unconfirmed(summary: String?) = summary.isNullOrBlank() ||
+    summary.startsWith("结果未确认") || summary.startsWith("工具已中止等待，结果未确认") ||
+    summary == "权限规则直接放行" || summary == "命中已记住命令，跳过审批"
+
 private fun toolStatusColor(toolCall: ConversationBlock.ToolCall, accent: Color): Color {
     val summary = toolCall.resultSummary
     return when {
         toolCall.isExecuting -> accent
-        summary == null -> accent
+        unconfirmed(summary) -> Wear.Palette.Warning
+        summary == null -> Wear.Palette.Warning
+        summary.startsWith("已拒绝") || summary.startsWith("未执行") ||
+            summary.contains("已被主人拒绝") || summary.contains("已被权限规则拒绝") ||
+            summary.contains("已被安全护栏拦截") -> Wear.Palette.Warning
         toolFailureKeywords.any { summary.contains(it, ignoreCase = true) } -> Wear.Palette.Danger
-        else -> Wear.Palette.Success
+        else -> accent
     }
 }
 
@@ -315,7 +323,7 @@ fun SpringColoredToolPill(
 
                 // 胶囊标题写明"调用哪个工具"：工具名与设置页里的工具项同一个名字
                 BasicText(
-                    text = stringResource(R.string.ui_tool_call_name, meta.toolName),
+                    text = meta.displayNameRes?.let { stringResource(it) } ?: meta.toolName,
                     modifier = Modifier.weight(1f, fill = false),
                     style = Wear.TextCaption.copy(color = Wear.Palette.TextPrimary),
                     maxLines = 1,
@@ -327,7 +335,8 @@ fun SpringColoredToolPill(
                 val summaryLabel = if (isExecuting) {
                     stringResource(R.string.ui_tool_running)
                 } else {
-                    primarySummary(toolCall.resultSummary) ?: stringResource(R.string.ui_tool_executed)
+                    if (unconfirmed(toolCall.resultSummary)) stringResource(R.string.ui_receipt_unknown)
+                    else primarySummary(toolCall.resultSummary).orEmpty()
                 }
                 BasicText(
                     text = "· $summaryLabel",
@@ -378,7 +387,13 @@ fun SpringColoredToolPill(
                         style = Wear.TextMono,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (toolCall.resultSummary != null) {
+                    if (!isExecuting && unconfirmed(toolCall.resultSummary)) {
+                        BasicText(
+                            text = stringResource(R.string.ui_receipt_check),
+                            style = Wear.TextCaption.copy(color = Wear.Palette.Warning)
+                        )
+                    }
+                    if (!isExecuting && !toolCall.resultSummary.isNullOrBlank()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()

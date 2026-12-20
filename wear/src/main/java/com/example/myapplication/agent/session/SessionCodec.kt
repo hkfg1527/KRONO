@@ -1,192 +1,212 @@
 package com.example.myapplication.agent.session
 
+import com.example.myapplication.agent.AgentRole
 import com.example.myapplication.agent.ChatMessage
 import com.example.myapplication.agent.ChatSession
+import com.example.myapplication.agent.TaskStatus
+import com.example.myapplication.agent.ToolCall
 import com.example.myapplication.agent.contract.ConversationBlock
 import java.util.Base64
 import java.util.UUID
 
-/** 一次落盘快照：全部会话 + 当前会话 id。 */
-data class SessionSnapshot(val sessions: List<ChatSession>, val activeSessionId: String)
+data class SessionSnapshot(val sessions: List<ChatSession>, val activeSessionId: String,
+    val imagesLimited: Boolean = false)
 
-/**
- * 会话的纯文本编解码。
- *
- * 用"行 + 制表符分隔 + base64 负载"而不是 JSON：base64 一劳永逸地消灭了换行、制表符、引号、
- * 表情符号带来的转义问题，且不依赖 android 的 org.json —— 于是往返可以在 JVM 单测里被钉死。
- *
- * 只存能重建对话的东西：会话元数据、文本气泡、文本轮次。
- * 工具调用与工具结果是执行细节，恢复时不重放（历史里只保留人机对话，模型照样接得上）。
- */
+/** v3 沿用逐行编码，所有自由文本先转 Base64。保留 v1、v2 的读取能力。 */
+internal class SessionSnapshotLimitException : java.io.IOException("Session snapshot storage limit exceeded")
+
 internal object SessionCodec {
-
-    private const val VERSION_V1 = "v1"
-    private const val VERSION = "v2"
-    private const val SESSION = "S"
-    private const val HISTORY = "H"
-    private const val BLOCK = "B"
-    private const val ACTIVE = "A"
-
-    /** 持久化快照内允许携带的图片总字符预算（超出时保留计数占位、剥离 base64 正文防超限/OOM）。 */
+    private const val VERSION = "v3"
+    private const val NONE = "-"
     internal const val MAX_PERSISTED_IMAGE_CHARS = 512 * 1024
 
     fun encode(
         sessions: List<ChatSession>,
         activeSessionId: String,
-        maxImageChars: Int = MAX_PERSISTED_IMAGE_CHARS
-    ): String {
-        val keptImagesByKey = allocateImageBudget(sessions, maxImageChars)
-        val out = StringBuilder()
-        out.append(VERSION).append('\n')
-        sessions.forEachIndexed { sIdx, session ->
-            out.append(SESSION).append('\t')
-                .append(session.id).append('\t')
-                .append(session.createdAt).append('\t')
-                .append(encodeText(session.title)).append('\n')
-            session.history.forEachIndexed { mIdx, message ->
-                if (!isPersistableMessage(message)) return@forEachIndexed
-                val content = message.content.orEmpty()
-                val imageCount = maxOf(message.imageCount, message.imageDataUrls.size)
-                val keptImages = keptImagesByKey[sIdx to mIdx].orEmpty()
-                val reasoning = message.reasoningContent?.takeIf { it.isNotEmpty() }.orEmpty()
-                val encodedImages = keptImages.joinToString(",") { encodeText(it) }
-                out.append(HISTORY).append('\t')
-                    .append(message.role).append('\t')
-                    .append(encodeText(content)).append('\t')
-                    .append(imageCount).append('\t')
-                    .append(if (reasoning.isEmpty()) "" else encodeText(reasoning)).append('\t')
-                    .append(encodedImages).append('\n')
+        maxImageChars: Int = MAX_PERSISTED_IMAGE_CHARS,
+        maxEncodedBytes: Int = Int.MAX_VALUE,
+    ): String = Encoder(maxEncodedBytes).apply {
+        row(VERSION)
+        limitImages(sessions, maxImageChars).forEach { session ->
+            row("S", text(session.id), session.createdAt, text(session.title), session.taskStatus.name)
+            // 只收紧邻调用且 ID 匹配的回执。尚未执行的调用原样保留，不能伪造完成记录。
+            val pending = mutableSetOf<String>()
+            session.history.forEach message@{ message ->
+                if (message.role == AgentRole.TOOL) {
+                    if (!pending.remove(message.toolCallId ?: return@message)) return@message
+                } else {
+                    pending.clear()
+                    if (message.role == AgentRole.ASSISTANT) {
+                        message.toolCalls?.forEach { if (it.id.isNotBlank()) pending.add(it.id) }
+                    }
+                }
+                val calls = message.toolCalls?.joinToString(",") {
+                    text(it.id) + ":" + text(it.name) + ":" + text(it.arguments)
+                }
+                row(
+                    "H", message.role, text(message.content), maxOf(message.imageCount, message.imageDataUrls.size),
+                    text(message.reasoningContent), message.imageDataUrls.joinToString(",") { text(it) },
+                    calls ?: NONE, text(message.toolCallId), text(message.name), message.promptTokens,
+                    message.completionTokens, text(message.finishReason), message.toolError
+                )
             }
             session.conversationBlocks.forEach { block ->
-                if (block is ConversationBlock.Text) {
-                    out.append(BLOCK).append('\t')
-                        .append(if (block.isUser) "u" else "a").append('\t')
-                        .append(encodeText(block.content)).append('\t')
-                        .append(block.imageCount).append('\n')
+                when (block) {
+                    is ConversationBlock.Text -> row(
+                        "B", if (block.isUser) "u" else "a", text(block.content), block.imageCount,
+                        text(block.id), block.isStreaming
+                    )
+                    is ConversationBlock.Thought -> row(
+                        "T", text(block.id), text(block.reasoning), block.durationMs, block.isStreaming, block.startedAtMs
+                    )
+                    is ConversationBlock.ToolCall -> row(
+                        "C", text(block.id), text(block.toolName), text(block.argsJson),
+                        text(block.resultSummary), block.isExecuting
+                    )
                 }
             }
         }
-        out.append(ACTIVE).append('\t').append(activeSessionId).append('\n')
-        return out.toString()
-    }
+        row("A", text(activeSessionId))
+    }.toString()
 
-    private fun isPersistableMessage(message: ChatMessage): Boolean {
-        if (!message.toolCalls.isNullOrEmpty() || message.role == "tool") return false
-        return message.content != null ||
-            message.imageDataUrls.isNotEmpty() ||
-            message.imageCount > 0 ||
-            !message.reasoningContent.isNullOrEmpty()
-    }
-
-    private fun allocateImageBudget(
-        sessions: List<ChatSession>,
-        maxImageChars: Int
-    ): Map<Pair<Int, Int>, List<String>> {
-        var remaining = maxImageChars.coerceAtLeast(0)
-        val kept = HashMap<Pair<Int, Int>, List<String>>()
-        for (sIdx in sessions.indices.reversed()) {
-            val history = sessions[sIdx].history
-            for (mIdx in history.indices.reversed()) {
-                val msg = history[mIdx]
-                if (!isPersistableMessage(msg) || msg.imageDataUrls.isEmpty()) continue
-                val totalChars = msg.imageDataUrls.sumOf { it.length }
-                if (totalChars <= remaining) {
-                    kept[sIdx to mIdx] = msg.imageDataUrls
-                    remaining -= totalChars
+    /** 多任务共享一个总预算。超额的旧图片只保留计数，文本和原始内存对象不变。 */
+    fun limitImages(sessions: List<ChatSession>, maxChars: Int): List<ChatSession> {
+        var remaining = maxChars.coerceAtLeast(0)
+        val limited = sessions.toMutableList()
+        for (i in sessions.indices.reversed()) {
+            val session = sessions[i]
+            var changed: MutableList<ChatMessage>? = null
+            for (j in session.history.indices.reversed()) {
+                val message = session.history[j]
+                val size = message.imageDataUrls.sumOf { it.length.toLong() }
+                if (size <= remaining) {
+                    remaining -= size.toInt()
+                } else {
+                    if (changed == null) changed = session.history.toMutableList()
+                    changed[j] = message.copy(
+                        imageDataUrls = emptyList(), imageCount = maxOf(message.imageCount, message.imageDataUrls.size)
+                    )
                 }
             }
+            if (changed != null) limited[i] = session.copy(history = changed)
         }
-        return kept
+        return limited
     }
 
-    fun decode(text: String): SessionSnapshot? {
-        val lines = text.lineSequence().filter { it.isNotBlank() }.toList()
-        if (lines.isEmpty()) return null
-        val header = lines.first().trim()
-        if (header != VERSION_V1 && header != VERSION) return null
+    fun decode(raw: String): SessionSnapshot? {
+        return try {
+            val lines = raw.lineSequence().filter { it.isNotBlank() }.iterator()
+            if (!lines.hasNext()) return null
+            val header = lines.next().trim()
+            if (header !in setOf("v1", "v2", VERSION)) return null
+            val current = header == VERSION
+            val sessions = mutableListOf<ChatSession>()
+            var active: String? = null
+            var history = mutableListOf<ChatMessage>()
+            var blocks = mutableListOf<ConversationBlock>()
+            for (line in lines) {
+                val p = line.split('\t')
+                when (p[0]) {
+                    "S" -> {
+                        history = mutableListOf()
+                        blocks = mutableListOf()
+                        val taskStatus = if (current) {
+                            val encodedStatus = p.getOrNull(4)
+                            if (encodedStatus == null) TaskStatus.IDLE
+                            else TaskStatus.entries.firstOrNull { it.name == encodedStatus } ?: return null
+                        } else TaskStatus.IDLE
+                        sessions += ChatSession(
+                            id = if (current) read(p[1]) else p[1],
+                            createdAt = p[2].toLong(), title = read(p[3]),
+                            history = history, conversationBlocks = blocks, taskStatus = taskStatus
+                        )
+                    }
+                    "H" -> history += decodeMessage(p, current)
+                    "B" -> blocks += ConversationBlock.Text(
+                        id = if (current) read(p[4]) else UUID.nameUUIDFromBytes(
+                            (sessions.last().id + ":" + blocks.size).toByteArray()
+                        ).toString(),
+                        content = read(p[2]), isUser = p[1] == "u",
+                        imageCount = p.getOrNull(3)?.toIntOrNull() ?: 0,
+                        isStreaming = current && p[5].toBooleanStrict()
+                    )
+                    "T" -> blocks += ConversationBlock.Thought(
+                        read(p[1]), read(p[2]), p[3].toLong(), p[4].toBooleanStrict(), p[5].toLong()
+                    )
+                    "C" -> blocks += ConversationBlock.ToolCall(
+                        read(p[1]), read(p[2]), read(p[3]), optional(p[4]), p[5].toBooleanStrict()
+                    )
+                    "A" -> active = if (current) read(p[1]) else p[1]
+                    else -> if (current) return null
+                }
+            }
+            if (sessions.isEmpty() || current && active == null) return null
+            SessionSnapshot(sessions, sessions.firstOrNull { it.id == active }?.id ?: sessions.first().id)
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: IndexOutOfBoundsException) {
+            null
+        } catch (_: NoSuchElementException) {
+            null
+        }
+    }
 
-        data class Draft(
-            val id: String,
-            val createdAt: Long,
-            val title: String,
-            val history: MutableList<ChatMessage> = mutableListOf(),
-            val blocks: MutableList<ConversationBlock.Text> = mutableListOf()
+    private fun decodeMessage(p: List<String>, current: Boolean): ChatMessage {
+        val images = p.getOrNull(5).orEmpty().split(',').filter(String::isNotEmpty).map(::read)
+        val calls = if (!current || p[6] == NONE) null else {
+            p[6].split(',').filter(String::isNotEmpty).map { call ->
+                val fields = call.split(':')
+                ToolCall(read(fields[0]), read(fields[1]), read(fields[2]))
+            }
+        }
+        return ChatMessage(
+            role = p[1], content = optional(p[2]), imageDataUrls = images,
+            imageCount = maxOf(p.getOrNull(3)?.toIntOrNull() ?: 0, images.size),
+            reasoningContent = if (current) optional(p[4]) else p.getOrNull(4)?.takeIf(String::isNotEmpty)?.let(::read),
+            toolCalls = calls, toolCallId = if (current) optional(p[7]) else null,
+            name = if (current) optional(p[8]) else null,
+            promptTokens = if (current) p[9].toInt() else 0,
+            completionTokens = if (current) p[10].toInt() else 0,
+            finishReason = if (current) optional(p[11]) else null,
+            toolError = if (current) p.getOrNull(12)?.toBooleanStrict() ?: false else false
         )
-
-        val drafts = ArrayList<Draft>()
-        var active = ""
-        lines.drop(1).forEach { line ->
-            val parts = line.split('\t')
-            when (parts.firstOrNull()) {
-                SESSION -> {
-                    if (parts.size >= 4) {
-                        drafts += Draft(
-                            id = parts[1],
-                            createdAt = parts[2].toLongOrNull() ?: 0L,
-                            title = decodeText(parts[3])
-                        )
-                    }
-                }
-                HISTORY -> {
-                    val current = drafts.lastOrNull()
-                    if (current != null && parts.size >= 3) {
-                        val content = decodeText(parts[2])
-                        val storedImageCount = parts.getOrNull(3)?.toIntOrNull() ?: 0
-                        val reasoning = parts.getOrNull(4)
-                            ?.takeIf { it.isNotEmpty() }
-                            ?.let { decodeText(it) }
-                            ?.takeIf { it.isNotEmpty() }
-                        val images = parts.getOrNull(5)
-                            ?.takeIf { it.isNotEmpty() }
-                            ?.split(',')
-                            ?.filter { it.isNotEmpty() }
-                            ?.map { decodeText(it) }
-                            ?.filter { it.isNotEmpty() }
-                            ?: emptyList()
-                        current.history += ChatMessage(
-                            role = parts[1],
-                            content = content,
-                            imageDataUrls = images,
-                            reasoningContent = reasoning,
-                            imageCount = maxOf(storedImageCount, images.size)
-                        )
-                    }
-                }
-                BLOCK -> {
-                    val current = drafts.lastOrNull()
-                    if (current != null && parts.size >= 3) {
-                        current.blocks += ConversationBlock.Text(
-                            id = UUID.randomUUID().toString(),
-                            content = decodeText(parts[2]),
-                            isUser = parts[1] == "u",
-                            imageCount = parts.getOrNull(3)?.toIntOrNull() ?: 0
-                        )
-                    }
-                }
-                ACTIVE -> if (parts.size >= 2) active = parts[1]
-            }
-        }
-
-        val sessions = drafts.map { draft ->
-            ChatSession(
-                id = draft.id,
-                title = draft.title,
-                createdAt = draft.createdAt,
-                conversationBlocks = draft.blocks.toList(),
-                history = draft.history.toList()
-            )
-        }
-        if (sessions.isEmpty()) return null
-        val resolved = sessions.firstOrNull { it.id == active }?.id ?: sessions.first().id
-        return SessionSnapshot(sessions, resolved)
     }
 
-    private fun encodeText(raw: String): String =
-        Base64.getEncoder().encodeToString(raw.toByteArray(Charsets.UTF_8))
+    /** Check before each transient UTF-8/Base64 allocation, not after copying a whole snapshot. */
+    private class Encoder(private val maximum: Int) {
+        private val out = StringBuilder()
+        private var written = 0L
+        private var pendingFields = 0L
 
-    private fun decodeText(encoded: String): String = try {
-        String(Base64.getDecoder().decode(encoded), Charsets.UTF_8)
-    } catch (t: Throwable) {
-        ""
+        fun text(value: String?): String {
+            if (value == null) return NONE
+            val available = maximum - written - pendingFields
+            if (value.length > available) throw SessionSnapshotLimitException()
+            val utf8 = value.toByteArray(Charsets.UTF_8)
+            val size = ((utf8.size.toLong() + 2) / 3) * 4
+            if (size > available) throw SessionSnapshotLimitException()
+            pendingFields += size
+            return Base64.getEncoder().encodeToString(utf8)
+        }
+
+        fun row(vararg parts: Any) {
+            // Free-text fields above are already Base64 ASCII. The role field is a wire
+            // token, but count exact Unicode bytes here rather than assume it is ASCII.
+            val fields = parts.map { it.toString() }
+            val size = fields.sumOf {
+                if (it.length > maximum - written) throw SessionSnapshotLimitException()
+                if (it.all { c -> c.code < 128 }) it.length.toLong()
+                else it.toByteArray(Charsets.UTF_8).size.toLong()
+            } + fields.size
+            if (written + size > maximum) throw SessionSnapshotLimitException()
+            fields.joinTo(out, separator = "\t", postfix = "\n")
+            written += size
+            pendingFields = 0
+        }
+
+        override fun toString() = out.toString()
     }
+
+    private fun optional(value: String) = if (value == NONE) null else read(value)
+    private fun read(value: String) = String(Base64.getDecoder().decode(value), Charsets.UTF_8)
 }

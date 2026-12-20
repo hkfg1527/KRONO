@@ -30,6 +30,7 @@
     'ttsSpeechRate', 'ttsVolume', 'ttsQueueMode', 'rotaryGain', 'hapticAmplitude',
     'fontScale', 'accentPreset', 'modelConfigsJson', 'contextWindowTokens',
     'keepLastTurns', 'compactStrategy', 'summaryModel', 'maxAgentSteps',
+    'modelCallBudget', 'modelRepeatLimit', 'modelRunTimeoutSeconds', 'maxConcurrentTasks',
     'toolRulesJson', 'mcpHeadersJson', 'mcpDisabledToolsJson', 'customHeaders', 'proxyUrl', 'promptPresetsJson',
     'activePromptPresetId', 'subagentMaxDepth', 'subagentIdleSpinLimit', 'imageDetail', 'parallelToolCalls',
     'autoExpandThought', 'foldThought', 'followReply', 'bottomBarAutoHideMs', 'clockFormat', 'sessionRetentionDays',
@@ -41,6 +42,9 @@
   var SKIN_WATCH_MAX = 420;
   var SKIN_PHONE_MAX = 900;
   var KNOWN_TOOLS = [
+    'device', 'personal', 'plan', 'reminder', 'monitor', 'root_diagnose', 'time_calc', 'next_alarm', 'calendar_view',
+    'memory_search', 'memory_update', 'memory_forget', 'web_fetch',
+    'fs.read', 'fs.write', 'fs.edit', 'fs.grep', 'fs.glob', 'fs_copy', 'fs_append', 'fs_compare', 'fs_inspect',
     'get_device_status', 'vibrate_device', 'adjust_matrix_density', 'set_system_power_mode',
     'query_time_weather', 'web_search', 'provider_web_search', 'set_alarm', 'start_timer',
     'create_calendar_event', 'remember_fact', 'run_shell', 'define_tool', 'list_tools',
@@ -1717,6 +1721,10 @@
           { id: 'toolApprovalPolicy', type: 'segmented', label: '全局审批策略', hint: '全部确认或不确认会覆盖普通工具的审查等级。建议保留风险确认', keys: ['toolApprovalPolicy'], def: 'RISKY', options: [{ v: 'ALWAYS', t: '全部确认' }, { v: 'RISKY', t: '风险确认' }, { v: 'NEVER', t: '不确认' }], kw: 'toolApprovalPolicy 审批 策略' },
           { id: 'parallelToolCalls', type: 'switch', label: '并行工具调用', hint: '允许模型单轮同时发起多个无依赖工具', keys: ['parallelToolCalls'], def: true, kw: 'parallelToolCalls 并行 工具' },
           { id: 'maxAgentSteps', type: 'slider', label: '单轮最大推理步数', hint: '限制 Agent 单次任务最多连续执行的工具步数', min: 1, max: 100, step: 1, unit: '步', keys: ['maxAgentSteps'], def: 24, kw: 'maxAgentSteps 步数 上限' },
+          { id: 'modelCallBudget', type: 'slider', label: '子模型请求上限', hint: '同一任务的所有子代理共享次数，网络重试也计入', min: 1, max: 32, step: 1, int: true, unit: '次', keys: ['modelCallBudget'], def: 8, kw: 'modelCallBudget 子代理 模型 额度' },
+          { id: 'modelRepeatLimit', type: 'slider', label: '连续相同请求上限', hint: '限制子模型连续发送相同请求的次数，设为 1 时只发一次', min: 1, max: 5, step: 1, int: true, unit: '次', keys: ['modelRepeatLimit'], def: 3, kw: 'modelRepeatLimit 子代理 重复 重试' },
+          { id: 'modelRunTimeoutSeconds', type: 'slider', label: '子代理总时限', hint: '从首次调用子代理起计时，同一任务的后续调用、审批等待和重试共享时限', min: 30, max: 600, step: 30, int: true, unit: '秒', keys: ['modelRunTimeoutSeconds'], def: 120, kw: 'modelRunTimeoutSeconds 子代理 超时' },
+          { id: 'maxConcurrentTasks', type: 'slider', label: '并发任务上限', hint: '等待审批也占用名额。调低上限不会停止已有任务。低内存手表建议保留 1 个', min: 1, max: 3, step: 1, int: true, unit: '个', keys: ['maxConcurrentTasks'], def: 1, kw: 'maxConcurrentTasks 并发 后台 任务' },
           { id: 'idleSpinStopAfter', type: 'slider', label: '空转熔断步数', hint: '连续重复相同调用达到该次数后中断', min: 2, max: 8, step: 1, unit: '次', keys: ['idleSpinStopAfter'], def: 5, kw: 'idleSpinStopAfter 空转 熔断' },
           { id: 'toolResultMaxChars', type: 'slider', label: '工具返回字符上限', hint: '单次工具结果注入上下文的最大长度', min: 500, max: 50000, step: 500, int: true, unit: '字', keys: ['toolResultMaxChars'], def: 8000, kw: 'toolResultMaxChars 工具 结果 上限' },
           { id: 'shellCommandTimeoutMs', type: 'slider', label: 'Shell 默认超时', hint: '特权命令默认超时毫秒数（1000–120000）', min: 1000, max: 120000, step: 1000, int: true, fmt: function (v) { return Math.round(Number(v) / 1000) + 's'; }, keys: ['shellCommandTimeoutMs'], def: 15000, kw: 'shellCommandTimeoutMs 命令 超时' },

@@ -1,6 +1,14 @@
 package com.example.myapplication.presentation.ui.settings
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.example.myapplication.agent.RuntimeDependencies
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.example.myapplication.appearance.SettingsStyle
@@ -22,11 +30,26 @@ fun SettingsHost(
     val context = LocalContext.current
     AppearanceBootstrap.ensure(context)
     val store = remember(context) { SettingsStore(context) }
+    var migrationAvailable by remember(context) { mutableStateOf(false) }
+    LaunchedEffect(context) {
+        migrationAvailable = withContext(Dispatchers.IO) {
+            val owner = coroutineContext
+            try {
+                RuntimeDependencies.from(context).sessions.legacyMigrationPreflight {
+                    owner.ensureActive()
+                    false
+                } != null
+            } catch (_: java.io.IOException) {
+                false
+            }
+        }
+    }
 
     WearMaterialTheme {
         when (WearAppearance.style) {
-            SettingsStyle.TERMINAL -> TerminalSettingsScreen(store = store, onBack = onBack)
-            SettingsStyle.M3E -> M3ESettingsScreen(store = store, onBack = onBack, initialSection = initialSection)
+            SettingsStyle.TERMINAL -> TerminalSettingsScreen(store = store, onBack = onBack, migrationAvailable = migrationAvailable)
+            SettingsStyle.M3E -> M3ESettingsScreen(store = store, onBack = onBack, initialSection = initialSection,
+                migrationAvailable = migrationAvailable)
         }
     }
 }

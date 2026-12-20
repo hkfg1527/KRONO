@@ -46,6 +46,18 @@ import kotlin.math.abs
  */
 @RunWith(RobolectricTestRunner::class)
 class SessionDrawerLayoutTest {
+    @Test
+    @Config(sdk = [35], qualifiers = "zh-rCN-w233dp-h233dp-round-mdpi")
+    fun artifactsOpenFromRootAndExposeBackWithoutScrolling() {
+        showDrawer(preferences())
+        composeRule.onAllNodes(hasScrollAction()).onFirst().performScrollToIndex(4)
+        composeRule.onNodeWithText("任务产物").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("返回").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertFalse(closed)
+        composeRule.onNodeWithText("任务产物").assertIsDisplayed()
+    }
 
     @get:Rule
     val composeRule = createComposeRule()

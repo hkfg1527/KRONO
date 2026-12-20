@@ -3,12 +3,13 @@ package com.example.myapplication.agent
 import com.example.myapplication.agent.mcp.McpClient
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.os.BatteryManager
-import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
+import com.example.myapplication.agent.toolbox.PocketLists
+import com.example.myapplication.agent.toolbox.PageReader
+import com.example.myapplication.agent.toolbox.ReminderReceiver
+import com.example.myapplication.agent.toolbox.WatchTools
+import com.example.myapplication.agent.toolbox.WebSearchService
+import com.example.myapplication.agent.privilege.ShellJobManager
+import com.example.myapplication.agent.privilege.ShellJobStartResult
 import com.example.myapplication.agent.contract.AgentMemory
 import com.example.myapplication.agent.contract.MemoryFactBook
 import com.example.myapplication.agent.contract.SecurityMode
@@ -21,6 +22,19 @@ import com.example.myapplication.agent.tools.WearClockPolicy
 import com.example.myapplication.agent.remote.ConsoleJson
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+import java.util.regex.Pattern
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -45,14 +59,46 @@ enum class ToolPermissionRule {
 class AgentToolRegistry(
     private val context: Context,
     preferences: AgentPreferences? = null,
-    private var shellRunner: PrivilegedCommandRunner? = null
+    private var shellRunner: PrivilegedCommandRunner? = null,
+    private val sharedShellJobManager: ShellJobManager? = null,
+    private val uiHost: AgentToolRegistry? = null
 ) {
+
+    private val shellJobManager by lazy {
+        val manager = sharedShellJobManager ?: ShellJobManager(
+            workspaceRoot = File(context.filesDir, WORKSPACE_DIRECTORY),
+            rootAvailable = {
+                preferences?.rootChannel != RootChannel.OFF &&
+                    (shellRunner as? PrivilegeShellRunner)?.rootAvailable == true
+            },
+            rootExecutor = { command, timeoutMs ->
+                val runner = shellRunner ?: return@ShellJobManager ShellRun(
+                    command = command,
+                    exitCode = -1,
+                    stdout = "",
+                    stderr = "特权执行层尚未接线",
+                    backend = "UNAVAILABLE"
+                )
+                runner.runRoot(command, timeoutMs)
+            },
+        )
+        manager.openSession()
+    }
+
+    internal fun closeShellSession() = shellJobManager.close()
 
     /**
      * 偏好与特权执行器都支持后接：MainActivity 先造注册表再交给调度器，
      * 调度器拿到真实 AgentPreferences 后一次绑上，工具清单与审批链路才完整。
      */
     private var preferences: AgentPreferences? = preferences
+
+    /** Shared metadata-only audit ledger. Standalone registries can bind a test or host-owned store. */
+    private var auditLogStore: AuditLogStore? = null
+
+    fun bindAuditLogStore(value: AuditLogStore) {
+        auditLogStore = value
+    }
 
     fun bindPreferences(value: AgentPreferences) {
         preferences = value
@@ -99,13 +145,16 @@ class AgentToolRegistry(
                 preferences?.wifiOnlyRequests != true ||
                     com.example.myapplication.agent.net.NetworkGate.hasWifiNetwork(context)
             },
-            maxToolPagesSource = { preferences?.mcpMaxToolPages ?: McpClient.MAX_TOOL_PAGES }
+            maxToolPagesSource = { preferences?.mcpMaxToolPages ?: McpClient.MAX_TOOL_PAGES },
+            disabledToolsSource = { parseDisabledMcpTools() }
         )
     }
 
     // 观察外部配置或 UI 变化的回调
-    var onMatrixDensityChange: ((spacingDp: Float) -> Unit)? = null
-    var onPowerModeChange: ((ultraSaving: Boolean) -> Unit)? = null
+    @Volatile var onMatrixDensityChange: ((spacingDp: Float) -> Unit)? = null
+        get() = field ?: uiHost?.onMatrixDensityChange
+    @Volatile var onPowerModeChange: ((ultraSaving: Boolean) -> Unit)? = null
+        get() = field ?: uiHost?.onPowerModeChange
 
     /**
      * 把 intent 交给系统界面（闹钟 / 倒计时）的通道。
@@ -114,107 +163,29 @@ class AgentToolRegistry(
      * 所以由 MainActivity 注入：返回 null = 已派发；返回非 null = 失败原因原文。
      * 不注入时工具回 `ui_unavailable`，而不是假装成功 —— 谎报成功会让模型以为闹钟建好了。
      */
-    var onLaunchIntent: ((Intent) -> String?)? = null
+    @Volatile var onLaunchIntent: ((Intent) -> String?)? = null
+        get() = field ?: uiHost?.onLaunchIntent
 
     /**
      * 获取所有支持导出的工具列表 (符合 OpenAI / LLM JSON Schema)
      */
-    fun getToolDefinitions(): List<ToolDefinition> {
+    fun getToolDefinitions(refreshRemote: Boolean = true): List<ToolDefinition> {
         val all = mutableListOf<ToolDefinition>()
+        all.add(workspaceReadToolDefinition())
+        all.add(workspaceWriteToolDefinition())
+        all.add(workspaceEditToolDefinition())
+        all.add(workspaceGrepToolDefinition())
+        all.add(workspaceGlobToolDefinition())
 
-        if (preferences?.toolDeviceStatusEnabled ?: true) {
-            all.add(
-                ToolDefinition(
-                    name = "get_device_status",
-                    description = "获取智能手表的当前电池电量、充电状态、电池温度与当前硬件工作负载",
-                    parametersSchema = JSONObject().apply {
-                        put("type", "object")
-                        put("properties", JSONObject())
-                        put("required", JSONArray())
-                    }
-                )
-            )
+        val rules = parseToolRules()
+        all.addAll(WatchTools.definitions { enabled(it) && rules[it] != ToolPermissionRule.DENY &&
+            (it != "root_diagnose" || rules[ShellPolicy.TOOL_RUN_SHELL] != ToolPermissionRule.DENY) })
+        // Compatibility metadata for legacy clients. Only device goes to the model.
+        if (enabled("get_device_status")) {
+            all.add(ToolDefinition("get_device_status", "读取电池状态",
+                JSONObject().apply { put("type", "object"); put("properties", JSONObject()) }))
         }
-
-        if (preferences?.toolVibrateEnabled ?: true) {
-            all.add(
-                ToolDefinition(
-                    name = "vibrate_device",
-                    description = "触发手表的线性马达执行触觉振动反馈",
-                    parametersSchema = JSONObject().apply {
-                        put("type", "object")
-                        val props = JSONObject()
-                        val patternProp = JSONObject().apply {
-                            put("type", "string")
-                            put("enum", JSONArray(listOf("short", "double", "alert")))
-                            put("description", "振动模式：short (短脉冲轻快反馈), double (双击确认), alert (醒目长振动)")
-                        }
-                        props.put("pattern", patternProp)
-                        put("properties", props)
-                        put("required", JSONArray(listOf("pattern")))
-                    }
-                )
-            )
-        }
-
-        if (preferences?.toolMatrixDensityEnabled ?: true) {
-            all.add(
-                ToolDefinition(
-                    name = "adjust_matrix_density",
-                    description = "调整手表表盘点阵间距与显示密度",
-                    parametersSchema = JSONObject().apply {
-                        put("type", "object")
-                        val props = JSONObject()
-                        val spacingProp = JSONObject().apply {
-                            put("type", "number")
-                            put("description", "点阵网格间距 (单位 dp，推荐 12.0~20.0)")
-                        }
-                        props.put("spacingDp", spacingProp)
-                        put("properties", props)
-                        put("required", JSONArray(listOf("spacingDp")))
-                    }
-                )
-            )
-        }
-
-        if (preferences?.toolPowerModeEnabled ?: true) {
-            all.add(
-                ToolDefinition(
-                    name = "set_system_power_mode",
-                    description = "设置手表电源模式。可开启或关闭极致省电模式",
-                    parametersSchema = JSONObject().apply {
-                        put("type", "object")
-                        val props = JSONObject()
-                        val ultraProp = JSONObject().apply {
-                            put("type", "boolean")
-                            put("description", "是否开启极致省电模式")
-                        }
-                        props.put("ultraSaving", ultraProp)
-                        put("properties", props)
-                        put("required", JSONArray(listOf("ultraSaving")))
-                    }
-                )
-            )
-        }
-
-        if (preferences?.toolWeatherEnabled ?: true) {
-            all.add(
-                ToolDefinition(
-                    name = "query_time_weather",
-                    description = "查询当前手表本地精准系统时间、星期与当前气象环境",
-                    parametersSchema = JSONObject().apply {
-                        put("type", "object")
-                        val props = JSONObject()
-                        val locProp = JSONObject().apply {
-                            put("type", "string")
-                            put("description", "查询地点，默认为本地表盘位置")
-                        }
-                        props.put("location", locProp)
-                        put("properties", props)
-                    }
-                )
-            )
-        }
+        all.removeAll { !enabled(it.name) }
 
         // 检索工具按两个独立开关裁剪：本地检索与 Provider 托管检索各管各的
         val searches = SearchToolGate.exposedSearches(
@@ -227,7 +198,7 @@ class AgentToolRegistry(
             all.add(
                 ToolDefinition(
                     name = "web_search",
-                    description = "连接互联网实时检索最新资讯、新闻、技术事实与即时答案。返回精炼清洗后的纯文本摘要",
+                    description = "查询 DuckDuckGo 即时答案和相关主题，返回可用来源链接。无摘要时不代表没有相关网页。",
                     parametersSchema = JSONObject().apply {
                         put("type", "object")
                         val props = JSONObject()
@@ -236,6 +207,10 @@ class AgentToolRegistry(
                             put("description", "精确简练的搜索关键词")
                         }
                         props.put("query", queryProp)
+                        props.put("fetch_top", JSONObject().apply {
+                            put("type", "integer")
+                            put("description", "可选，0..2，顺带按公开 HTTPS 安全规则抓取前 N 条去重来源的可读摘要")
+                        })
                         put("properties", props)
                         put("required", JSONArray(listOf("query")))
                     }
@@ -247,8 +222,8 @@ class AgentToolRegistry(
             all.add(
                 ToolDefinition(
                     name = SearchToolGate.TOOL_PROVIDER_SEARCH,
-                    description = "由 Provider 侧托管的联网检索。关闭该开关后本工具不会出现在工具清单里；" +
-                        "当前链路在 Provider 不提供托管检索时用本地检索兜底，回执里的 search_route 会注明实际走法",
+                    description = "Provider 托管检索。当前没有托管端点，仅在允许本地检索时使用本地检索兜底，" +
+                        "否则返回不可用。回执中的 search_route 标明实际路径。",
                     parametersSchema = JSONObject().apply {
                         put("type", "object")
                         val props = JSONObject()
@@ -399,8 +374,8 @@ class AgentToolRegistry(
         // MCP 远端工具：只读缓存，后台刷新；与内置工具重名的一律让位（前缀 mcp_ 兜住来源区分）
         val disabledMcp = parseDisabledMcpTools()
         all.addAll(
-            mcpTools.toolDefinitions(all.map { it.name }.toSet())
-                .filterNot { it.name in disabledMcp }
+            mcpTools.toolDefinitions(all.map { it.name }.toSet(), refreshWhenStale = refreshRemote)
+                .filterNot { mcpTools.isDisabled(it.name, disabledMcp) }
         )
 
         // 子代理：只有专家模式 + 开关打开才整条出现；其余模式下不是灰显，而是根本不在清单里
@@ -412,7 +387,7 @@ class AgentToolRegistry(
         )
 
         // 注册数在这里落盘：每轮构建清单都会刷新，界面读到的永远是最新值。
-        preferences?.registeredToolCount = all.size
+        preferences?.registeredToolCount = all.count { it.name != "get_device_status" }
         return all
     }
 
@@ -460,6 +435,59 @@ class AgentToolRegistry(
         }
     }
 
+    private fun enabled(name: String) = WatchTools.enabled(name, preferences,
+        preferences?.rootChannel != RootChannel.OFF && (shellRunner as? PrivilegeShellRunner)?.rootAvailable == true)
+
+    internal fun policyName(call: ToolCall): String = when (call.name) {
+        "change_matrix_mode" -> "adjust_matrix_density"
+        "device" -> WatchTools.actions[call.parseArgs().optString("action")] ?: "device"
+        else -> WatchTools.wireAliases[call.name] ?: call.name
+    }
+
+    fun resolveToolApproval(call: ToolCall): ToolPermissionRule {
+        val name = policyName(call)
+        val rules = parseToolRules()
+        val group = when (name) {
+            in WatchTools.actions.values -> "device"
+            "root_diagnose" -> ShellPolicy.TOOL_RUN_SHELL
+            else -> name
+        }
+        val aliases = listOf(name, group, call.name, portableName(name))
+        if (!enabled(name) || aliases.any { rules[it] == ToolPermissionRule.DENY }) return ToolPermissionRule.DENY
+        if (mcpTools.isMcpToolName(name) && selfDefinedTool(name) == null &&
+            mcpTools.isDisabled(name, parseDisabledMcpTools())) return ToolPermissionRule.DENY
+        if (name == SearchToolGate.TOOL_PROVIDER_SEARCH &&
+            rules[SearchToolGate.TOOL_LOCAL_SEARCH] == ToolPermissionRule.ASK) return ToolPermissionRule.ASK
+        if (aliases.any { rules[it] == ToolPermissionRule.ASK }) return ToolPermissionRule.ASK
+        if (name == "personal" && call.parseArgs().optString("action") != "list" ||
+            name == "plan" && call.parseArgs().optString("action") == "remove" ||
+            name == "reminder" && call.parseArgs().optString("action") != "list") return ToolPermissionRule.ASK
+        return resolveToolApproval(name, rules = rules)
+    }
+
+    private fun portableName(name: String) = if (name in WatchTools.files) name.replace('.', '_') else name
+
+    internal fun currentModelDefinitions(
+        supportsToolCall: Boolean = true,
+        selectedNames: Set<String>? = null,
+        refreshRemote: Boolean = true,
+    ): List<ToolDefinition> {
+        if (!supportsToolCall) return emptyList()
+        val current = activeDefinitions(baseDefinitions = getToolDefinitions(refreshRemote))
+        // The provider toggle can remain visible in settings, but there is
+        // no independent hosted resolver. Never tell models the fallback works
+        // when local search is disabled or explicitly denied.
+        val hiddenRoutes = if (current.none { it.name == SearchToolGate.TOOL_LOCAL_SEARCH })
+            setOf(SearchToolGate.TOOL_PROVIDER_SEARCH) else emptySet()
+        return modelDefinitions(projectCurrentToolCatalog(current, selectedNames, supportsToolCall, hiddenRoutes))
+    }
+
+    internal fun modelDefinitions(definitions: List<ToolDefinition>): List<ToolDefinition> =
+        definitions.map { tool ->
+            val portable = portableName(tool.name)
+            if (portable == tool.name) tool else tool.copy(name = portable)
+        }
+
     fun activeDefinitions(
         supportsToolCall: Boolean = true,
         disabledTools: Set<String> = parseDisabledMcpTools(),
@@ -468,66 +496,183 @@ class AgentToolRegistry(
         if (!supportsToolCall) return emptyList()
         val rules = parseToolRules()
         return baseDefinitions.filter { def ->
-            def.name !in disabledTools && rules[def.name] != ToolPermissionRule.DENY
+            enabled(def.name) && rules[def.name] != ToolPermissionRule.DENY &&
+                !(mcpTools.isMcpToolName(def.name) && selfDefinedTool(def.name) == null &&
+                    mcpTools.isDisabled(def.name, disabledTools)) &&
+                rules[portableName(def.name)] != ToolPermissionRule.DENY &&
+                (def.name != "root_diagnose" || rules[ShellPolicy.TOOL_RUN_SHELL] != ToolPermissionRule.DENY) &&
+                (def.name != "get_device_status" || baseDefinitions.none { it.name == "device" })
         }
     }
 
     /**
      * 执行指定工具
      */
-    suspend fun executeTool(call: ToolCall): ToolResult {
-        if (resolveToolApproval(call.name) == ToolPermissionRule.DENY) {
-            return ToolResult(
-                toolCallId = call.id,
-                toolName = call.name,
-                output = "{\"status\":\"rejected\",\"error_type\":\"tool_denied\",\"message\":\"工具 ${call.name} 已被权限规则禁用\"}",
-                isError = true
-            )
+    suspend fun executeTool(call: ToolCall): ToolResult = executeCheckedTool(call, null)
+
+    internal fun preparedToolPolicy(call: ToolCall): LiveToolPolicyStamp {
+        val name = policyName(call)
+        val shell = shellCommandOf(call)
+        val remote = mcpTools.isMcpToolName(name) && selfDefinedTool(name) == null
+        val requiresDurableAudit = remote || shell != null || requiresApprovalAlways(name) ||
+            name in setOf("root_diagnose", "web_fetch", "web_search", SearchToolGate.TOOL_PROVIDER_SEARCH)
+        fun stamp(value: String): String {
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+            return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(hash)
         }
-        // 调用账本：只记名字，不记参数；大卡片档的「已调用 / 已注册」圆环读它。
-        preferences?.recordToolCall(call.name)
-        // MCP 远端工具走独立分支：失败已经被翻译成结构化回执，不经过内置工具这条链路。
-        // 同名的自写工具优先：define_tool 允许 mcp_ 开头的名字，注册表里已有它就按已有处理。
-        if (mcpTools.isMcpToolName(call.name) && selfDefinedTool(call.name) == null) {
-            return mcpTools.toolResult(call.id, call.name, call.arguments)
-        }
-        return try {
-            val args = call.parseArgs()
-            val resultJson = when (call.name) {
-                "get_device_status" -> executeGetDeviceStatus()
-                "vibrate_device" -> executeVibrate(args.optString("pattern", "short"))
-                "adjust_matrix_density", "change_matrix_mode" -> executeChangeMatrix(
-                    args.optDouble("spacingDp", 16.0).toFloat()
-                )
-                "set_system_power_mode" -> executeSetPowerMode(args.optBoolean("ultraSaving", true))
-                "query_time_weather" -> executeQueryTimeWeather(args.optString("location", "本地"))
-                "web_search" -> executeWebSearch(args.optString("query", ""))
-                SearchToolGate.TOOL_PROVIDER_SEARCH -> executeProviderWebSearch(args.optString("query", ""))
-                WearClockPolicy.TOOL_SET_ALARM -> executeSetAlarm(args)
-                CalendarPolicy.TOOL_CREATE_EVENT -> executeCreateCalendarEvent(args)
-                WearClockPolicy.TOOL_START_TIMER -> executeStartTimer(args)
-                ShellPolicy.TOOL_REMEMBER_FACT -> executeRememberFact(args)
-                ShellPolicy.TOOL_RUN_SHELL -> executeRunShell(args)
-                ShellPolicy.TOOL_DEFINE_TOOL -> executeDefineTool(args)
-                ShellPolicy.TOOL_LIST_TOOLS -> executeListTools()
-                ShellPolicy.TOOL_REMOVE_TOOL -> executeRemoveTool(args)
-                SubAgentPolicy.TOOL_NAME -> executeRunSubAgent(args)
-                else -> {
-                    val selfTool = selfDefinedTool(call.name)
-                    if (selfTool != null) {
-                        executeSelfDefinedTool(selfTool, args)
-                    } else {
-                        errorJson("unknown_tool", "未注册的工具函数: ${call.name}")
-                    }
+        val settings = preferences?.let {
+            buildList {
+                addAll(listOf(it.securityMode.name, it.toolApprovalPolicy.name, it.rootChannel.name,
+                    it.sandboxLevel.name, it.cliExtensionEnabled.toString(), it.pythonExtensionEnabled.toString()))
+                if (remote) addAll(listOf(stamp(it.mcpEndpoint), stamp(it.mcpHeadersJson)))
+                if (name in setOf("web_fetch", "web_search", SearchToolGate.TOOL_PROVIDER_SEARCH)) {
+                    addAll(listOf(it.toolWebSearchEnabled.toString(), it.providerManagedSearchEnabled.toString(),
+                        stamp(it.baseUrl), it.modelName))
                 }
             }
-            val resultStatus = resultJson.optString("status", "")
-            ToolResult(
-                toolCallId = call.id,
-                toolName = call.name,
-                output = resultJson.toString(),
-                isError = resultStatus == "error" || resultStatus == "http_error" || resultStatus == "rejected"
-            )
+        }.orEmpty()
+        val identity = shell?.let(::stamp).orEmpty()
+        return LiveToolPolicyStamp(resolveToolApproval(call).name,
+            if (remote) "$name:mcp" else name, identity, settings, requiresDurableAudit,
+            memoryWriteEpoch = if (name == ShellPolicy.TOOL_REMEMBER_FACT) memory?.writeEpoch() else null)
+    }
+
+    internal suspend fun executePreparedTool(call: ToolCall, prepared: LiveToolPolicyStamp): ToolResult =
+        executeCheckedTool(call, prepared)
+
+    private class LiveAdmissionChanged(val reason: String) : IllegalStateException(reason)
+
+    private suspend fun executeCheckedTool(call: ToolCall, prepared: LiveToolPolicyStamp?): ToolResult {
+        // Legacy direct callers still get a fresh starting policy. A standalone
+        // diagnostic/test registry without a sink retains its no-audit contract;
+        // dispatchers and compatibility calls with a bound sink fail closed.
+        val captured = prepared ?: preparedToolPolicy(call)
+        val bareCompatibility = prepared == null && auditLogStore == null
+        fun executeRememberFact(args: JSONObject) =
+            this@AgentToolRegistry.executeRememberFact(args, captured.memoryWriteEpoch)
+        suspend fun reject(code: String): ToolResult {
+            appendToolAudit(call, AuditOutcome.DENIED)
+            val message = when (code) {
+                "tool_arguments_incomplete" -> "工具参数不完整或文字编码无效，没有执行该操作。"
+                "tool_audit_unavailable" -> "审计记录未保存，工具没有执行。请检查存储空间。"
+                "tool_permission_changed" -> "准备操作期间权限已变化，工具没有执行。请核对权限后重新发起。"
+                else -> "工具已被权限规则禁用。"
+            }
+            return ToolResult(call.id, call.name, errorJson(code, message).toString(), isError = true)
+        }
+        if (!hasCompleteToolArguments(call)) return reject("tool_arguments_incomplete")
+        liveToolRefusal(captured, preparedToolPolicy(call))?.let { return reject(it) }
+        val auditOk = if (bareCompatibility) null else appendToolAudit(call, AuditOutcome.STARTED)
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        // The durable append suspends and may have raced a permission change.
+        liveToolRefusal(captured, preparedToolPolicy(call), auditOk)?.let { return reject(it) }
+        // MCP 远端工具走独立分支：失败已经被翻译成结构化回执，不经过内置工具这条链路。
+        // 同名的自写工具优先：define_tool 允许 mcp_ 开头的名字，注册表里已有它就按已有处理。
+        val result = try {
+            BoundedToolReceiptRunner.shared.await(ToolOutputPolicy.DEFAULT_RECEIPT_DEADLINE_MS) {
+                // A scheduled slot is not permission; check again on the actual dispatch thread.
+                liveToolRefusal(captured, preparedToolPolicy(call), auditOk)?.let { throw LiveAdmissionChanged(it) }
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                // Write only the local name after the live admission gates.
+                preferences?.recordToolCall(call.name)
+                if (mcpTools.isMcpToolName(call.name) && selfDefinedTool(call.name) == null) {
+                    mcpTools.toolResult(call.id, call.name, call.arguments)
+                } else {
+                    val args = call.parseArgs()
+                    val resultJson = when (WatchTools.wireAliases[call.name] ?: call.name) {
+                        "device", "get_device_status", "vibrate_device", "adjust_matrix_density",
+                        "change_matrix_mode", "set_system_power_mode", "query_time_weather" ->
+                            executeDevice(policyName(call), args)
+                        "time_calc" -> WatchTools.date(args)
+                        "personal", "plan" -> withContext(Dispatchers.IO) {
+                            PocketLists.execute(context, call.name == "plan", args)
+                        }
+                        "reminder" -> withContext(Dispatchers.IO) { executeReminder(args) }
+                        "monitor" -> withContext(Dispatchers.IO) { WatchTools.monitor(context) }
+                        "root_diagnose" -> {
+                            val command = shellCommandOf(call) ?: error("未知诊断项")
+                            executeRunShell(JSONObject().put("command", command).put("requireRoot", true))
+                        }
+                        "fs_inspect", "fs_copy", "fs_compare", "fs_append" -> withContext(Dispatchers.IO) {
+                            synchronized(workspaceLock) { workspaceOperation(call.name, args) }
+                        }
+                        "web_fetch" -> withContext(Dispatchers.IO) { PageReader.fetch(context, preferences, args) }
+                        "web_search" -> executeWebSearch(args.optString("query", ""), args.optInt("fetch_top", 0))
+                        "next_alarm" -> {
+                            val manager = context.getSystemService(android.app.AlarmManager::class.java)
+                                ?: error("无法访问系统闹钟")
+                            val alarm = manager.nextAlarmClock
+                            JSONObject().put("status", "success").put("scheduled", alarm != null)
+                                .put("trigger_ms", alarm?.triggerTime ?: JSONObject.NULL)
+                                .put("summary", alarm?.let {
+                                    java.time.Instant.ofEpochMilli(it.triggerTime).atZone(java.time.ZoneId.systemDefault()).toString()
+                                } ?: "系统未报告下一次闹钟")
+                        }
+                        "calendar_view" -> {
+                            val date = if (args.has("date")) java.time.LocalDate.parse(args.getString("date"))
+                                else java.time.LocalDate.now()
+                            val ms = date.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                            val uri = android.provider.CalendarContract.CONTENT_URI.buildUpon()
+                                .appendPath("time").appendPath(ms.toString()).build()
+                            val dated = Intent(Intent.ACTION_VIEW, uri)
+                            val supportsDate = dated.resolveActivity(context.packageManager) != null
+                            val intent = if (supportsDate) dated else
+                                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALENDAR)
+                            dispatchClockIntent(intent, "calendar_app_unavailable", "没有可用的日历应用") { target ->
+                                val summary = if (supportsDate) "已请求查看 $date 的日历"
+                                    else "已请求打开日历首页，请手动选择 $date"
+                                JSONObject().put("status", "requested").put("target_package", target)
+                                    .put("date_requested", supportsDate).put("date", date.toString())
+                                    .put("summary", summary).put("verified", false)
+                            }
+                        }
+                        "memory_search", "memory_update", "memory_forget" -> memoryOperation(call.name, args)
+                        SearchToolGate.TOOL_PROVIDER_SEARCH -> executeProviderWebSearch(
+                            args.optString("query", ""),
+                            args.optInt("fetch_top", 0)
+                        )
+                        WearClockPolicy.TOOL_SET_ALARM -> executeSetAlarm(args)
+                        CalendarPolicy.TOOL_CREATE_EVENT -> executeCreateCalendarEvent(args)
+                        WearClockPolicy.TOOL_START_TIMER -> executeStartTimer(args)
+                        ShellPolicy.TOOL_REMEMBER_FACT -> executeRememberFact(args)
+                        ShellPolicy.TOOL_RUN_SHELL -> executeRunShell(args)
+                        TOOL_FS_READ -> executeWorkspaceRead(args)
+                        TOOL_FS_WRITE -> synchronized(workspaceLock) { executeWorkspaceWrite(args) }
+                        TOOL_FS_EDIT -> synchronized(workspaceLock) { executeWorkspaceEdit(args) }
+                        TOOL_FS_GREP -> executeWorkspaceGrep(args)
+                        TOOL_FS_GLOB -> executeWorkspaceGlob(args)
+                        ShellPolicy.TOOL_DEFINE_TOOL -> executeDefineTool(args)
+                        ShellPolicy.TOOL_LIST_TOOLS -> executeListTools()
+                        ShellPolicy.TOOL_REMOVE_TOOL -> executeRemoveTool(args)
+                        SubAgentPolicy.TOOL_NAME -> executeRunSubAgent(args)
+                        else -> {
+                            val selfTool = selfDefinedTool(call.name)
+                            if (selfTool != null) {
+                                executeSelfDefinedTool(selfTool, args)
+                            } else {
+                                errorJson("unknown_tool", "未注册的工具函数: ${call.name}")
+                            }
+                        }
+                    }
+                    val resultStatus = resultJson.optString("status", "")
+                    ToolResult(
+                        toolCallId = call.id,
+                        toolName = call.name,
+                        output = resultJson.toString(),
+                        isError = resultStatus == "error" || resultStatus == "http_error" ||
+                            resultStatus == "rejected" || resultStatus == "failed"
+                    )
+                }
+            } ?: ToolResult(call.id, call.name,
+                errorJson("tool_result_unknown", "等待工具回执超时，不能确认结果。请先核对，不要自动重试。").toString(),
+                isError = true)
+        } catch (denied: LiveAdmissionChanged) {
+            return reject(denied.reason)
+        } catch (_: ToolReceiptSlotsBusy) {
+            ToolResult(call.id, call.name, errorJson("tool_receipt_capacity",
+                "工具执行容量已满，这次没有派发。请先核对尚未确认的操作。").toString(), isError = true)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             // 错误回执自己不许再炸：宿主 org.json 退化（单测桩 / 极端裁剪）时 toString() 会返回 null，
             // 那会把"工具执行失败"升级成"调度器抛异常"。兜底成一行纯文本，语义与结构化回执一致。
@@ -545,87 +690,61 @@ class AgentToolRegistry(
                 isError = true
             )
         }
+        val bounded = ToolOutputPolicy.boundedStoredReceipt(result)
+        appendToolAudit(call, if (bounded.isError) AuditOutcome.FAILED else AuditOutcome.SUCCEEDED)
+        return bounded
     }
 
-    private fun executeGetDeviceStatus(): JSONObject {
-        val batteryIntent = context.registerReceiver(
-            null,
-            IntentFilter(Intent.ACTION_BATTERY_CHANGED)
-        )
-        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: 88
-        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: 100
-        val tempRaw = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 330) ?: 330
-        val isCharging = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) == BatteryManager.BATTERY_STATUS_CHARGING
-
-        val batteryPct = if (scale > 0) (level * 100 / scale) else 88
-        val tempCelsius = tempRaw / 10.0
-
-        return JSONObject().apply {
-            put("battery_level_percent", batteryPct)
-            put("is_charging", isCharging)
-            put("battery_temperature_celsius", tempCelsius)
-            put("cpu_load_percent", 4.2)
-            put("status", "optimal")
-            put("summary", "当前电量 ${batteryPct}%，温控 ${tempCelsius}℃ 处于冷态，系统健康状况极佳")
+    /** Audit includes only the tool name, risk, and lifecycle result. */
+    private suspend fun appendToolAudit(call: ToolCall, outcome: AuditOutcome): Boolean {
+        val store = auditLogStore ?: return false
+        val risk = auditRisk(call)
+        return withContext(Dispatchers.IO) {
+            store.append(
+                AuditRecord(
+                    operation = AuditOperation.TOOL_CALL,
+                    toolName = call.name,
+                    risk = risk,
+                    outcome = outcome,
+                )
+            ).isSuccess
         }
     }
 
-    private fun executeVibrate(pattern: String): JSONObject {
-        try {
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                vm?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            }
+    internal suspend fun recordDenial(call: ToolCall) { appendToolAudit(call, AuditOutcome.DENIED) }
 
-            vibrator?.let {
-                if (it.hasVibrator()) {
-                    when (pattern) {
-                        "short" -> {
-                            it.vibrate(VibrationEffect.createOneShot(45, VibrationEffect.DEFAULT_AMPLITUDE))
-                        }
-                        "double" -> {
-                            val timings = longArrayOf(0, 40, 60, 40)
-                            val amps = intArrayOf(0, 200, 0, 200)
-                            it.vibrate(VibrationEffect.createWaveform(timings, amps, -1))
-                        }
-                        "alert" -> {
-                            it.vibrate(VibrationEffect.createOneShot(220, VibrationEffect.DEFAULT_AMPLITUDE))
-                        }
-                        else -> {
-                            it.vibrate(VibrationEffect.createOneShot(50, VibrationEffect.DEFAULT_AMPLITUDE))
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            // 模拟器可能缺少硬件马达，捕获保护
+    private fun auditRisk(call: ToolCall): ShellDanger? {
+        if (call.name == "root_diagnose") return shellCommandOf(call)?.let { ShellPolicy.dangerOf(it) }
+        val shellTool = selfDefinedTool(call.name)
+        if (call.name != ShellPolicy.TOOL_RUN_SHELL && shellTool == null) return null
+        val args = runCatching { call.parseArgs() }.getOrNull() ?: return null
+        val command = if (call.name == ShellPolicy.TOOL_RUN_SHELL) {
+            args.optString("command", "")
+        } else {
+            shellTool?.bind(stringArray(args)).orEmpty()
         }
-        return JSONObject().apply {
-            put("status", "success")
-            put("pattern", pattern)
-            put("message", "线性马达成功产生 ${pattern} 触觉反馈")
-        }
+        return ShellPolicy.dangerOf(command)
     }
 
-    private fun executeChangeMatrix(spacingDp: Float): JSONObject {
-        onMatrixDensityChange?.invoke(spacingDp)
-        return JSONObject().apply {
-            put("status", "success")
-            put("applied_spacing_dp", spacingDp)
-            put("message", "圆形表盘点阵粒子间距已调整为 ${spacingDp}dp，光场密度校准完毕")
+    private fun executeDevice(action: String, args: JSONObject): JSONObject = when (action) {
+        "get_device_status" -> WatchTools.status(context)
+        "query_time_weather" -> executeQueryTimeWeather(args.optString("location", "本地"))
+        "vibrate_device" -> WatchTools.vibrate(context, args.optString("pattern", "short"))
+        "adjust_matrix_density" -> {
+            val spacing = args.getDouble("spacingDp").toFloat()
+            require(spacing in 12f..20f) { "应用点阵间距须在 12 至 20 dp 之间" }
+            val update = onMatrixDensityChange ?: error("当前界面不能调整点阵")
+            update(spacing)
+            JSONObject().put("status", "success").put("scope", "app").put("applied_spacing_dp", spacing)
         }
-    }
-
-    private fun executeSetPowerMode(ultraSaving: Boolean): JSONObject {
-        onPowerModeChange?.invoke(ultraSaving)
-        return JSONObject().apply {
-            put("status", "success")
-            put("ultra_saving_enabled", ultraSaving)
-            put("message", if (ultraSaving) "极致省电模式已开启：后台高耗进程已挂起，设备续航预计延长 +2.8 小时" else "已恢复性能全开模式")
+        "set_system_power_mode" -> {
+            val value = args.opt("ultraSaving") as? Boolean ?: error("缺少应用省电开关值")
+            val update = onPowerModeChange ?: error("当前界面不能修改应用省电偏好")
+            update(value)
+            JSONObject().put("status", "success").put("scope", "app").put("ultra_saving_enabled", value)
+                .put("message", "仅更新应用省电偏好，未更改系统电源模式")
         }
+        else -> error("未知设备操作")
     }
 
     private fun executeQueryTimeWeather(location: String): JSONObject {
@@ -643,7 +762,28 @@ class AgentToolRegistry(
         }
     }
 
-    private fun executeWebSearch(query: String): JSONObject {
+    private fun memoryOperation(name: String, args: JSONObject): JSONObject {
+        val book = memory ?: error("长期记忆未连接")
+        val out = JSONObject().put("status", "success")
+        if (name == "memory_search") {
+            val query = args.optString("query")
+            val offset = args.optInt("offset", 0)
+            require(offset >= 0)
+            val hits = book.listEntries().filter { it.content.contains(query, ignoreCase = true) }
+            val items = JSONArray()
+            hits.drop(offset).take(10).forEach {
+                items.put(JSONObject().put("id", it.id).put("text", it.content).put("category", it.category))
+            }
+            return out.put("items", items).put("count", hits.size).put("summary", "找到 ${hits.size} 条记忆")
+        }
+        val id = args.getString("id")
+        val changed = if (name == "memory_forget") book.deleteEntry(id)
+            else book.updateEntry(id, args.opt("text") as? String ?: error("缺少记忆内容"))
+        check(changed) { "未修改记忆，请核对 id 和内容" }
+        return out.put("id", id).put("summary", if (name == "memory_forget") "已删除记忆" else "已更新记忆")
+    }
+
+    private fun executeWebSearch(query: String, fetchTop: Int = 0): JSONObject {
         val trimmedQuery = query.trim()
         if (trimmedQuery.isBlank()) {
             return JSONObject().apply {
@@ -675,52 +815,18 @@ class AgentToolRegistry(
                 setRequestProperty("User-Agent", "KRONO/1.0 (Android Wear OS)")
             }
 
+            conn.instanceFollowRedirects = false
             val responseCode = conn.responseCode
             if (responseCode in 200..299) {
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val json = JSONObject(body)
-                val abstractText = json.optString("AbstractText", "")
-                val heading = json.optString("Heading", "")
-                val relatedTopics = json.optJSONArray("RelatedTopics")
-
-                val snippets = mutableListOf<String>()
-                if (abstractText.isNotBlank()) {
-                    snippets.add(abstractText)
-                }
-                if (relatedTopics != null) {
-                    for (i in 0 until relatedTopics.length()) {
-                        if (snippets.size >= 3) break
-                        val topic = relatedTopics.optJSONObject(i)
-                        val text = topic?.optString("Text", "")
-                        if (!text.isNullOrBlank()) {
-                            snippets.add(text)
-                        }
+                val body = conn.inputStream.bufferedReader().use { it.readTextBounded() }
+                WebSearchService.parseAndEnrich(
+                    query = trimmedQuery,
+                    rawJson = body,
+                    fetchTop = fetchTop,
+                    pageFetcher = { targetUrl ->
+                        PageReader.fetch(context, preferences, JSONObject().put("url", targetUrl).put("offset", 0))
                     }
-                }
-
-                if (snippets.isNotEmpty()) {
-                    val combinedSummary = snippets.joinToString("\n\n").take(400)
-                    val resultsArray = JSONArray()
-                    snippets.forEach { snippet ->
-                        resultsArray.put(JSONObject().apply {
-                            put("title", heading.ifBlank { trimmedQuery })
-                            put("snippet", snippet)
-                        })
-                    }
-                    JSONObject().apply {
-                        put("status", "success")
-                        put("query", trimmedQuery)
-                        put("results_count", snippets.size)
-                        put("results", resultsArray)
-                        put("summary", combinedSummary)
-                    }
-                } else {
-                    JSONObject().apply {
-                        put("status", "no_results")
-                        put("query", trimmedQuery)
-                        put("message", "检索请求已成功发起，但未能检索到关键词 [$trimmedQuery] 的公开知识库条目或摘要。")
-                    }
-                }
+                )
             } else {
                 JSONObject().apply {
                     put("status", "http_error")
@@ -729,24 +835,77 @@ class AgentToolRegistry(
                 }
             }
         } catch (e: Exception) {
-            JSONObject().apply {
-                put("status", "error")
-                put("query", trimmedQuery)
-                put("message", "网络检索失败: ${e.localizedMessage ?: "连接超时或网络未就绪"}")
-            }
+            WebSearchService.errorResult(trimmedQuery, e)
         } finally {
             runCatching { conn?.disconnect() }
         }
     }
 
-    /**
-     * Provider 托管检索：当前供应商没有托管检索端点，走同一套本地检索兜底，
-     * 并在回执里如实标注 search_route，避免模型误以为结果来自 Provider 侧。
-     */
-    private fun executeProviderWebSearch(query: String): JSONObject {
-        val result = executeWebSearch(query)
-        result.put("search_route", "local_fallback")
-        return result
+    private fun java.io.Reader.readTextBounded(): String {
+        val buffer = CharArray(2048)
+        val text = StringBuilder()
+        while (true) {
+            val n = read(buffer)
+            if (n < 0) return text.toString()
+            check(text.length + n <= 131072) { "搜索响应过大，请缩小查询范围" }
+            text.append(buffer, 0, n)
+        }
+    }
+
+    /** 尚无单独的托管端点，回执标记实际来源与不支持状态。 */
+    private fun executeProviderWebSearch(query: String, fetchTop: Int = 0): JSONObject {
+        val local = SearchToolGate.TOOL_LOCAL_SEARCH
+        if (!enabled(local) || parseToolRules()[local] == ToolPermissionRule.DENY) {
+            return errorJson("hosted_search_unavailable", "未配置托管搜索端点，本地检索已禁用，未发送查询")
+                .put("hosted_search_supported", false)
+                .put("search_route", "unavailable")
+        }
+        return WebSearchService.providerFallback(executeWebSearch(query, fetchTop))
+    }
+
+    private fun executeReminder(args: JSONObject): JSONObject {
+        val store = ReminderReceiver.createReminderStore(context)
+        val zone = args.optString("zone", java.time.ZoneId.systemDefault().id)
+            .ifBlank { java.time.ZoneId.systemDefault().id }
+        fun parseDueMs(raw: String): Long? {
+            if (raw.isBlank()) return null
+            return runCatching { java.time.Instant.parse(raw).toEpochMilli() }.getOrElse {
+                runCatching {
+                    java.time.LocalDateTime.parse(raw)
+                        .atZone(java.time.ZoneId.of(zone))
+                        .toInstant()
+                        .toEpochMilli()
+                }.getOrNull()
+            }
+        }
+        return when (args.optString("action")) {
+            "list" -> store.list(args.optBoolean("include_history", false))
+            "add" -> {
+                val dueMs = parseDueMs(args.optString("due_iso", ""))
+                    ?: return errorJson("invalid_due_time", "due_iso 必须是 ISO-8601 UTC 或本地时间")
+                val dedupe = args.optString("dedupe_key", "").ifBlank { null }
+                store.add(args.optString("title", ""), dueMs, zone, dedupe)
+            }
+            "update" -> {
+                val id = args.optString("id", "").trim()
+                if (id.isEmpty()) return errorJson("invalid_id", "id 不可为空")
+                val dueMs = if (args.has("due_iso") && !args.isNull("due_iso") && args.optString("due_iso").isNotBlank()) {
+                    parseDueMs(args.optString("due_iso"))
+                        ?: return errorJson("invalid_due_time", "due_iso 格式无效")
+                } else null
+                val title = if (args.has("title") && !args.isNull("title")) args.optString("title") else null
+                val zoneArg = if (args.has("zone") && !args.isNull("zone") && args.optString("zone").isNotBlank()) {
+                    args.optString("zone")
+                } else null
+                store.update(id, title, dueMs, zoneArg)
+            }
+            "cancel" -> {
+                val id = args.optString("id", "").trim()
+                if (id.isEmpty()) return errorJson("invalid_id", "id 不可为空")
+                store.cancel(id)
+            }
+            else -> errorJson("invalid_action", "未知提醒操作")
+        }
     }
 
     // ==================== 特权 shell 与自写工具 ====================
@@ -760,7 +919,7 @@ class AgentToolRegistry(
 
     /** run_shell 与全部自写工具：执行前必须过审批闸门。 */
     fun isPrivilegedTool(toolName: String): Boolean =
-        ShellPolicy.isPrivilegedTool(toolName, selfDefinedToolNames())
+        toolName == "root_diagnose" || ShellPolicy.isPrivilegedTool(toolName, selfDefinedToolNames())
 
     /**
      * run_shell、自写工具、define_tool 与 **MCP 远端工具**一律强制审批；元数据类工具回到通用分级闸门。
@@ -770,12 +929,14 @@ class AgentToolRegistry(
      * 于是"接了个 MCP"就等于"把远端能力接到无人值守通道上"。审批是唯一能让人看见"这次要动远端什么"的地方。
      */
     fun requiresApprovalAlways(toolName: String): Boolean =
+        toolName in setOf("root_diagnose", "memory_update", "memory_forget") ||
         ShellPolicy.requiresApprovalAlways(toolName, selfDefinedToolNames()) ||
             (mcpTools.isMcpToolName(toolName) && selfDefinedTool(toolName) == null)
 
     /** 真正要执行的命令原文：run_shell 取 command 参数，自写工具按 $1..$9 绑定；其余返回 null。 */
     fun shellCommandOf(call: ToolCall): String? {
         val args = call.parseArgs()
+        if (call.name == "root_diagnose") return WatchTools.diagnostics[args.optString("check")]
         if (call.name == ShellPolicy.TOOL_RUN_SHELL) {
             return args.optString("command", "")
         }
@@ -786,8 +947,9 @@ class AgentToolRegistry(
     private fun privilegedToolDefinitions(): List<ToolDefinition> = listOf(
         ToolDefinition(
             name = ShellPolicy.TOOL_RUN_SHELL,
-            description = "执行任意 shell 命令：按 root / Shizuku / 本进程三条后端自动挑能用的那条。" +
-                "任何调用都会弹出审批页并把命令原文给主人看，破坏性命令不可被记住",
+            description = "执行 shell 命令：默认选择可用的 Root / Shizuku / 本进程后端。" +
+                "requireRoot=true 时只允许 Root 后端，Root 未启用或不可用就拒绝，不会降级。" +
+                "调用按风险策略审批，破坏性命令不可被记住",
             parametersSchema = JSONObject().apply {
                 put("type", "object")
                 val props = JSONObject()
@@ -795,7 +957,7 @@ class AgentToolRegistry(
                     "command",
                     JSONObject().apply {
                         put("type", "string")
-                        put("description", "要执行的 shell 命令原文，原样交给特权层执行")
+                        put("description", "action 为 exec（默认）时必填：要执行的 shell 命令原文，原样交给特权层执行；list/poll/stop 无需填写")
                     }
                 )
                 props.put(
@@ -816,8 +978,39 @@ class AgentToolRegistry(
                         put("description", "可选，一句话说明为什么跑这条命令，审批页会显示")
                     }
                 )
+                props.put(
+                    "requireRoot",
+                    JSONObject().apply {
+                        put("type", "boolean")
+                        put("description", "可选，true 表示必须由 Root 执行；Root 未启用或不可用时拒绝，不回退到其他后端")
+                    }
+                )
+                props.put("action", JSONObject().apply {
+                    put("type", "string")
+                    put("enum", JSONArray(listOf("exec", "poll", "stop", "list")))
+                    put("description", "可选，默认 exec；exec 执行命令，poll/stop/list 管理本进程内的后台任务")
+                })
+                props.put("cwd", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "可选，相对应用私有 workspace 的工作目录")
+                })
+                props.put("background", JSONObject().apply {
+                    put("type", "boolean")
+                    put("description", "可选，true 表示后台启动并返回 job_id")
+                })
+                props.put("job_id", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "action 为 poll 或 stop 时必填的任务 ID")
+                })
+                props.put("stdout_offset", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "poll 时可选，标准输出读取偏移")
+                })
+                props.put("stderr_offset", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "poll 时可选，错误输出读取偏移")
+                })
                 put("properties", props)
-                put("required", JSONArray(listOf("command")))
             }
         ),
         ToolDefinition(
@@ -932,7 +1125,7 @@ class AgentToolRegistry(
      * 真正落盘：去重与上限都在 [MemoryFactBook] 里，这里只负责把结局翻成结构化回执。
      * 失败形状与其它工具一致（status=error + error_type + message），isError 恒为 false。
      */
-    private fun executeRememberFact(args: JSONObject): JSONObject {
+    private fun executeRememberFact(args: JSONObject, expectedWriteEpoch: String? = null): JSONObject {
         if (!(preferences?.memoryEnabled ?: AgentPreferences.DEFAULT_MEMORY_ENABLED)) {
             return errorJson("memory_disabled", "长期记忆总开关已关闭，先打开再记")
         }
@@ -940,7 +1133,8 @@ class AgentToolRegistry(
         val result = store.rememberFact(
             args.optString("fact", ""),
             AgentPreferences.MAX_MEMORY_FACTS,
-            preferences?.memoryMaxFactLength ?: MemoryFactBook.MAX_FACT_LENGTH
+            preferences?.memoryMaxFactLength ?: MemoryFactBook.MAX_FACT_LENGTH,
+            expectedWriteEpoch = expectedWriteEpoch,
         )
         return when (result.status) {
             MemoryFactBook.Status.ADDED -> JSONObject().apply {
@@ -964,6 +1158,10 @@ class AgentToolRegistry(
                 "长期记忆已达上限 " + AgentPreferences.MAX_MEMORY_FACTS + " 条，先清空或删旧条目再记"
             )
 
+            MemoryFactBook.Status.UNAVAILABLE -> errorJson(
+                "memory_unavailable", "无法读取长期记忆，原始数据已保留"
+            )
+
             MemoryFactBook.Status.INVALID -> errorJson(
                 "invalid_fact",
                 "记忆内容不可为空，且单条不超过 " + MemoryFactBook.MAX_FACT_LENGTH + " 字"
@@ -972,13 +1170,741 @@ class AgentToolRegistry(
     }
 
     private suspend fun executeRunShell(args: JSONObject): JSONObject {
+        val action = args.optString("action", "exec").trim().ifEmpty { "exec" }
+        when (action) {
+            "list" -> return shellJobManager.list()
+            "poll" -> {
+                val jobId = args.optString("job_id", "").trim()
+                if (jobId.isEmpty()) return errorJson("invalid_job_id", "job_id 不可为空")
+                val snap = shellJobManager.poll(
+                    jobId = jobId,
+                    stdoutOffset = args.optInt("stdout_offset", 0),
+                    stderrOffset = args.optInt("stderr_offset", 0)
+                ) ?: return errorJson("job_not_found", "找不到该命令任务（可能已随应用重启失效）")
+                return snap.toPollJson()
+            }
+            "stop" -> {
+                val jobId = args.optString("job_id", "").trim()
+                if (jobId.isEmpty()) return errorJson("invalid_job_id", "job_id 不可为空")
+                return shellJobManager.stop(jobId)
+            }
+            "exec" -> Unit
+            else -> return errorJson("invalid_action", "未知 shell 操作: $action")
+        }
+
         val command = args.optString("command", "")
         ShellPolicy.validate(command)?.let { return errorJson("invalid_command", it) }
-        val runner = shellRunner ?: return errorJson("privilege_unavailable", "特权执行层尚未接线")
         val requested = if (args.has("timeout") && !args.isNull("timeout")) args.optLong("timeout") else null
         // 模型没给超时时用设置项 shell_command_timeout_ms，而不是出厂常量
-        val run = runner.run(command, ShellPolicy.clampTimeout(requested, shellTimeoutFallbackMs()))
+        val timeoutMs = ShellPolicy.clampTimeout(requested, shellTimeoutFallbackMs())
+        val requireRoot = args.optBoolean("requireRoot", false)
+        val cwd = args.optString("cwd", "").trim().ifEmpty { null }
+        val background = args.optBoolean("background", false)
+
+        if (cwd != null || background) {
+            if (requireRoot && shellRunner == null) {
+                return errorJson("privilege_unavailable", "特权执行层尚未接线")
+            }
+            val started = if (background) {
+                shellJobManager.start(command, cwd, timeoutMs, requireRoot)
+            } else {
+                shellJobManager.runToCompletion(command, cwd, timeoutMs, requireRoot)
+            }
+            return when (started) {
+                is ShellJobStartResult.Rejected -> errorJson(started.errorType, started.message)
+                is ShellJobStartResult.Started -> started.snapshot.toPollJson()
+            }
+        }
+
+        val runner = shellRunner ?: return errorJson("privilege_unavailable", "特权执行层尚未接线")
+        val run = if (requireRoot) {
+            runner.runRoot(command, timeoutMs)
+        } else {
+            runner.run(command, timeoutMs)
+        }
+        if (requireRoot && run.backend != "ROOT") {
+            val rejection = ToolAccessPolicy.rootAccessRejection(rootAvailable = false)
+                ?: return errorJson("root_unavailable", "requireRoot=true 时只接受 Root 后端执行")
+            return errorJson(rejection.errorType, run.stderr.ifBlank { rejection.message })
+        }
         return shellResultJson(run)
+    }
+
+    private fun workspaceReadToolDefinition(): ToolDefinition = ToolDefinition(
+        name = TOOL_FS_READ,
+        description = "读取应用私有 workspace 内的文本文件。路径必须位于 workspace 内，支持按行分页。",
+        parametersSchema = JSONObject().apply {
+            put("type", "object")
+            val properties = JSONObject()
+            properties.put("path", JSONObject().apply {
+                put("type", "string")
+                put("description", "相对 workspace 的文件路径")
+            })
+            properties.put("startLine", JSONObject().apply {
+                put("type", "integer")
+                put("description", "可选，起始行号，从 1 开始，默认第 1 行")
+            })
+            properties.put("endLine", JSONObject().apply {
+                put("type", "integer")
+                put("description", "可选，结束行号，最多读取 200 行")
+            })
+            put("properties", properties)
+            put("required", JSONArray(listOf("path")))
+        }
+    )
+
+    private fun workspaceWriteToolDefinition(): ToolDefinition = ToolDefinition(
+        name = TOOL_FS_WRITE,
+        description = "在应用私有 workspace 内创建或替换 UTF-8 文本文件，单次内容最多 " +
+            MAX_WORKSPACE_READ_BYTES + " 字节；路径不能逃出 workspace。",
+        parametersSchema = JSONObject().apply {
+            put("type", "object")
+            val properties = JSONObject()
+            properties.put("path", JSONObject().apply {
+                put("type", "string")
+                put("description", "相对 workspace 的目标文件路径")
+            })
+            properties.put("content", JSONObject().apply {
+                put("type", "string")
+                put("description", "要写入的 UTF-8 文本，最多 " + MAX_WORKSPACE_READ_BYTES + " 字节")
+            })
+            put("properties", properties)
+            put("required", JSONArray(listOf("path", "content")))
+        }
+    )
+
+    private fun workspaceEditToolDefinition(): ToolDefinition = ToolDefinition(
+        name = TOOL_FS_EDIT,
+        description = "仅在 workspace 文本文件中替换唯一匹配的原文，避免误改多个位置；文件和结果最多 " +
+            MAX_WORKSPACE_READ_BYTES + " 字节。",
+        parametersSchema = JSONObject().apply {
+            put("type", "object")
+            val properties = JSONObject()
+            properties.put("path", JSONObject().apply {
+                put("type", "string")
+                put("description", "相对 workspace 的目标文件路径")
+            })
+            properties.put("oldText", JSONObject().apply {
+                put("type", "string")
+                put("description", "要精确匹配的非空原文，必须在文件中恰好出现一次")
+            })
+            properties.put("newText", JSONObject().apply {
+                put("type", "string")
+                put("description", "替换后的文本，可以为空")
+            })
+            put("properties", properties)
+            put("required", JSONArray(listOf("path", "oldText", "newText")))
+        }
+    )
+
+    private fun workspaceGrepToolDefinition(): ToolDefinition = ToolDefinition(
+        name = TOOL_FS_GREP,
+        description = "在 workspace 内递归查找字面文本，不执行正则表达式。最多扫描 " +
+            MAX_WORKSPACE_GREP_FILES + " 个 UTF-8 文件并返回有限匹配。",
+        parametersSchema = JSONObject().apply {
+            put("type", "object")
+            val properties = JSONObject()
+            properties.put("query", JSONObject().apply {
+                put("type", "string")
+                put("description", "要查找的字面文本，1 到 " + MAX_WORKSPACE_GREP_QUERY_LENGTH + " 个字符")
+            })
+            properties.put("path", JSONObject().apply {
+                put("type", "string")
+                put("description", "可选，workspace 内的起始文件或目录，默认整个 workspace")
+            })
+            properties.put("caseSensitive", JSONObject().apply {
+                put("type", "boolean")
+                put("description", "是否区分大小写，默认 true")
+            })
+            put("properties", properties)
+            put("required", JSONArray(listOf("query")))
+        }
+    )
+
+    private fun workspaceGlobToolDefinition(): ToolDefinition = ToolDefinition(
+        name = TOOL_FS_GLOB,
+        description = "在 workspace 内按 glob 查找文件名，支持 *、? 和 **。扫描深度与结果数有上限。",
+        parametersSchema = JSONObject().apply {
+            put("type", "object")
+            val properties = JSONObject()
+            properties.put("pattern", JSONObject().apply {
+                put("type", "string")
+                put("description", "相对起始目录的 glob 模式，例如 **/*.txt")
+            })
+            properties.put("path", JSONObject().apply {
+                put("type", "string")
+                put("description", "可选，workspace 内的起始目录或文件，默认整个 workspace")
+            })
+            put("properties", properties)
+            put("required", JSONArray(listOf("pattern")))
+        }
+    )
+
+    private fun executeWorkspaceRead(args: JSONObject): JSONObject {
+        val path = args.optString("path", "")
+        val access = ToolAccessPolicy.resolveWorkspacePath(
+            workspaceRoot = File(context.filesDir, WORKSPACE_DIRECTORY),
+            requestedPath = path
+        )
+        val rejection = access.rejection
+        if (rejection != null) return errorJson(rejection.errorType, rejection.message)
+        val file = access.resolvedFile ?: return errorJson("invalid_path", "无法解析 workspace 文件路径")
+        if (!file.isFile) return errorJson("file_not_found", "workspace 中没有这个普通文件")
+
+        val startLine = if (args.has("startLine") && !args.isNull("startLine")) {
+            args.optInt("startLine", -1)
+        } else {
+            1
+        }
+        val requestedEndLine = if (args.has("endLine") && !args.isNull("endLine")) {
+            args.optInt("endLine", -1)
+        } else {
+            null
+        }
+        if (startLine < 1 || requestedEndLine?.let { it < startLine } == true) {
+            return errorJson("invalid_line_range", "行号必须从 1 开始，结束行不能早于起始行")
+        }
+        if (requestedEndLine != null && requestedEndLine - startLine + 1 > MAX_WORKSPACE_READ_LINES) {
+            return errorJson("line_range_too_large", "单次最多读取 " + MAX_WORKSPACE_READ_LINES + " 行")
+        }
+
+        val bytes = try {
+            readWorkspaceBytes(file)
+        } catch (_: WorkspaceFileTooLargeException) {
+            return errorJson("file_too_large", "文件超过单次读取上限 " + MAX_WORKSPACE_READ_BYTES + " 字节")
+        } catch (_: IOException) {
+            return errorJson("file_read_failed", "读取 workspace 文件失败")
+        } catch (_: SecurityException) {
+            return errorJson("file_read_denied", "系统拒绝读取 workspace 文件")
+        }
+
+        val lines = String(bytes, Charsets.UTF_8).split('\n')
+        val startIndex = startLine - 1
+        val endExclusive = minOf(
+            lines.size.toLong(),
+            (requestedEndLine?.toLong() ?: (startIndex.toLong() + MAX_WORKSPACE_READ_LINES))
+        ).toInt()
+        val selected = if (startIndex >= lines.size) emptyList() else lines.subList(startIndex, endExclusive)
+        return JSONObject().apply {
+            put("status", "success")
+            put("path", path)
+            put("start_line", startLine)
+            put("end_line", if (selected.isEmpty()) startLine - 1 else startLine + selected.size - 1)
+            put("content", selected.joinToString("\n"))
+            val hasMore = endExclusive < lines.size
+            put("has_more", hasMore)
+            if (hasMore) put("next_start_line", endExclusive + 1)
+        }
+    }
+
+    private fun readWorkspaceBytes(file: File): ByteArray {
+        val output = ByteArrayOutputStream(minOf(file.length(), MAX_WORKSPACE_READ_BYTES.toLong()).toInt())
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(4096)
+            var total = 0
+            while (true) {
+                val remainingWithOverflowByte = MAX_WORKSPACE_READ_BYTES + 1 - total
+                val count = input.read(buffer, 0, minOf(buffer.size, remainingWithOverflowByte))
+                if (count < 0) break
+                total += count
+                if (total > MAX_WORKSPACE_READ_BYTES) throw WorkspaceFileTooLargeException()
+                output.write(buffer, 0, count)
+            }
+        }
+        return output.toByteArray()
+    }
+
+    private class WorkspaceFileTooLargeException : IOException()
+
+    private data class WorkspaceFileEntry(val file: File, val relativePath: String)
+    private data class WorkspaceDirectory(val file: File, val depth: Int)
+    private data class WorkspaceTraversal(
+        val entries: List<WorkspaceFileEntry>,
+        val truncated: Boolean = false,
+        val skippedEntries: Int = 0,
+    )
+
+    private fun executeWorkspaceWrite(args: JSONObject): JSONObject {
+        val path = args.optString("path", "")
+        val contentValue = args.opt("content")
+        if (contentValue !is String) return errorJson("invalid_content", "content 必须是文本")
+        val contentBytes = contentValue.toByteArray(Charsets.UTF_8)
+        if (contentBytes.size > MAX_WORKSPACE_READ_BYTES) {
+            return errorJson("content_too_large", "单次写入最多 " + MAX_WORKSPACE_READ_BYTES + " 字节")
+        }
+
+        return writeWorkspaceContent(path, contentBytes)
+    }
+
+    private fun executeWorkspaceEdit(args: JSONObject): JSONObject {
+        val path = args.optString("path", "")
+        val oldTextValue = args.opt("oldText")
+        val newTextValue = args.opt("newText")
+        if (oldTextValue !is String || oldTextValue.isEmpty() || newTextValue !is String) {
+            return errorJson("invalid_edit", "oldText 必须是非空文本，newText 必须是文本")
+        }
+
+        val access = ToolAccessPolicy.resolveWorkspacePath(File(context.filesDir, WORKSPACE_DIRECTORY), path)
+        access.rejection?.let { return errorJson(it.errorType, it.message) }
+        val file = access.resolvedFile ?: return errorJson("invalid_path", "无法解析 workspace 文件路径")
+        if (!file.isFile) return errorJson("file_not_found", "workspace 中没有这个普通文件")
+
+        val bytes = try {
+            readWorkspaceBytes(file)
+        } catch (_: WorkspaceFileTooLargeException) {
+            return errorJson("file_too_large", "文件超过单次编辑上限 " + MAX_WORKSPACE_READ_BYTES + " 字节")
+        } catch (_: IOException) {
+            return errorJson("file_read_failed", "读取 workspace 文件失败")
+        } catch (_: SecurityException) {
+            return errorJson("file_read_denied", "系统拒绝读取 workspace 文件")
+        }
+        val original = decodeWorkspaceText(bytes)
+            ?: return errorJson("invalid_text_file", "fs.edit 只支持有效的 UTF-8 文本文件")
+
+        var matchIndex = -1
+        var searchFrom = 0
+        while (searchFrom <= original.length - oldTextValue.length) {
+            val foundAt = original.indexOf(oldTextValue, searchFrom)
+            if (foundAt < 0) break
+            if (matchIndex >= 0) return errorJson("edit_match_ambiguous", "原文出现多次，未修改文件")
+            matchIndex = foundAt
+            searchFrom = foundAt + 1
+        }
+        if (matchIndex < 0) return errorJson("edit_match_not_found", "原文未找到，未修改文件")
+
+        val updated = buildString(original.length - oldTextValue.length + newTextValue.length) {
+            append(original, 0, matchIndex)
+            append(newTextValue)
+            append(original, matchIndex + oldTextValue.length, original.length)
+        }
+        val updatedBytes = updated.toByteArray(Charsets.UTF_8)
+        if (updatedBytes.size > MAX_WORKSPACE_READ_BYTES) {
+            return errorJson("content_too_large", "编辑结果最多 " + MAX_WORKSPACE_READ_BYTES + " 字节")
+        }
+        return writeWorkspaceContent(path, updatedBytes)
+    }
+
+    private fun executeWorkspaceGrep(args: JSONObject): JSONObject {
+        val queryValue = args.opt("query")
+        if (queryValue !is String || queryValue.isEmpty() ||
+            queryValue.length > MAX_WORKSPACE_GREP_QUERY_LENGTH || queryValue.indexOf('\u0000') >= 0
+        ) {
+            return errorJson(
+                "invalid_query",
+                "query 必须是 1 到 " + MAX_WORKSPACE_GREP_QUERY_LENGTH + " 个字符的有效文本"
+            )
+        }
+        val requestedPath = args.optString("path", ".").ifBlank { "." }
+        val root = File(context.filesDir, WORKSPACE_DIRECTORY)
+        val access = ToolAccessPolicy.resolveWorkspacePath(root, requestedPath)
+        access.rejection?.let { return errorJson(it.errorType, it.message) }
+        val start = access.resolvedFile ?: return errorJson("invalid_path", "无法解析 workspace 搜索路径")
+        if (!start.exists()) return errorJson("file_not_found", "workspace 中没有这个文件或目录")
+        if (!start.isFile && !start.isDirectory) {
+            return errorJson("not_regular_file", "搜索路径必须是普通文件或目录")
+        }
+
+        val files = collectWorkspaceFiles(root, start)
+        val caseSensitive = args.optBoolean("caseSensitive", true)
+        val matches = JSONArray()
+        var filesScanned = 0
+        var skippedLargeFiles = 0
+        var skippedNonTextFiles = 0
+        var skippedUnreadableFiles = 0
+        var resultCharacters = 0
+        var truncated = files.truncated
+        val scanCount = minOf(files.entries.size, MAX_WORKSPACE_GREP_FILES)
+        if (files.entries.size > scanCount) truncated = true
+
+        scan@ for (entry in files.entries.take(scanCount)) {
+            filesScanned++
+            val bytes = try {
+                readWorkspaceBytes(entry.file)
+            } catch (_: WorkspaceFileTooLargeException) {
+                skippedLargeFiles++
+                continue
+            } catch (_: IOException) {
+                skippedUnreadableFiles++
+                continue
+            } catch (_: SecurityException) {
+                skippedUnreadableFiles++
+                continue
+            }
+            val text = decodeWorkspaceText(bytes)
+            if (text == null) {
+                skippedNonTextFiles++
+                continue
+            }
+
+            var lineNumber = 0
+            for (line in text.lineSequence()) {
+                lineNumber++
+                if (!line.contains(queryValue, ignoreCase = !caseSensitive)) continue
+
+                val displayPath = entry.relativePath.take(MAX_WORKSPACE_GREP_PATH_CHARS)
+                    .let { if (entry.relativePath.length > it.length) "$it…" else it }
+                val item = JSONObject().apply {
+                    put("path", displayPath)
+                    put("line", lineNumber)
+                    put("text", line.take(MAX_WORKSPACE_GREP_SNIPPET_CHARS).let {
+                        if (line.length > it.length) "$it…" else it
+                    })
+                }
+                val encodedLength = item.toString().length
+                if (matches.length() >= MAX_WORKSPACE_GREP_MATCHES ||
+                    resultCharacters + encodedLength > MAX_WORKSPACE_GREP_RESULT_CHARS
+                ) {
+                    truncated = true
+                    break@scan
+                }
+                matches.put(item)
+                resultCharacters += encodedLength
+                if (matches.length() >= MAX_WORKSPACE_GREP_MATCHES ||
+                    resultCharacters >= MAX_WORKSPACE_GREP_RESULT_CHARS) {
+                    truncated = true
+                    break@scan
+                }
+            }
+        }
+
+        return JSONObject().apply {
+            put("status", "success")
+            put("files_scanned", filesScanned)
+            put("matches", matches)
+            put("truncated", truncated)
+            put("skipped_large_files", skippedLargeFiles)
+            put("skipped_non_text_files", skippedNonTextFiles)
+            put("skipped_unreadable_files", skippedUnreadableFiles + files.skippedEntries)
+        }
+    }
+
+    private fun executeWorkspaceGlob(args: JSONObject): JSONObject {
+        val rawPattern = args.opt("pattern")
+        if (rawPattern !is String || rawPattern.isBlank() ||
+            rawPattern.length > MAX_WORKSPACE_GLOB_PATTERN_LENGTH || rawPattern.indexOf('\u0000') >= 0
+        ) {
+            return errorJson(
+                "invalid_pattern",
+                "pattern 必须是 1 到 " + MAX_WORKSPACE_GLOB_PATTERN_LENGTH + " 个字符的有效 glob"
+            )
+        }
+        val normalizedPattern = rawPattern.replace('\\', '/')
+        if (normalizedPattern.startsWith('/') || normalizedPattern.split('/').any { it == ".." }) {
+            return errorJson("invalid_pattern", "glob 模式不能使用绝对路径或 .. 跳转")
+        }
+        val matcher = try {
+            Pattern.compile(globToRegex(normalizedPattern))
+        } catch (_: java.util.regex.PatternSyntaxException) {
+            return errorJson("invalid_pattern", "glob 模式无法解析")
+        }
+
+        val requestedPath = args.optString("path", ".").ifBlank { "." }
+        val root = File(context.filesDir, WORKSPACE_DIRECTORY)
+        val access = ToolAccessPolicy.resolveWorkspacePath(root, requestedPath)
+        access.rejection?.let { return errorJson(it.errorType, it.message) }
+        val start = access.resolvedFile ?: return errorJson("invalid_path", "无法解析 workspace 搜索路径")
+        if (!start.exists()) return errorJson("file_not_found", "workspace 中没有这个文件或目录")
+        if (!start.isFile && !start.isDirectory) {
+            return errorJson("not_regular_file", "搜索路径必须是普通文件或目录")
+        }
+
+        val startRelative = workspaceRelativePath(root, start)
+            ?: return errorJson("path_outside_workspace", "文件路径必须位于 workspace 目录内")
+        val traversal = collectWorkspaceFiles(root, start)
+        val matches = JSONArray()
+        var resultCharacters = 0
+        var truncated = traversal.truncated
+        for (entry in traversal.entries) {
+            val scopedPath = when {
+                start.isFile -> entry.file.name
+                startRelative == "." -> entry.relativePath
+                entry.relativePath.startsWith("$startRelative/") ->
+                    entry.relativePath.removePrefix("$startRelative/")
+                else -> continue
+            }
+            if (!matcher.matcher(scopedPath).matches()) continue
+
+            val displayPath = entry.relativePath.take(MAX_WORKSPACE_GLOB_PATH_CHARS)
+                .let { if (entry.relativePath.length > it.length) "$it…" else it }
+            val encodedLength = JSONArray().put(displayPath).toString().length - 2
+            if (matches.length() >= MAX_WORKSPACE_GLOB_MATCHES ||
+                resultCharacters + encodedLength > MAX_WORKSPACE_GLOB_RESULT_CHARS
+            ) {
+                truncated = true
+                break
+            }
+            matches.put(displayPath)
+            resultCharacters += encodedLength
+        }
+
+        return JSONObject().apply {
+            put("status", "success")
+            put("matches", matches)
+            put("truncated", truncated)
+            put("skipped_entries", traversal.skippedEntries)
+        }
+    }
+
+    private fun globToRegex(glob: String): String {
+        val regex = StringBuilder("^")
+        var index = 0
+        while (index < glob.length) {
+            when (glob[index]) {
+                '*' -> {
+                    if (glob.getOrNull(index + 1) == '*') {
+                        if (glob.getOrNull(index + 2) == '/') {
+                            regex.append("(?:.*/)?")
+                            index += 3
+                        } else {
+                            regex.append(".*")
+                            index += 2
+                        }
+                    } else {
+                        regex.append("[^/]*")
+                        index++
+                    }
+                }
+                '?' -> {
+                    regex.append("[^/]")
+                    index++
+                }
+                else -> {
+                    val character = glob[index]
+                    if (character in "\\.^$|()[]{}+") regex.append('\\')
+                    regex.append(character)
+                    index++
+                }
+            }
+        }
+        return regex.append('$').toString()
+    }
+
+    private fun workspaceRelativePath(workspaceRoot: File, file: File): String? = try {
+        val root = workspaceRoot.canonicalFile.toPath()
+        val canonicalFile = file.canonicalFile.toPath()
+        if (!canonicalFile.startsWith(root)) null
+        else root.relativize(canonicalFile).toString()
+            .replace(File.separatorChar, '/')
+            .ifEmpty { "." }
+    } catch (_: IOException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    }
+
+    private fun collectWorkspaceFiles(workspaceRoot: File, start: File): WorkspaceTraversal {
+        val root = workspaceRoot.canonicalFile
+        fun entry(file: File): WorkspaceFileEntry? = try {
+            val canonical = file.canonicalFile
+            val relative = root.toPath().relativize(canonical.toPath()).toString()
+                .replace(File.separatorChar, '/')
+            if (relative.isEmpty() || relative == ".." || relative.startsWith("../")) null
+            else WorkspaceFileEntry(canonical, relative)
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+
+        if (start.isFile) {
+            val single = entry(start)
+            return WorkspaceTraversal(entries = listOfNotNull(single))
+        }
+
+        val directories = java.util.ArrayDeque<WorkspaceDirectory>()
+        directories.add(WorkspaceDirectory(start.canonicalFile, 0))
+        val visitedDirectories = mutableSetOf<String>()
+        val visitedFiles = mutableSetOf<String>()
+        val result = mutableListOf<WorkspaceFileEntry>()
+        var visitedEntries = 0
+        var skippedEntries = 0
+        var truncated = false
+        var entryLimitReached = false
+
+        while (directories.isNotEmpty() && !entryLimitReached) {
+            val current = directories.removeFirst()
+            val canonicalDirectory = try {
+                current.file.canonicalFile
+            } catch (_: IOException) {
+                skippedEntries++
+                continue
+            } catch (_: SecurityException) {
+                skippedEntries++
+                continue
+            }
+            if (!visitedDirectories.add(canonicalDirectory.path)) continue
+
+            val capacity = MAX_WORKSPACE_TRAVERSE_ENTRIES - visitedEntries
+            if (capacity <= 0) {
+                truncated = true
+                break
+            }
+            val children = mutableListOf<File>()
+            var directoryUnreadable = false
+            try {
+                Files.newDirectoryStream(canonicalDirectory.toPath()).use { stream ->
+                    for (childPath in stream) {
+                        if (children.size >= capacity) {
+                            truncated = true
+                            entryLimitReached = true
+                            break
+                        }
+                        children.add(childPath.toFile())
+                    }
+                }
+            } catch (_: IOException) {
+                directoryUnreadable = true
+            } catch (_: SecurityException) {
+                directoryUnreadable = true
+            } catch (_: java.nio.file.DirectoryIteratorException) {
+                directoryUnreadable = true
+            }
+            if (directoryUnreadable) {
+                skippedEntries++
+                continue
+            }
+
+            children.sortWith(Comparator<File> { left, right ->
+                val insensitive = String.CASE_INSENSITIVE_ORDER.compare(left.name, right.name)
+                if (insensitive != 0) insensitive else left.name.compareTo(right.name)
+            })
+            for (child in children) {
+                if (visitedEntries >= MAX_WORKSPACE_TRAVERSE_ENTRIES) {
+                    truncated = true
+                    entryLimitReached = true
+                    break
+                }
+                visitedEntries++
+                val logicalRelative = try {
+                    root.toPath().relativize(child.absoluteFile.toPath()).toString()
+                        .replace(File.separatorChar, '/')
+                } catch (_: IllegalArgumentException) {
+                    skippedEntries++
+                    continue
+                }
+                val checked = ToolAccessPolicy.resolveWorkspacePath(workspaceRoot, logicalRelative)
+                if (!checked.isAllowed) {
+                    skippedEntries++
+                    continue
+                }
+                val resolved = checked.resolvedFile ?: continue
+                if (resolved.isDirectory) {
+                    if (current.depth >= MAX_WORKSPACE_TRAVERSE_DEPTH) {
+                        truncated = true
+                    } else {
+                        directories.add(WorkspaceDirectory(resolved, current.depth + 1))
+                    }
+                } else if (resolved.isFile && visitedFiles.add(resolved.canonicalPath)) {
+                    entry(resolved)?.let(result::add) ?: run { skippedEntries++ }
+                }
+            }
+        }
+        return WorkspaceTraversal(result, truncated, skippedEntries)
+    }
+
+    private fun decodeWorkspaceText(bytes: ByteArray): String? = try {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes))
+            .toString()
+    } catch (_: CharacterCodingException) {
+        null
+    }
+
+    private fun workspaceOperation(name: String, args: JSONObject): JSONObject {
+        fun read(path: String): ByteArray {
+            val access = ToolAccessPolicy.resolveWorkspacePath(File(context.filesDir, WORKSPACE_DIRECTORY), path)
+            val file = access.resolvedFile ?: error(access.rejection?.message ?: "路径无效")
+            require(file.isFile) { "工作区文件不存在" }
+            return readWorkspaceBytes(file)
+        }
+        val path = args.getString("path")
+        val bytes = read(path)
+        val result = JSONObject().put("status", "success").put("bytes", bytes.size)
+        return when (name) {
+            "fs_inspect" -> {
+                val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                result.put("sha256", digest.joinToString("") { "%02x".format(it) })
+            }
+            "fs_compare" -> {
+                val other = read(args.getString("target"))
+                val size = minOf(bytes.size, other.size)
+                val difference = (0 until size).firstOrNull { bytes[it] != other[it] }
+                    ?: size.takeIf { bytes.size != other.size }
+                result.put("equal", difference == null).put("first_different_byte", difference ?: JSONObject.NULL)
+                    .put("target_bytes", other.size)
+            }
+            "fs_copy" -> writeWorkspaceContent(args.getString("target"), bytes, replace = false)
+            else -> {
+                require(decodeWorkspaceText(bytes) != null) { "仅能追加 UTF-8 文本" }
+                val content = args.opt("content") as? String ?: error("缺少追加内容")
+                require(content.isNotEmpty() && content.length <= MAX_WORKSPACE_READ_BYTES)
+                val extra = content.toByteArray()
+                require(bytes.size + extra.size <= MAX_WORKSPACE_READ_BYTES) { "追加结果超过 32 KiB" }
+                writeWorkspaceContent(path, bytes + extra)
+            }
+        }
+    }
+
+    private fun writeWorkspaceContent(path: String, contentBytes: ByteArray, replace: Boolean = true): JSONObject {
+        val workspaceRoot = File(context.filesDir, WORKSPACE_DIRECTORY)
+        val access = ToolAccessPolicy.resolveWorkspacePath(workspaceRoot, path)
+        access.rejection?.let { return errorJson(it.errorType, it.message) }
+        val target = access.resolvedFile ?: return errorJson("invalid_path", "无法解析 workspace 文件路径")
+        val parent = target.parentFile ?: return errorJson("invalid_path", "目标文件缺少父目录")
+        if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
+            return errorJson("workspace_unavailable", "无法创建 workspace 子目录")
+        }
+
+        val refreshed = ToolAccessPolicy.resolveWorkspacePath(workspaceRoot, path)
+        refreshed.rejection?.let { return errorJson(it.errorType, it.message) }
+        val resolvedTarget = refreshed.resolvedFile
+            ?: return errorJson("invalid_path", "无法解析 workspace 文件路径")
+        if (resolvedTarget.isDirectory || (resolvedTarget.exists() && !resolvedTarget.isFile)) {
+            return errorJson("not_regular_file", "目标路径必须是普通文件")
+        }
+
+        val temporary = try {
+            File.createTempFile(".krono-", ".tmp", resolvedTarget.parentFile)
+        } catch (_: IOException) {
+            return errorJson("file_write_failed", "无法创建 workspace 临时文件")
+        } catch (_: SecurityException) {
+            return errorJson("file_write_denied", "系统拒绝写入 workspace 文件")
+        }
+
+        return try {
+            temporary.outputStream().use { it.write(contentBytes) }
+            val finalCheck = ToolAccessPolicy.resolveWorkspacePath(workspaceRoot, path)
+            finalCheck.rejection?.let { return errorJson(it.errorType, it.message) }
+            if (finalCheck.resolvedFile?.path != resolvedTarget.path) {
+                return errorJson("path_changed", "写入期间目标路径发生变化")
+            }
+            if (!replace) {
+                Files.move(temporary.toPath(), resolvedTarget.toPath())
+            } else try {
+                Files.move(
+                    temporary.toPath(),
+                    resolvedTarget.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temporary.toPath(), resolvedTarget.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            JSONObject().apply {
+                put("status", "success")
+                put("path", path)
+                put("bytes_written", contentBytes.size)
+                put("message", "workspace 文件已写入")
+            }
+        } catch (_: IOException) {
+            errorJson("file_write_failed", "写入 workspace 文件失败")
+        } catch (_: SecurityException) {
+            errorJson("file_write_denied", "系统拒绝写入 workspace 文件")
+        } finally {
+            if (temporary.exists()) temporary.delete()
+        }
     }
 
     private fun executeDefineTool(args: JSONObject): JSONObject {
@@ -1262,14 +2188,39 @@ class AgentToolRegistry(
         }
     )
 
-    private companion object {
+    internal companion object {
+        val workspaceLock = Any()
         /** 回给模型的输出上限：手表上下文小，超长输出截断但保留退出码与错误。 */
         const val MaxOutputChars = 4000
+        const val TOOL_FS_READ = "fs.read"
+        const val TOOL_FS_WRITE = "fs.write"
+        const val TOOL_FS_EDIT = "fs.edit"
+        const val TOOL_FS_GREP = "fs.grep"
+        const val TOOL_FS_GLOB = "fs.glob"
+        const val WORKSPACE_DIRECTORY = "workspace"
+        const val MAX_WORKSPACE_READ_BYTES = 32 * 1024
+        const val MAX_WORKSPACE_READ_LINES = 200
+        const val MAX_WORKSPACE_GREP_QUERY_LENGTH = 256
+        const val MAX_WORKSPACE_GREP_FILES = 40
+        const val MAX_WORKSPACE_GREP_MATCHES = 20
+        const val MAX_WORKSPACE_GREP_RESULT_CHARS = 3000
+        const val MAX_WORKSPACE_GREP_PATH_CHARS = 256
+        const val MAX_WORKSPACE_GREP_SNIPPET_CHARS = 160
+        const val MAX_WORKSPACE_GLOB_PATTERN_LENGTH = 256
+        const val MAX_WORKSPACE_GLOB_MATCHES = 100
+        const val MAX_WORKSPACE_GLOB_RESULT_CHARS = 3000
+        const val MAX_WORKSPACE_GLOB_PATH_CHARS = 256
+        const val MAX_WORKSPACE_TRAVERSE_ENTRIES = 256
+        const val MAX_WORKSPACE_TRAVERSE_DEPTH = 8
 
         val RISK_REQUIRING_BUILTIN_TOOLS = setOf(
             "set_system_power_mode",
             "adjust_matrix_density",
-            ShellPolicy.TOOL_REMOVE_TOOL
+            ShellPolicy.TOOL_REMOVE_TOOL,
+            TOOL_FS_WRITE,
+            "fs_copy", "fs_append",
+            "web_fetch", "calendar_view",
+            TOOL_FS_EDIT
         )
     }
 }

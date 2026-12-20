@@ -4,70 +4,151 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.IntentFilter
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import com.example.myapplication.agent.SettingsChangeBus
+import com.example.myapplication.agent.RuntimeDependencies
+import com.example.myapplication.agent.runtime.CONSOLE_NOTIFICATION_CHANNEL_ID
+import com.example.myapplication.agent.runtime.RuntimeNotificationText
+import com.example.myapplication.agent.runtime.runtimeNotificationPlan
+import com.example.myapplication.agent.runtime.runtimeNotificationsAvailable
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 
 /**
- * 网页控制台的宿主服务。
- *
- * 背景：控制台原本只在 MainActivity.onCreate 启动、onDestroy 停止，没有前台服务保活。
- * 进程被系统回收后 8080 立即消失，手机侧表现为「加载很久然后失败」——
- * 实测 force-stop 后 adb forward 会在 17ms 内关连接（没有监听者），
- * Wi-Fi 直连则是 2.5 秒后连接失败，与用户看到的现象完全一致。
+ * 网页控制台与后台任务的共享宿主前台服务：复用单条常驻通知同时展示端口与活跃/待审批任务数，
+ * 避免在圆表上叠出多条常驻通知。
  */
 class ConsoleService : Service() {
 
-    override fun onCreate() {
-        super.onCreate()
-        startForeground(NOTIFICATION_ID, buildNotification(portText = "启动中"))
-        server.start()
-        val port = runCatching { server.port }.getOrDefault(-1)
-        notify(port)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var consoleRequested = false
+    private var server: ConsoleServer? = null
+    private val dependencies by lazy { RuntimeDependencies.from(applicationContext) }
+    private var latestStartId = 0
+    private var notificationReceiverRegistered = false
+    private val notificationChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (latestStartId <= 0) return
+            val now = dependencies.runtime.state.value
+            refreshNotification(now.runningTaskCount, now.waitingApprovalCount, latestStartId)
+        }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onCreate() {
+        super.onCreate()
+        startForeground(NOTIFICATION_ID, buildNotification("KRONO", "启动中"))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val filter = IntentFilter(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED).apply {
+                addAction(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(notificationChanges, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(notificationChanges, filter)
+            }
+            notificationReceiverRegistered = true
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Task hosting never constructs or binds a ConsoleServer. Only its existing
+        // explicit launch path can request the LAN listener.
+        if (intent?.action == ACTION_START_CONSOLE && !consoleRequested) {
+            consoleRequested = true
+            server = ConsoleServer.create(applicationContext).also { it.start() }
+        }
+        latestStartId = startId
+        val startSnapshot = dependencies.runtime.state.value
+        refreshNotification(startSnapshot.runningTaskCount, startSnapshot.waitingApprovalCount, startId)
+        observeRuntimeTasks()
+        return if (consoleRequested) START_REDELIVER_INTENT else START_NOT_STICKY
+    }
 
     override fun onDestroy() {
-        runCatching { server.stop() }
+        serviceScope.cancel()
+        if (notificationReceiverRegistered) unregisterReceiver(notificationChanges)
+        server?.let { runCatching { it.stop() } }
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private val server by lazy { ConsoleServer.create(applicationContext) }
+    private var observer: kotlinx.coroutines.Job? = null
 
-    private fun notify(port: Int) {
-        val text = if (port > 0) "端口 $port · 四位码见设置页" else "启动失败：端口被占用"
-        val manager = getSystemService(NotificationManager::class.java)
-        manager?.notify(NOTIFICATION_ID, buildNotification(text))
+    private fun observeRuntimeTasks() {
+        if (observer?.isActive == true) return
+        observer = serviceScope.launch {
+            combine(dependencies.runtime.state, SettingsChangeBus.revision) { snapshot, _ ->
+                Triple(snapshot.runningTaskCount, snapshot.waitingApprovalCount,
+                    dependencies.preferences.backgroundTasksEnabled)
+            }.distinctUntilChanged().collect { (running, waiting, _) ->
+                refreshNotification(running, waiting, latestStartId)
+            }
+        }
     }
 
-    private fun buildNotification(portText: String): Notification {
+    private fun refreshNotification(running: Int, waiting: Int, startId: Int) {
+        val plan = runtimeNotificationPlan(consoleRequested, dependencies.preferences.backgroundTasksEnabled,
+            runtimeNotificationsAvailable(this), running, waiting)
+        if (!plan.keepHost) {
+            stopSelfResult(startId)
+            return
+        }
+        val includeTasks = plan.showTaskCounts
+        val manager = getSystemService(NotificationManager::class.java)
+        manager?.notify(NOTIFICATION_ID, buildNotification(
+            title = RuntimeNotificationText.title(running, waiting, includeTasks),
+            content = RuntimeNotificationText.content(
+                server?.port ?: -1, running, waiting, includeTasks, consoleRequested
+            )
+        ))
+    }
+
+    private fun buildNotification(title: String, content: String): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
-                CHANNEL_ID,
-                "网页控制台",
+                CONSOLE_NOTIFICATION_CHANNEL_ID,
+                "KRONO 运行状态",
                 NotificationManager.IMPORTANCE_LOW
-            ).apply { description = "保持手机浏览器可以访问手表上的控制台" }
+            ).apply { description = "保持手机浏览器可以访问手表上的控制台并展示后台任务状态" }
             manager?.createNotificationChannel(channel)
         }
-        return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("网页控制台运行中")
-            .setContentText(portText)
+        return Notification.Builder(this, CONSOLE_NOTIFICATION_CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(content)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setOngoing(true)
             .build()
     }
 
     companion object {
-        private const val CHANNEL_ID = "console"
         private const val NOTIFICATION_ID = 4711
+        private const val ACTION_START_CONSOLE = "krono.action.START_CONSOLE"
+        private const val ACTION_HOST_TASKS = "krono.action.HOST_TASKS"
 
         fun start(context: Context) {
-            val intent = Intent(context, ConsoleService::class.java)
+            launch(context, ACTION_START_CONSOLE)
+        }
+
+        fun hostTasks(context: Context) {
+            launch(context, ACTION_HOST_TASKS)
+        }
+
+        private fun launch(context: Context, action: String) {
+            val intent = Intent(context, ConsoleService::class.java).setAction(action)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {

@@ -19,6 +19,10 @@ import com.example.myapplication.voice.AsrLanguage
 import com.example.myapplication.voice.AsrProviderId
 import com.example.myapplication.voice.AsrSettings
 
+enum class RuntimeMode { STANDARD, DETACHED }
+
+enum class RootChannel { OFF, STRICT, MAXIMUM }
+
 /**
  * Agent 与表盘偏好设置持久化仓库
  */
@@ -26,6 +30,60 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
 
     /** 生产入口：真机只有这一个存储后端，[prefs] 注入仅为单测提供纯 JVM 接缝。 */
     constructor(context: Context) : this(context.getSharedPreferences(PreferencesName, Context.MODE_PRIVATE))
+
+    var runtimeMode: RuntimeMode
+        get() {
+            val mode = prefs.getString(KEY_RUNTIME_MODE, RuntimeMode.STANDARD.name)
+            return RuntimeMode.entries.firstOrNull { it.name == mode } ?: RuntimeMode.STANDARD
+        }
+        set(value) = prefs.edit().putString(KEY_RUNTIME_MODE, value.name).apply()
+
+    var rootChannel: RootChannel
+        get() {
+            val channel = prefs.getString(KEY_ROOT_CHANNEL, RootChannel.OFF.name)
+            return RootChannel.entries.firstOrNull { it.name == channel } ?: RootChannel.OFF
+        }
+        internal set(value) = prefs.edit().putString(KEY_ROOT_CHANNEL, value.name).apply()
+
+    var pythonExtensionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PYTHON_EXTENSION_ENABLED, DEFAULT_PYTHON_EXTENSION_ENABLED)
+        set(value) = prefs.edit().putBoolean(KEY_PYTHON_EXTENSION_ENABLED, value).apply()
+
+    var cliExtensionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CLI_EXTENSION_ENABLED, DEFAULT_CLI_EXTENSION_ENABLED)
+        set(value) = prefs.edit().putBoolean(KEY_CLI_EXTENSION_ENABLED, value).apply()
+
+    var backgroundTasksEnabled: Boolean
+        get() = prefs.getBoolean(KEY_BACKGROUND_TASKS_ENABLED, DEFAULT_BACKGROUND_TASKS_ENABLED)
+        set(value) = prefs.edit().putBoolean(KEY_BACKGROUND_TASKS_ENABLED, value).apply()
+
+    var maxConcurrentTasks: Int
+        get() = prefs.getInt(KEY_MAX_CONCURRENT_TASKS, DEFAULT_MAX_CONCURRENT_TASKS)
+            .coerceIn(MIN_MAX_CONCURRENT_TASKS, MAX_MAX_CONCURRENT_TASKS)
+        set(value) = prefs.edit()
+            .putInt(KEY_MAX_CONCURRENT_TASKS, value.coerceIn(MIN_MAX_CONCURRENT_TASKS, MAX_MAX_CONCURRENT_TASKS))
+            .apply()
+
+    var modelCallBudget: Int
+        get() = prefs.getInt(KEY_MODEL_CALL_BUDGET, DEFAULT_MODEL_CALL_BUDGET)
+            .coerceIn(MIN_MODEL_CALL_BUDGET, MAX_MODEL_CALL_BUDGET)
+        set(value) = prefs.edit()
+            .putInt(KEY_MODEL_CALL_BUDGET, value.coerceIn(MIN_MODEL_CALL_BUDGET, MAX_MODEL_CALL_BUDGET))
+            .apply()
+
+    var modelRepeatLimit: Int
+        get() = prefs.getInt(KEY_MODEL_REPEAT_LIMIT, DEFAULT_MODEL_REPEAT_LIMIT)
+            .coerceIn(MIN_MODEL_REPEAT_LIMIT, MAX_MODEL_REPEAT_LIMIT)
+        set(value) = prefs.edit()
+            .putInt(KEY_MODEL_REPEAT_LIMIT, value.coerceIn(MIN_MODEL_REPEAT_LIMIT, MAX_MODEL_REPEAT_LIMIT))
+            .apply()
+
+    var modelRunTimeoutSeconds: Int
+        get() = prefs.getInt(KEY_MODEL_RUN_TIMEOUT_SECONDS, DEFAULT_MODEL_RUN_TIMEOUT_SECONDS)
+            .coerceIn(MIN_MODEL_RUN_TIMEOUT_SECONDS, MAX_MODEL_RUN_TIMEOUT_SECONDS)
+        set(value) = prefs.edit()
+            .putInt(KEY_MODEL_RUN_TIMEOUT_SECONDS, value.coerceIn(MIN_MODEL_RUN_TIMEOUT_SECONDS, MAX_MODEL_RUN_TIMEOUT_SECONDS))
+            .apply()
 
     var securityMode: SecurityMode
         get() {
@@ -435,6 +493,22 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
         get() = prefs.getBoolean("model_catalog_from_remote", false)
         set(value) = prefs.edit().putBoolean("model_catalog_from_remote", value).apply()
 
+    var toolPersonalEnabled: Boolean
+        get() = prefs.getBoolean("tool_personal_enabled", true)
+        set(value) = prefs.edit().putBoolean("tool_personal_enabled", value).apply()
+
+    var toolPlanningEnabled: Boolean
+        get() = prefs.getBoolean("tool_planning_enabled", true)
+        set(value) = prefs.edit().putBoolean("tool_planning_enabled", value).apply()
+
+    var toolWorkspaceEnabled: Boolean
+        get() = prefs.getBoolean("tool_workspace_enabled", true)
+        set(value) = prefs.edit().putBoolean("tool_workspace_enabled", value).apply()
+
+    var toolMonitorEnabled: Boolean
+        get() = prefs.getBoolean("tool_monitor_enabled", true)
+        set(value) = prefs.edit().putBoolean("tool_monitor_enabled", value).apply()
+
     var toolDeviceStatusEnabled: Boolean
         get() = prefs.getBoolean("tool_device_status_enabled", true)
         set(value) = prefs.edit().putBoolean("tool_device_status_enabled", value).apply()
@@ -486,8 +560,18 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
 
     /** 会话级"记住此命令"清单：整块 JSON 落盘，命中即跳过审批；破坏性命令永不写入。 */
     var rememberedShellCommands: String
-        get() = prefs.getString(KEY_REMEMBERED_SHELL_COMMANDS, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_REMEMBERED_SHELL_COMMANDS, value).apply()
+        get() = when (rootChannel) {
+            RootChannel.OFF -> prefs.getString(KEY_REMEMBERED_SHELL_COMMANDS, "")
+            RootChannel.STRICT -> prefs.getString(KEY_REMEMBERED_SHELL_COMMANDS_ROOT_STRICT, "")
+            RootChannel.MAXIMUM -> prefs.getString(KEY_REMEMBERED_SHELL_COMMANDS_ROOT_MAXIMUM, "")
+        } ?: ""
+        set(value) = prefs.edit().putString(rememberedShellCommandsKey(rootChannel), value).apply()
+
+    private fun rememberedShellCommandsKey(channel: RootChannel): String = when (channel) {
+        RootChannel.OFF -> KEY_REMEMBERED_SHELL_COMMANDS
+        RootChannel.STRICT -> KEY_REMEMBERED_SHELL_COMMANDS_ROOT_STRICT
+        RootChannel.MAXIMUM -> KEY_REMEMBERED_SHELL_COMMANDS_ROOT_MAXIMUM
+    }
 
     fun selfDefinedToolList(): List<SelfDefinedTool> = SelfDefinedToolCodec.decode(selfDefinedTools)
 
@@ -504,7 +588,10 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
     fun rememberShellCommand(command: String): Boolean {
         val key = ShellPolicy.normalize(command)
         if (key.isEmpty()) return false
-        if (ShellPolicy.dangerOf(key) == ShellDanger.DESTRUCTIVE) return false
+        val danger = ShellPolicy.dangerOf(key)
+        if (danger == ShellDanger.DESTRUCTIVE) return false
+        // Root STRICT only remembers commands classified as read-only.
+        if (rootChannel == RootChannel.STRICT && danger != ShellDanger.SAFE) return false
         val current = rememberedShellCommandList()
         if (current.any { ShellPolicy.normalize(it) == key }) return true
         if (current.size >= MaxRememberedShellCommands) return false
@@ -514,7 +601,9 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
 
     /** 清空记住清单：设置页的显式"忘掉全部"入口与手势动作共用。 */
     fun forgetRememberedShellCommands() {
-        rememberedShellCommands = ""
+        RootChannel.entries.forEach { channel ->
+            prefs.edit().putString(rememberedShellCommandsKey(channel), "").apply()
+        }
     }
 
     /**
@@ -828,6 +917,31 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
     }
 
     companion object {
+        const val KEY_RUNTIME_MODE = "runtime_mode"
+        const val KEY_ROOT_CHANNEL = "root_channel"
+        const val KEY_PYTHON_EXTENSION_ENABLED = "python_extension_enabled"
+        const val DEFAULT_PYTHON_EXTENSION_ENABLED = false
+        const val KEY_CLI_EXTENSION_ENABLED = "cli_extension_enabled"
+        const val DEFAULT_CLI_EXTENSION_ENABLED = false
+        const val KEY_BACKGROUND_TASKS_ENABLED = "background_tasks_enabled"
+        const val DEFAULT_BACKGROUND_TASKS_ENABLED = false
+        const val KEY_MAX_CONCURRENT_TASKS = "max_concurrent_tasks"
+        const val DEFAULT_MAX_CONCURRENT_TASKS = 1
+        const val MIN_MAX_CONCURRENT_TASKS = 1
+        const val MAX_MAX_CONCURRENT_TASKS = 3
+        const val KEY_MODEL_CALL_BUDGET = "model_call_budget"
+        const val DEFAULT_MODEL_CALL_BUDGET = 8
+        const val MIN_MODEL_CALL_BUDGET = 1
+        const val MAX_MODEL_CALL_BUDGET = 32
+        const val KEY_MODEL_REPEAT_LIMIT = "model_repeat_limit"
+        const val DEFAULT_MODEL_REPEAT_LIMIT = 3
+        const val MIN_MODEL_REPEAT_LIMIT = 1
+        const val MAX_MODEL_REPEAT_LIMIT = 5
+        const val KEY_MODEL_RUN_TIMEOUT_SECONDS = "model_run_timeout_seconds"
+        const val DEFAULT_MODEL_RUN_TIMEOUT_SECONDS = 120
+        const val MIN_MODEL_RUN_TIMEOUT_SECONDS = 30
+        const val MAX_MODEL_RUN_TIMEOUT_SECONDS = 600
+
         const val DEFAULT_MAX_OUTPUT_TOKENS = 2048
         // 温度与输出上限的区间：手表页、网页控制台、存储三处同源（ConsoleBoundsConsistencyTest 守）。
         const val MIN_TEMPERATURE = 0f
@@ -984,6 +1098,8 @@ class AgentPreferences internal constructor(private val prefs: SharedPreferences
         const val KEY_LUX_SAVED_COMMANDS = "lux_saved_commands"
 
         const val KEY_REMEMBERED_SHELL_COMMANDS = "remembered_shell_commands"
+        const val KEY_REMEMBERED_SHELL_COMMANDS_ROOT_STRICT = "remembered_shell_commands_root_strict"
+        const val KEY_REMEMBERED_SHELL_COMMANDS_ROOT_MAXIMUM = "remembered_shell_commands_root_maximum"
 
         /** 记住清单上限：手表上不宜无限膨胀，满额后新的"记住"直接不生效。 */
         const val MaxRememberedShellCommands = 20

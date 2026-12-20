@@ -1,0 +1,34 @@
+<resources>
+    <string name="tool_chip_device">设备小工具</string>
+    <string name="tool_chip_personal">个人事务</string>
+    <string name="tool_chip_plan">任务计划</string>
+    <string name="tool_chip_reminder">定时提醒</string>
+    <string name="tool_chip_monitor">资源监测</string>
+    <string name="tool_chip_root_diagnose">Root 诊断</string>
+    <string name="tool_chip_time_calc">日期换算</string>
+    <string name="tool_chip_web_fetch">网页阅读</string>
+    <string name="tool_chip_calendar_view">查看日历</string>
+    <string name="tool_chip_next_alarm">下次闹钟</string>
+    <string name="tool_chip_run_shell">执行命令</string>
+    <string name="tool_chip_memory_search">查找记忆</string>
+    <string name="tool_chip_memory_update">修订记忆</string>
+    <string name="tool_chip_memory_forget">删除记忆</string>
+    <string name="tool_chip_fs_read">读取文件</string>
+    <string name="tool_chip_fs_write">写入文件</string>
+    <string name="tool_chip_fs_edit">编辑文件</string>
+    <string name="tool_chip_fs_grep">搜索内容</string>
+    <string name="tool_chip_fs_glob">查找文件</string>
+    <string name="tool_chip_fs_inspect">文件校验</string>
+    <string name="tool_chip_fs_copy">复制文件</string>
+    <string name="tool_chip_fs_append">追加文本</string>
+    <string name="tool_chip_fs_compare">文件比较</string>
+    <string name="tool_chip_set_alarm">设置闹钟</string>
+    <string name="tool_chip_start_timer">开始计时</string>
+    <string name="tool_chip_create_calendar_event">新建日程</string>
+    <string name="tool_chip_run_subagent">子任务</string>
+    <string name="tool_chip_define_tool">定义工具</string>
+    <string name="tool_chip_list_tools">自定义工具</string>
+    <string name="tool_chip_remove_tool">移除工具</string>
+    <string name="tool_chip_remember_fact">记住偏好</string>
+    <string name="tool_chip_provider_web_search">供应商检索</string>
+</resources>

@@ -1,16 +1,18 @@
 package com.example.myapplication.agent.privilege
 
 import com.example.myapplication.agent.ShellPolicy
-
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -33,19 +35,33 @@ class RootShell(
 
     private val lock = ReentrantLock()
     private val live = AtomicReference<Live?>(null)
+    // An opener can be stuck in the OS. Never accumulate one blocked launch per retry.
+    private val opening = AtomicBoolean(false)
 
     private class Live(val process: Process, val session: RootSession, val writer: BufferedWriter) {
         fun close() {
-            try {
-                writer.close()
-            } catch (_: Throwable) {
-            }
             ProcessExec.destroyQuietly(process)
+            runCatching { writer.close() }
         }
     }
 
-    override suspend fun run(command: String, timeoutMs: Long): ShellResult = withContext(Dispatchers.IO) {
-        lock.withLock { execute(command, timeoutMs) }
+    override suspend fun run(command: String, timeoutMs: Long): ShellResult {
+        if (timeoutMs <= 0) return timedOut(timeoutMs)
+        val start = System.nanoTime()
+        val budget = TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        fun remaining() = budget - (System.nanoTime() - start)
+        return runInterruptible(Dispatchers.IO) {
+            val queuedBudget = remaining()
+            // A queued timeout/cancellation never owns the stream and cannot close it.
+            if (queuedBudget <= 0L || !lock.tryLock(queuedBudget, TimeUnit.NANOSECONDS)) {
+                return@runInterruptible timedOut(timeoutMs)
+            }
+            try {
+                if (remaining() <= 0L) timedOut(timeoutMs) else execute(command, timeoutMs, ::remaining)
+            } finally {
+                lock.unlock()
+            }
+        }
     }
 
     /**
@@ -54,14 +70,14 @@ class RootShell(
      */
     override suspend fun run(command: String): ShellResult = run(command, timeoutMs)
 
-    /** 任何异常、超时、非零退出都返回 false，绝不抛。 */
-    suspend fun isAvailable(): Boolean = withContext(Dispatchers.IO) {
-        try {
-            val result = lock.withLock { execute(ID_COMMAND, availableTimeoutMs) }
-            result.isSuccess && RootUidPattern.containsMatchIn(result.stdout)
-        } catch (t: Throwable) {
-            false
-        }
+    /** 探活失败返回 false，取消则直接退出，不再排队占用会话。 */
+    suspend fun isAvailable(): Boolean = try {
+        val result = run(ID_COMMAND, availableTimeoutMs)
+        result.isSuccess && RootUidPattern.containsMatchIn(result.stdout)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (t: Throwable) {
+        false
     }
 
     override fun close() {
@@ -76,22 +92,34 @@ class RootShell(
      * 之后每条命令都排在死任务后面、逐个超时，`isAvailable()` 恒 false，root 静默降级到 DIRECT。
      * 一次性线程 + 超时即杀进程（管道随之关闭、阻塞读立即返回）才是收敛的。
      */
-    private fun execute(command: String, timeout: Long): ShellResult {
-        val session = live.get() ?: open() ?: return ShellResult.failure(UNAVAILABLE)
+    private fun timedOut(timeout: Long) = ShellResult.failure("timeout after ${timeout}ms")
+
+    private fun execute(command: String, timeout: Long, remaining: () -> Long): ShellResult {
+        val session = live.get() ?: try {
+            openWithin(remaining)?.also { live.set(it) } ?: return ShellResult.failure(UNAVAILABLE)
+        } catch (_: TimeoutException) {
+            return timedOut(timeout)
+        }
 
         val task = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "root-shell-cmd").apply { isDaemon = true }
         }
         return try {
-            val future = task.submit<ShellResult> { session.session.run(command) }
-            val result = future.get(timeout, TimeUnit.MILLISECONDS)
+            if (remaining() <= 0L) return timedOut(timeout)
+            val future = task.submit<ShellResult> {
+                if (remaining() <= 0L) timedOut(timeout) else session.session.run(command)
+            }
+            val result = future.get(remaining().coerceAtLeast(0L), TimeUnit.NANOSECONDS)
             // 会话自己读到 EOF（su 被撤权 / 被杀）：进程已死，别把它留在 live 里反复复用。
             // 旧实现不清缓存 —— 之后每条命令都返回同一句 "root shell closed"，root 永久失效。
             if (result.stderr.contains(SESSION_CLOSED_MARKER)) dispose(session)
             result
         } catch (e: TimeoutException) {
             dispose(session)
-            ShellResult.failure("timeout after " + timeout + "ms")
+            timedOut(timeout)
+        } catch (interrupted: InterruptedException) {
+            dispose(session)
+            throw interrupted
         } catch (t: Throwable) {
             dispose(session)
             ShellResult.failure(t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName)
@@ -100,22 +128,66 @@ class RootShell(
         }
     }
 
-    private fun open(): Live? = try {
-        val process = opener()
-        val writer = BufferedWriter(OutputStreamWriter(process.outputStream, Charsets.UTF_8))
-        val reader = BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8))
-        val token = "dsh" + String.format("%016x", Random.nextLong())
-        val session = RootSession(
-            write = { line ->
-                writer.write(line)
-                writer.flush()
-            },
-            readLine = { reader.readLine() },
-            token = token
-        )
-        Live(process, session, writer).also { live.set(it) }
-    } catch (t: Throwable) {
-        null
+    /**
+     * A su launch may stall before a Process exists. Spend the same command deadline
+     * waiting for it. Only the current caller can adopt a completed session; a process
+     * returned after abandonment is closed by the launch worker without sending input.
+     */
+    private fun openWithin(remaining: () -> Long): Live? {
+        if (remaining() <= 0L) throw TimeoutException()
+        if (!opening.compareAndSet(false, true)) return null
+        val result = CompletableFuture<Live?>()
+        val worker = Thread({
+            try {
+                val opened = open()
+                if (!result.complete(opened)) opened?.close()
+            } finally {
+                opening.set(false)
+            }
+        }, "root-shell-open").apply { isDaemon = true }
+        try {
+            worker.start()
+        } catch (failure: Throwable) {
+            opening.set(false)
+            throw failure
+        }
+        fun abandon() {
+            if (result.cancel(false)) worker.interrupt()
+            else result.getNow(null)?.close()
+        }
+        return try {
+            val opened = result.get(remaining().coerceAtLeast(0L), TimeUnit.NANOSECONDS)
+            if (remaining() <= 0L) throw TimeoutException()
+            opened
+        } catch (expired: TimeoutException) {
+            abandon()
+            throw expired
+        } catch (cancelled: InterruptedException) {
+            abandon()
+            throw cancelled
+        }
+    }
+
+    private fun open(): Live? {
+        var process: Process? = null
+        return try {
+            process = opener()
+            val writer = BufferedWriter(OutputStreamWriter(process.outputStream, Charsets.UTF_8))
+            val reader = BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8))
+            val token = "dsh" + String.format("%016x", Random.nextLong())
+            val session = RootSession(
+                write = { line ->
+                    writer.write(line)
+                    writer.flush()
+                },
+                readLine = { reader.readLine() },
+                token = token
+            )
+            Live(process, session, writer)
+        } catch (_: Exception) {
+            process?.let(ProcessExec::destroyQuietly)
+            null
+        }
     }
 
     private fun dispose(session: Live) {

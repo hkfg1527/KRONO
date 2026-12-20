@@ -9,6 +9,8 @@ import com.example.myapplication.agent.GestureAction
 import com.example.myapplication.agent.ReasoningEffort
 import com.example.myapplication.agent.ModelConfigCodec
 import com.example.myapplication.agent.ReplyStyle
+import com.example.myapplication.agent.RootChannel
+import com.example.myapplication.agent.RuntimeMode
 import com.example.myapplication.agent.SandboxLevel
 import com.example.myapplication.agent.ShellPolicy
 import com.example.myapplication.agent.StepBudgetGate
@@ -178,10 +180,15 @@ enum class SettingsKey {
     COMPACT_STRATEGY,
     SUMMARY_MODEL,
     SESSION_RETENTION_DAYS,
+    LEGACY_HISTORY_MIGRATION,
+    OWNER_ARTIFACTS,
+    CURRENT_CAPABILITIES,
+    LOCAL_TASK_DETAILS,
 
     SECURITY_MODE,
     APPROVAL_POLICY,
     SANDBOX_LEVEL,
+    TOOL_PERSONAL, TOOL_PLANNING, TOOL_WORKSPACE, TOOL_MONITOR,
     TOOL_DEVICE_STATUS,
     TOOL_VIBRATE,
     TOOL_WEATHER,
@@ -233,6 +240,17 @@ enum class SettingsKey {
     MEMORY_MANAGE,
     ACTIVE_PROMPT_PRESET,
     SYSTEM_PROMPT,
+    RUNTIME_MODE,
+    ROOT_CHANNEL,
+    PYTHON_EXTENSION,
+    CLI_EXTENSION,
+    BACKGROUND_TASKS,
+    MAX_CONCURRENT_TASKS,
+    MODEL_CALL_BUDGET,
+    MODEL_REPEAT_LIMIT,
+    MODEL_RUN_TIMEOUT_SECONDS,
+    PROACTIVE_PROFILE,
+    ABOUT,
 }
 
 /**
@@ -259,6 +277,7 @@ enum class SettingsSectionId(@StringRes val titleRes: Int) {
     VOICE(R.string.settings_section_voice),
     APPEARANCE(R.string.settings_section_appearance),
     MEMORY(R.string.settings_section_memory),
+    RUNTIME(R.string.settings_section_runtime),
 }
 
 /** 一个分区。整页 = 一张分区卡；子页 = 该分区的行。 */
@@ -343,6 +362,10 @@ data class SettingsValues(
     val accentPreset: String = "MONET",
     val memoryEntryCount: Int = 0,
     /** 闹钟 / 倒计时工具开关（[SettingsKey.TOOL_CLOCK]）。 */
+    val toolPersonal: Boolean = true,
+    val toolPlanning: Boolean = true,
+    val toolWorkspace: Boolean = true,
+    val toolMonitor: Boolean = true,
     val toolClock: Boolean = true,
     /** 日程工具开关（[SettingsKey.TOOL_CALENDAR]）。 */
     val toolCalendar: Boolean = true,
@@ -398,7 +421,30 @@ data class SettingsValues(
     val sideKeyLong: GestureAction = GestureAction.NONE,
     val activePromptPresetId: String = "",
     val promptPresetOptions: List<ChoiceOption> = emptyList(),
+    val runtime: RuntimeSettings = RuntimeSettings(),
 )
+
+data class RuntimeSettings(
+    val cliState: com.example.myapplication.agent.ExtensionState = com.example.myapplication.agent.ExtensionState.UNAVAILABLE,
+    val pythonState: com.example.myapplication.agent.ExtensionState = com.example.myapplication.agent.ExtensionState.UNAVAILABLE,
+    val runtimeMode: RuntimeMode = RuntimeMode.STANDARD,
+    val rootChannel: RootChannel = RootChannel.OFF,
+    val rootAvailable: Boolean = false,
+    val pythonExtensionEnabled: Boolean = AgentPreferences.DEFAULT_PYTHON_EXTENSION_ENABLED,
+    val cliExtensionEnabled: Boolean = AgentPreferences.DEFAULT_CLI_EXTENSION_ENABLED,
+    val backgroundTasksEnabled: Boolean = AgentPreferences.DEFAULT_BACKGROUND_TASKS_ENABLED,
+    val maxConcurrentTasks: Int = AgentPreferences.DEFAULT_MAX_CONCURRENT_TASKS,
+    val modelCallBudget: Int = AgentPreferences.DEFAULT_MODEL_CALL_BUDGET,
+    val modelRepeatLimit: Int = AgentPreferences.DEFAULT_MODEL_REPEAT_LIMIT,
+    val modelRunTimeoutSeconds: Int = AgentPreferences.DEFAULT_MODEL_RUN_TIMEOUT_SECONDS,
+    val backgroundNotificationsAvailable: Boolean = true,
+) {
+    val rootReady: Boolean get() = rootAvailable && rootChannel != RootChannel.OFF
+    val cliReady: Boolean get() = rootReady && cliState == com.example.myapplication.agent.ExtensionState.VERIFIED
+    val pythonReady: Boolean get() = rootReady && pythonState == com.example.myapplication.agent.ExtensionState.VERIFIED
+    val effectiveMode: RuntimeMode
+        get() = if (cliReady && cliExtensionEnabled) runtimeMode else RuntimeMode.STANDARD
+}
 
 /** 数值格式化：固定小数位后去掉末尾的 0 与小数点（0.70 → 0.7，1.00 → 1）。 */
 fun formatNumber(value: Float, decimals: Int): String {
@@ -547,7 +593,7 @@ fun validateSettingText(key: SettingsKey, raw: String): EndpointProblem? = when 
  *
  * 顺序即 `docs/HANDOFF.md` §7 的顺序（该节随 0.0.0.292 扩容到 36 项），两套外壳都不许重排。
  */
-fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf(
+fun buildSettingsSections(values: SettingsValues, migrationAvailable: Boolean = true): List<SettingSection> = listOf(
     SettingSection(
         SettingsSectionId.CONNECTION,
         listOf(
@@ -1012,7 +1058,15 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                     SessionRetention.entries.map { ChoiceOption(it.days.toString(), it.labelRes) },
                 ),
             ),
-        ),
+        ) + listOf(SettingItem(SettingsKey.OWNER_ARTIFACTS, R.string.settings_owner_artifacts,
+            control = SettingControl.Action(ACTION_OWNER_ARTIFACTS, "")),
+            SettingItem(SettingsKey.CURRENT_CAPABILITIES, R.string.settings_capabilities_title,
+                control = SettingControl.Action(ACTION_CURRENT_CAPABILITIES, "")),
+            SettingItem(SettingsKey.LOCAL_TASK_DETAILS, R.string.settings_task_details,
+                control = SettingControl.Action(ACTION_LOCAL_TASK_DETAILS, ""))) + if (migrationAvailable) listOf(SettingItem(
+            SettingsKey.LEGACY_HISTORY_MIGRATION, R.string.settings_legacy_history_title,
+            control = SettingControl.Action(ACTION_LEGACY_HISTORY_MIGRATION, ""),
+        )) else emptyList(),
     ),
     SettingSection(
         SettingsSectionId.TOOLS,
@@ -1053,6 +1107,30 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
                         ChoiceOption(SandboxLevel.FULL.storageKey, R.string.settings_sandbox_full),
                     ),
                 ),
+            ),
+            SettingItem(
+                SettingsKey.TOOL_PERSONAL,
+                R.string.settings_row_tool_personal,
+                R.string.settings_summary_tool_personal,
+                control = SettingControl.Toggle(values.toolPersonal),
+            ),
+            SettingItem(
+                SettingsKey.TOOL_PLANNING,
+                R.string.settings_row_tool_planning,
+                R.string.settings_summary_tool_planning,
+                control = SettingControl.Toggle(values.toolPlanning),
+            ),
+            SettingItem(
+                SettingsKey.TOOL_WORKSPACE,
+                R.string.settings_row_tool_workspace,
+                R.string.settings_summary_tool_workspace,
+                control = SettingControl.Toggle(values.toolWorkspace),
+            ),
+            SettingItem(
+                SettingsKey.TOOL_MONITOR,
+                R.string.settings_row_tool_monitor,
+                R.string.settings_summary_tool_monitor,
+                control = SettingControl.Toggle(values.toolMonitor),
             ),
             SettingItem(
                 SettingsKey.TOOL_DEVICE_STATUS,
@@ -1484,6 +1562,94 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = listOf
             ),
         ),
     ),
+    runtimeSection(values.runtime),
+)
+
+private fun runtimeSection(value: RuntimeSettings) = SettingSection(
+    SettingsSectionId.RUNTIME,
+    listOf(
+        SettingItem(
+            SettingsKey.RUNTIME_MODE, R.string.settings_runtime_mode, R.string.settings_runtime_mode_hint,
+            SettingControl.Choice(value.effectiveMode.name, buildList {
+                add(ChoiceOption(RuntimeMode.STANDARD.name, R.string.settings_runtime_standard))
+                if (value.cliReady && value.cliExtensionEnabled) {
+                    add(ChoiceOption(RuntimeMode.DETACHED.name, R.string.settings_runtime_detached))
+                }
+            }),
+        ),
+        SettingItem(
+            SettingsKey.ROOT_CHANNEL, R.string.settings_root_channel, R.string.settings_root_channel_hint,
+            SettingControl.Choice(value.rootChannel.name, listOf(
+                ChoiceOption(RootChannel.OFF.name, R.string.settings_status_off),
+                ChoiceOption(RootChannel.STRICT.name, R.string.settings_root_strict),
+                ChoiceOption(RootChannel.MAXIMUM.name, R.string.settings_root_maximum),
+            )),
+        ),
+        SettingItem(
+            SettingsKey.PYTHON_EXTENSION, R.string.settings_extension_python,
+            summaryRes = if (value.pythonReady) null else R.string.settings_extension_unavailable,
+            control = SettingControl.Toggle(value.pythonReady && value.pythonExtensionEnabled),
+            enabled = value.pythonReady,
+        ),
+        SettingItem(
+            SettingsKey.CLI_EXTENSION, R.string.settings_extension_cli,
+            summaryRes = if (value.cliReady) null else R.string.settings_extension_unavailable,
+            control = SettingControl.Toggle(value.cliReady && value.cliExtensionEnabled),
+            enabled = value.cliReady,
+        ),
+        SettingItem(
+            SettingsKey.BACKGROUND_TASKS, R.string.settings_background_tasks,
+            summaryRes = if (value.backgroundNotificationsAvailable) R.string.settings_background_tasks_hint
+                else R.string.settings_background_denied,
+            control = SettingControl.Toggle(value.backgroundTasksEnabled),
+        ),
+        SettingItem(
+            SettingsKey.MAX_CONCURRENT_TASKS, R.string.settings_max_concurrent_tasks, R.string.settings_max_concurrent_tasks_hint,
+            SettingControl.Number(
+                value.maxConcurrentTasks.toFloat(),
+                AgentPreferences.MIN_MAX_CONCURRENT_TASKS.toFloat(),
+                AgentPreferences.MAX_MAX_CONCURRENT_TASKS.toFloat(),
+                step = 1f, decimals = 0,
+            ),
+        ),
+        SettingItem(
+            SettingsKey.MODEL_CALL_BUDGET, R.string.settings_model_call_budget, R.string.settings_model_call_budget_hint,
+            SettingControl.Number(
+                value.modelCallBudget.toFloat(),
+                AgentPreferences.MIN_MODEL_CALL_BUDGET.toFloat(),
+                AgentPreferences.MAX_MODEL_CALL_BUDGET.toFloat(),
+                step = 1f, decimals = 0,
+            ),
+        ),
+        SettingItem(
+            SettingsKey.MODEL_REPEAT_LIMIT, R.string.settings_model_repeat_limit, R.string.settings_model_repeat_limit_hint,
+            SettingControl.Number(
+                value.modelRepeatLimit.toFloat(),
+                AgentPreferences.MIN_MODEL_REPEAT_LIMIT.toFloat(),
+                AgentPreferences.MAX_MODEL_REPEAT_LIMIT.toFloat(),
+                step = 1f, decimals = 0,
+            ),
+        ),
+        SettingItem(
+            SettingsKey.MODEL_RUN_TIMEOUT_SECONDS, R.string.settings_model_run_timeout_seconds, R.string.settings_model_run_timeout_seconds_hint,
+            SettingControl.Number(
+                value.modelRunTimeoutSeconds.toFloat(),
+                AgentPreferences.MIN_MODEL_RUN_TIMEOUT_SECONDS.toFloat(),
+                AgentPreferences.MAX_MODEL_RUN_TIMEOUT_SECONDS.toFloat(),
+                step = 30f, decimals = 0, unitRes = R.string.settings_unit_seconds,
+            ),
+        ),
+        SettingItem(
+            SettingsKey.PROACTIVE_PROFILE, R.string.settings_proactive_profile,
+            summaryRes = R.string.settings_proactive_unavailable,
+            control = SettingControl.Toggle(false),
+            enabled = false,
+        ),
+        SettingItem(
+            SettingsKey.ABOUT, R.string.settings_about,
+            control = SettingControl.Action(ACTION_ABOUT, com.example.myapplication.BuildConfig.VERSION_NAME),
+        ),
+    ),
 )
 
 /** 全部行（扁平化）：终端要一个不分区的总表，路由要按 key 找行。 */
@@ -1522,6 +1688,11 @@ private fun replyStyleLabel(style: ReplyStyle): Int = when (style) {
  * 是因为漏改一处时症状是"点了没反应"（最容易被当成手势失效查半天）。
  */
 const val ACTION_FETCH_MODELS: String = "fetch_models"
+const val ACTION_ABOUT = "about"
+const val ACTION_LEGACY_HISTORY_MIGRATION = "legacy_history_migration"
+const val ACTION_OWNER_ARTIFACTS = "owner_artifacts"
+const val ACTION_CURRENT_CAPABILITIES = "current_capabilities"
+const val ACTION_LOCAL_TASK_DETAILS = "local_task_details"
 
 /** 诊断摘要导出（[SettingsKey.DIAG_EXPORT]）。 */
 const val ACTION_DIAG_EXPORT: String = "diag_export"

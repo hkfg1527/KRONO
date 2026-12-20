@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Explicit adb invocation only; does not replace the Gradle-generated test runner. -->
+    <instrumentation
+        android:name="com.example.myapplication.agent.runtime.ipc.RuntimeWorkerAcceptance"
+        android:targetPackage="dev.ghr.wristagent"
+        android:label="KRONO Worker local acceptance" />
+</manifest>

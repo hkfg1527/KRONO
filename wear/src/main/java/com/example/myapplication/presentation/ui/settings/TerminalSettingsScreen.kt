@@ -89,6 +89,7 @@ private const val NudgeCellDp = 22f
 fun TerminalSettingsScreen(
     store: SettingsStore,
     onBack: () -> Unit,
+    migrationAvailable: Boolean = false,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -105,9 +106,52 @@ fun TerminalSettingsScreen(
     val overlayState = remember { mutableStateOf<SettingsKey?>(null) }
     val fetchingModelsState = remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val requestBackgroundTaskChange = rememberBackgroundTaskToggle(store) {
+        valuesState.value = store.snapshot()
+    }
 
     val values = valuesState.value
-    val rows = remember(values) { terminalRows(values) }
+    val rows = remember(values, migrationAvailable) { terminalRows(values, migrationAvailable) }
+
+    DisposableEffect(Unit) {
+        RotaryBus.acquire(TerminalValveOwner)
+        onDispose { RotaryBus.release(TerminalValveOwner) }
+    }
+    // 进入只读详情时卸载列表，避免表冠同时驱动被覆盖的行。
+    val overlay = overlayState.value
+    if (overlay == SettingsKey.LOCAL_TASK_DETAILS) {
+        val close = { overlayState.value = null }
+        BackHandler(onBack = close)
+        LocalTaskDetailsPage(onBack = close)
+        return
+    }
+    if (overlay == SettingsKey.CURRENT_CAPABILITIES) {
+        val close = { overlayState.value = null }
+        BackHandler(onBack = close)
+        CurrentCapabilitiesPage(onBack = close)
+        return
+    }
+    if (overlay == SettingsKey.OWNER_ARTIFACTS) {
+        val close = { overlayState.value = null }
+        BackHandler(onBack = close)
+        OwnerArtifactsPage(onBack = close)
+        return
+    }
+    if (overlay == SettingsKey.LEGACY_HISTORY_MIGRATION) {
+        val close = { overlayState.value = null }
+        BackHandler(onBack = close)
+        LegacyHistoryMaintenancePage(onBack = close)
+        return
+    }
+    if (overlay == SettingsKey.ABOUT) {
+        val close = {
+            valuesState.value = store.snapshot()
+            overlayState.value = null
+        }
+        BackHandler(onBack = close)
+        AboutPage(onBack = close)
+        return
+    }
 
     val bodyStyle = TextStyle(
         color = TerminalPalette.Foreground,
@@ -173,11 +217,6 @@ fun TerminalSettingsScreen(
         fun cells(row: Int, charPx: Float): Int =
             floor(TerminalGrid.rowWidthPx(screenPx, lines, row, linePx, marginPx) / charPx).toInt()
 
-        DisposableEffect(Unit) {
-            RotaryBus.acquire(TerminalValveOwner)
-            onDispose { RotaryBus.release(TerminalValveOwner) }
-        }
-
         fun scrollByPixels(delta: Float) {
             val step = TerminalGrid.rotaryLines(remainderState.floatValue, delta, linePx)
             remainderState.floatValue = step.remainder
@@ -197,7 +236,11 @@ fun TerminalSettingsScreen(
             }
             when (val control = item.control) {
                 is SettingControl.Toggle -> {
-                    store.applyToggle(item.key, !control.on)
+                    if (item.key == SettingsKey.BACKGROUND_TASKS) {
+                        requestBackgroundTaskChange(!control.on)
+                    } else {
+                        store.applyToggle(item.key, !control.on)
+                    }
                     context.vibrateConfirm()
                 }
                 is SettingControl.Choice -> {
@@ -228,6 +271,12 @@ fun TerminalSettingsScreen(
                 }
                 // 动作行按 actionId 分发（与 M3E 页同一份判据）：终端没有子页，确认键就地执行。
                 is SettingControl.Action -> when {
+                    control.actionId == ACTION_ABOUT || control.actionId == ACTION_LEGACY_HISTORY_MIGRATION ||
+                        control.actionId == ACTION_OWNER_ARTIFACTS || control.actionId == ACTION_CURRENT_CAPABILITIES ||
+                        control.actionId == ACTION_LOCAL_TASK_DETAILS -> {
+                        overlayState.value = item.key
+                        context.vibrateConfirm()
+                    }
                     // 诊断导出是同步的本地写盘（几十行文本）：不占协程，也不会卡住表冠
                     control.actionId == ACTION_DIAG_EXPORT -> {
                         val path = store.exportDiagnostics()
@@ -485,8 +534,8 @@ private data class TerminalRow(
 )
 
 /** 快照 -> 终端行。分区头自成一行，不额外占行（`# 标题 ─────`）。 */
-private fun terminalRows(values: SettingsValues): List<TerminalRow> = buildList {
-    buildSettingsSections(values).forEach { section ->
+private fun terminalRows(values: SettingsValues, migrationAvailable: Boolean): List<TerminalRow> = buildList {
+    buildSettingsSections(values, migrationAvailable).forEach { section ->
         add(TerminalRow(sectionTitleRes = section.titleRes))
         section.items.forEach { item ->
             add(TerminalRow(sectionTitleRes = section.titleRes, item = item))

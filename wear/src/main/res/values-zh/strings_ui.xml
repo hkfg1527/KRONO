@@ -17,6 +17,7 @@
     <string name="ui_compact_skipped">当前对话无需压缩</string>
     <string name="ui_compact_busy">请等当前回复结束后再压缩</string>
     <string name="ui_send_busy">请等当前回复结束后再发送</string>
+    <string name="ui_task_limit_reached">已达并发上限，请等待或停止其他任务</string>
     <string name="ui_compact_failed">压缩失败：%1$s</string>
     <string name="ui_drawer_current_model">当前模型</string>
     <string name="ui_drawer_model_count_tap_expand">共 %1$d 个 · 点按切换</string>
@@ -77,4 +78,11 @@
     <string name="ui_image_load_failed">无法读取所选图片</string>
     <string name="ui_chat_thinking">等待模型返回可显示的摘要…</string>
     <string name="wearchat_notice_asr_disabled">语音输入已在设置中关闭</string>
+    <string name="ui_live_tasks">当前任务</string>
+    <string name="ui_live_waiting">待审批</string>
+    <string name="ui_live_running">运行中</string>
+    <string name="ui_live_tool">调用工具</string>
+    <string name="ui_live_writing">生成回复</string>
+    <string name="ui_receipt_unknown">结果未确认</string>
+    <string name="ui_receipt_check">操作可能已生效，请先核对结果，避免重复执行。</string>
 </resources>

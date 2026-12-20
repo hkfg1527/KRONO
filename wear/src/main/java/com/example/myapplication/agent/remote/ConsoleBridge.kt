@@ -14,6 +14,8 @@ import com.example.myapplication.agent.AgentDispatcher
 import com.example.myapplication.agent.GestureAction
 import com.example.myapplication.agent.ModelConfigCodec
 import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.runtime.RuntimeController
+import com.example.myapplication.agent.RuntimeDependencies
 import com.example.myapplication.agent.ReasoningEffort
 import com.example.myapplication.agent.SandboxLevel
 import com.example.myapplication.agent.SettingsChangeBus
@@ -144,6 +146,10 @@ class AgentPreferencesSettingsPort(
         "compactStrategy" to preferences.compactStrategy,
         "summaryModel" to preferences.summaryModel,
         "maxAgentSteps" to preferences.maxAgentSteps,
+        "modelCallBudget" to preferences.modelCallBudget,
+        "modelRepeatLimit" to preferences.modelRepeatLimit,
+        "modelRunTimeoutSeconds" to preferences.modelRunTimeoutSeconds,
+        "maxConcurrentTasks" to preferences.maxConcurrentTasks,
         "toolRulesJson" to preferences.toolRulesJson,
         "mcpHeadersJson" to preferences.mcpHeadersJson,
         "mcpDisabledToolsJson" to preferences.mcpDisabledToolsJson,
@@ -349,6 +355,14 @@ class AgentPreferencesSettingsPort(
                 value as? String ?: return ConsoleWriteResult.READ_ONLY
             "maxAgentSteps" -> preferences.maxAgentSteps =
                 value as? Int ?: return ConsoleWriteResult.READ_ONLY
+            "modelCallBudget" -> preferences.modelCallBudget =
+                value as? Int ?: return ConsoleWriteResult.READ_ONLY
+            "modelRepeatLimit" -> preferences.modelRepeatLimit =
+                value as? Int ?: return ConsoleWriteResult.READ_ONLY
+            "modelRunTimeoutSeconds" -> preferences.modelRunTimeoutSeconds =
+                value as? Int ?: return ConsoleWriteResult.READ_ONLY
+            "maxConcurrentTasks" -> preferences.maxConcurrentTasks =
+                value as? Int ?: return ConsoleWriteResult.READ_ONLY
             "toolRulesJson" -> preferences.toolRulesJson =
                 coerceJsonString(value) ?: return ConsoleWriteResult.READ_ONLY
             "mcpHeadersJson" -> preferences.mcpHeadersJson =
@@ -524,7 +538,8 @@ internal class AgentMemoryConsolePort(
         maxLength = preferences.memoryMaxFactLength,
     )
 
-    override fun update(id: String, content: String): Boolean = memory.updateEntry(id, content)
+    override fun update(id: String, content: String): Boolean =
+        memory.updateEntry(id, content, maxLength = preferences.memoryMaxFactLength)
 
     override fun delete(id: String): Boolean = memory.deleteEntry(id)
 }
@@ -532,14 +547,12 @@ internal class AgentMemoryConsolePort(
 /** 把控制台接线到 App 现有的业务实现：偏好、特权层、ASR 网关、模型发现、assets。 */
 internal object ConsoleBridge {
 
-    @Volatile
-    var onCompactNow: (suspend () -> Boolean)? = null
-
     fun buildApi(context: Context, serverPort: () -> Int): ConsoleApi {
         val appContext = context.applicationContext ?: context
-        val preferences = AgentPreferences(appContext)
+        val runtime = RuntimeDependencies.from(appContext)
+        val preferences = runtime.preferences
         val appearancePrefs = appContext.getSharedPreferences(AppearanceStore.FileName, Context.MODE_PRIVATE)
-        val privilege = PrivilegeManager(appContext)
+        val privilege = runtime.privilege
         val tokens = ConsoleTokenStore(appContext)
         val startedAtMs = SystemClock.elapsedRealtime()
         return ConsoleApi(
@@ -557,7 +570,7 @@ internal object ConsoleBridge {
                 maxFailures = preferences.consoleMaxFailures,
                 lockDurationMs = preferences.consoleLockoutMinutes * 60_000L
             ),
-            memory = AgentMemoryConsolePort(AgentMemory(appContext), preferences),
+            memory = AgentMemoryConsolePort(runtime.memory, preferences),
         )
     }
 
@@ -599,7 +612,7 @@ internal object ConsoleBridge {
         // 网页端供应商档案那张卡的「测试连接」按钮打的就是这条：
         // 0.0.0.92 之前它不在 ACTION_NAMES 里，于是恒返回 404，点一次红一次。
         "connection-test" -> connectionTest(preferences)
-        "compact-now" -> compactNow(preferences)
+        "compact-now" -> compactNow(preferences, RuntimeDependencies.from(context).runtime)
         "reset-settings" -> resetSettings(context, preferences)
         "net-diag" -> netDiag(context, preferences)
         else -> ""
@@ -658,7 +671,7 @@ internal object ConsoleBridge {
 
     /** 仅清空长期记忆（结构化条目 + 长笔记），绝不重置用户偏好设置。 */
     internal fun clearMemory(context: Context, @Suppress("UNUSED_PARAMETER") preferences: AgentPreferences): String {
-        AgentMemory(context).clearLongTermMemory()
+        RuntimeDependencies.from(context).memory.clearLongTermMemory()
         SettingsChangeBus.bump()
         return "已清空长期记忆（全部设置已保留）"
     }
@@ -688,17 +701,14 @@ internal object ConsoleBridge {
         }
     }
 
-    internal fun compactNow(preferences: AgentPreferences): String {
-        val hook = onCompactNow
-        if (hook != null) {
-            val compacted = runCatching { runBlocking { hook() } }.getOrNull() ?: false
-            return if (compacted) {
-                "已压缩当前会话上下文（策略：" + preferences.compactStrategy + "，保留最近 " + preferences.keepLastTurns + " 轮）"
-            } else {
-                "当前会话历史较短，无需压缩"
-            }
+    internal fun compactNow(preferences: AgentPreferences, runtime: RuntimeController): String {
+        val session = runtime.state.value.activeSessionId
+        val compacted = runCatching { runBlocking { runtime.compactSession(session) } }.getOrDefault(false)
+        return if (compacted) {
+            "已压缩当前会话上下文（策略：" + preferences.compactStrategy + "，保留最近 " + preferences.keepLastTurns + " 轮）"
+        } else {
+            "当前会话正忙、无需压缩或压缩未完成"
         }
-        return "已确认上下文压缩配置（策略：" + preferences.compactStrategy + "，保留最近 " + preferences.keepLastTurns + " 轮）"
     }
 
     internal fun resetSettings(context: Context, preferences: AgentPreferences): String {
