@@ -54,6 +54,8 @@ jobs:
           }
           install "platforms;android-37" "platforms;android-37.0" "platforms;android-36"
           install "build-tools;37.0.0" "build-tools;36.0.0"
+          # Keep verification on the same apksigner output format as local releases.
+          install "build-tools;36.0.0"
 
       # git stores gradlew without the executable bit
       - name: Make gradlew executable
@@ -112,10 +114,7 @@ jobs:
           fi
 
           android_home="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          apksigner="$android_home/build-tools/37.0.0/apksigner"
-          if [ ! -x "$apksigner" ]; then
-            apksigner="$android_home/build-tools/36.0.0/apksigner"
-          fi
+          apksigner="$android_home/build-tools/36.0.0/apksigner"
           if [ ! -x "$apksigner" ]; then
             echo "Could not find apksigner in the installed Android build tools" >&2
             exit 1
