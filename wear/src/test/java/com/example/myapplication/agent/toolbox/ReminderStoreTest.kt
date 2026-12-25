@@ -24,6 +24,219 @@ import java.util.concurrent.atomic.AtomicLong
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ReminderStoreTest {
+    @Test fun notificationOffersAnImmutableSnoozeActionWithoutExposingTheTitleInTheAction() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val now = System.currentTimeMillis()
+        val record = ReminderRecord("wake", "private title", now, "UTC", "key", 1,
+            ReminderStatus.SCHEDULED, "exact", true, now)
+        assertTrue(AndroidReminderNotifier(app).notify(record))
+        val manager = app.getSystemService(NotificationManager::class.java)!!
+        val card = manager.activeNotifications.single { it.id == "wake".hashCode() }.notification
+        assertEquals(2, card.actions?.size ?: 0)
+        val quickAction = card.actions[0].actionIntent
+        assertTrue(quickAction.isImmutable)
+        val quickIntent = Shadows.shadowOf(quickAction).savedIntent
+        assertEquals(AndroidReminderNotifier.ACTION_SNOOZE, quickIntent.action)
+        assertEquals("wake", quickIntent.getStringExtra(AlarmManagerReminderScheduler.EXTRA_ID))
+        assertFalse(quickIntent.toUri(0).contains("private title"))
+
+        val customAction = card.actions[1]
+        val remoteInputs = customAction.remoteInputs
+        assertEquals(1, remoteInputs?.size ?: 0)
+        val remoteInput = remoteInputs!!.single()
+        assertEquals(AndroidReminderNotifier.EXTRA_SNOOZE_REPLY, remoteInput.resultKey)
+        assertTrue(remoteInput.allowFreeFormInput)
+        assertEquals(listOf("5", "10", "15", "30", "60"), remoteInput.choices?.map { it.toString() })
+        assertFalse("RemoteInput action requires a mutable PendingIntent on API 31+", customAction.actionIntent.isImmutable)
+        val customIntent = Shadows.shadowOf(customAction.actionIntent).savedIntent
+        assertEquals(AndroidReminderNotifier.ACTION_SNOOZE_CUSTOM, customIntent.action)
+        assertEquals("wake", customIntent.getStringExtra(AlarmManagerReminderScheduler.EXTRA_ID))
+        assertEquals(app.packageName, customIntent.`package`)
+        assertFalse(customIntent.toUri(0).contains("private title"))
+    }
+
+    private class DeliveredReminder {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        private val now = AtomicLong(System.currentTimeMillis())
+        private val manager = app.getSystemService(NotificationManager::class.java)!!
+        private val prefs = app.getSharedPreferences(ReminderStore.PREFS_NAME, Context.MODE_PRIVATE)
+        private val store = ReminderStore(
+            prefs,
+            RecordingScheduler(), AndroidReminderNotifier(app),
+            { AndroidReminderNotifier.hasNotificationPermission(app) }, now::get,
+            SqliteReminderLedger(app, prefs)
+        )
+        val id: String
+
+        init {
+            Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+            id = deliver("喝水")
+        }
+
+        fun deliver(title: String): String {
+            val id = store.add(title, now.get() + 1).getString("id")
+            now.incrementAndGet()
+            assertTrue(store.onTrigger(id, revision = 1))
+            return id
+        }
+
+        fun deliverAgain() {
+            val next = record()
+            now.set(next.getLong("due_at_ms"))
+            assertTrue(store.onTrigger(id, next.getInt("revision")))
+        }
+
+        fun record(): org.json.JSONObject {
+            val items = store.list(includeHistory = true).getJSONArray("items")
+            return (0 until items.length()).map { items.getJSONObject(it) }.single { it.getString("id") == id }
+        }
+
+        fun card(target: String = id) =
+            manager.activeNotifications.singleOrNull { it.id == target.hashCode() }?.notification
+
+        fun button() = card()!!.actions.single {
+            Shadows.shadowOf(it.actionIntent).savedIntent.action == AndroidReminderNotifier.ACTION_SNOOZE
+        }.actionIntent
+        fun customButton() = card()!!.actions.single {
+            Shadows.shadowOf(it.actionIntent).savedIntent.action == AndroidReminderNotifier.ACTION_SNOOZE_CUSTOM
+        }
+        fun tap(action: android.app.PendingIntent = button()) {
+            ReminderReceiver().onReceive(app, Shadows.shadowOf(action).savedIntent)
+        }
+    }
+
+    @Test
+    fun snoozeButtonDismissesOnlyTheRearmedNotification() {
+        val reminder = DeliveredReminder()
+        val other = reminder.deliver("散步")
+        reminder.tap()
+        assertEquals("scheduled", reminder.record().getString("status"))
+        assertEquals(2, reminder.record().getInt("revision"))
+        assertTrue("Snoozed notification remained visible", reminder.card() == null)
+        assertTrue("Another reminder was dismissed", reminder.card(other) != null)
+    }
+
+    @Test
+    fun replayingAnOldSnoozeButtonCannotPostponeTheNextNotification() {
+        val reminder = DeliveredReminder()
+        val first = reminder.button()
+        reminder.tap(first)
+        reminder.deliverAgain()
+        val second = reminder.button()
+
+        reminder.tap(first)
+
+        assertEquals("fired", reminder.record().getString("status"))
+        assertEquals(2, reminder.record().getInt("revision"))
+        assertEquals(second, reminder.button())
+        reminder.tap(second)
+        assertEquals("scheduled", reminder.record().getString("status"))
+        assertEquals(3, reminder.record().getInt("revision"))
+    }
+
+    @Test
+    fun snoozeButtonCanBeRetriedAfterPermissionIsRestored() {
+        val reminder = DeliveredReminder()
+        val button = reminder.button()
+        val app = Shadows.shadowOf(reminder.app)
+        app.denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        reminder.tap(button)
+
+        assertEquals("fired", reminder.record().getString("status"))
+        assertEquals(1, reminder.record().getInt("revision"))
+        assertEquals(button, reminder.button())
+        app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        reminder.tap(button)
+        assertEquals("scheduled", reminder.record().getString("status"))
+        assertEquals(2, reminder.record().getInt("revision"))
+        assertTrue(reminder.card() == null)
+    }
+
+    @Test
+    fun customSnoozeReplyUpdatesReminderAndIgnoresInvalidText() {
+        val reminder = DeliveredReminder()
+        val action = reminder.customButton()
+        val invalid = android.content.Intent(Shadows.shadowOf(action.actionIntent).savedIntent)
+        val invalidBundle = android.os.Bundle().apply {
+            putCharSequence(AndroidReminderNotifier.EXTRA_SNOOZE_REPLY, "abc")
+        }
+        android.app.RemoteInput.addResultsToIntent(action.remoteInputs, invalid, invalidBundle)
+        ReminderReceiver().onReceive(reminder.app, invalid)
+        assertEquals("fired", reminder.record().getString("status"))
+        assertEquals(1, reminder.record().getInt("revision"))
+        assertTrue(reminder.card() != null)
+
+        val valid = android.content.Intent(Shadows.shadowOf(action.actionIntent).savedIntent)
+        val validBundle = android.os.Bundle().apply {
+            putCharSequence(AndroidReminderNotifier.EXTRA_SNOOZE_REPLY, "15分钟")
+        }
+        android.app.RemoteInput.addResultsToIntent(action.remoteInputs, valid, validBundle)
+        ReminderReceiver().onReceive(reminder.app, valid)
+        assertEquals("scheduled", reminder.record().getString("status"))
+        assertEquals(2, reminder.record().getInt("revision"))
+        assertTrue(reminder.card() == null)
+    }
+
+    @Test
+    fun concurrentNotificationSnoozeConsumesOneDeliveryOnly() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("test_notification_snooze_race", Context.MODE_PRIVATE)
+            .apply { edit().clear().commit() }
+        val now = AtomicLong(100L)
+        val scheduler = RecordingScheduler()
+        val storeA = ReminderStore(prefs, scheduler, RecordingNotifier(), { true }, now::get)
+        val storeB = ReminderStore(prefs, scheduler, RecordingNotifier(), { true }, now::get)
+        val id = storeA.add("并发提醒", 200L, zoneId = "UTC").getString("id")
+        now.set(200L)
+        assertTrue(storeA.onTrigger(id, revision = 1))
+
+        val start = CountDownLatch(1)
+        val done = CountDownLatch(2)
+        val results = java.util.Collections.synchronizedList(mutableListOf<Boolean>())
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            repeat(2) { index ->
+                pool.submit {
+                    start.await(5, TimeUnit.SECONDS)
+                    try {
+                        val store = if (index == 0) storeA else storeB
+                        results += store.snoozeFromNotification(id, revision = 1)
+                    } finally {
+                        done.countDown()
+                    }
+                }
+            }
+            start.countDown()
+            assertTrue("concurrent snooze callbacks timed out", done.await(10, TimeUnit.SECONDS))
+        } finally {
+            pool.shutdownNow()
+        }
+
+        assertEquals(1, results.count { it })
+        assertEquals(2, scheduler.scheduled.size)
+        val saved = storeA.list(includeHistory = true).getJSONArray("items").getJSONObject(0)
+        assertEquals("scheduled", saved.getString("status"))
+        assertEquals(2, saved.getInt("revision"))
+    }
+
+    @Test fun dayBoundariesFollowLocalMidnightEvenWithDaylightSaving() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("windows", Application.MODE_PRIVATE).apply { edit().clear().commit() }
+        val store = ReminderStore(prefs, RecordingScheduler(), RecordingNotifier(), { true },
+            { Instant.parse("2026-03-07T22:00:00Z").toEpochMilli() })
+        val zone = "America/New_York"
+        fun add(time: String) { store.add(time, Instant.parse(time).toEpochMilli(), zone) }
+        add("2026-03-08T04:59:59Z")
+        add("2026-03-08T05:00:00Z")
+        add("2026-03-09T04:00:00Z")
+        val result = store.list(window = "tomorrow", zone = zone)
+        assertEquals(23 * 3600000L, result.getLong("end_exclusive_ms") - result.getLong("start_ms"))
+        assertEquals(1, result.getInt("count"))
+        assertEquals("2026-03-08T05:00:00Z", result.getJSONArray("items").getJSONObject(0).getString("title"))
+        assertEquals(1, store.list(window = "today", zone = zone).getInt("count"))
+        assertEquals(3, store.list(window = "next_7_days", zone = zone).getInt("count"))
+    }
 
     private class RecordingScheduler(
         var outcome: ScheduleOutcome = ScheduleOutcome.EXACT
@@ -91,6 +304,61 @@ class ReminderStoreTest {
         store.cancel(id)
         assertFalse(store.onTrigger(id, revision = 2))
         assertTrue(notifier.notified.isEmpty())
+    }
+
+    @Test
+    fun snoozeRearmsDeliveredReminderWithARevisedSchedule() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("test_reminders_snooze", Application.MODE_PRIVATE).apply {
+            edit().clear().commit()
+        }
+        val now = AtomicLong(10_000L)
+        val scheduler = RecordingScheduler()
+        val store = ReminderStore(prefs, scheduler, RecordingNotifier(), { true }, now::get)
+        val created = store.add("喝水", 20_000L, zoneId = "UTC")
+        val id = created.getString("id")
+
+        now.set(20_000L)
+        assertTrue(store.onTrigger(id, revision = 1))
+        now.set(21_000L)
+        val snoozed = store.snooze(id)
+
+        assertEquals("scheduled", snoozed.getString("status"))
+        assertEquals(2, snoozed.getInt("revision"))
+        assertEquals(321_000L, snoozed.getLong("due_at_ms"))
+        assertEquals("fired", snoozed.getString("snoozed_from"))
+        assertEquals(2, scheduler.scheduled.size)
+    }
+
+    @Test
+    fun snoozeReceiptExplainsRevokedNotificationsFailedSchedulingAndInexactDelivery() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        fun checkReceipt(granted: Boolean, outcome: ScheduleOutcome, reason: String) {
+            val prefs = app.getSharedPreferences("test_snooze_${outcome.wire}", Context.MODE_PRIVATE)
+            val now = AtomicLong(100L)
+            val allowed = AtomicBoolean(true)
+            val scheduler = RecordingScheduler()
+            val store = ReminderStore(prefs, scheduler, RecordingNotifier(), allowed::get, now::get)
+            val id = store.add("喝水", 200L, zoneId = "UTC").getString("id")
+            now.set(200L)
+            assertTrue(store.onTrigger(id, revision = 1))
+
+            allowed.set(granted)
+            scheduler.outcome = outcome
+            val receipt = store.snooze(id, delayMs = 90_500L)
+
+            assertEquals(90_700L, receipt.getLong("due_at_ms"))
+            assertEquals(if (granted) 2 else 1, scheduler.scheduled.size)
+            assertEquals(if (granted) outcome.wire else ReminderStore.MODE_NOTIFICATION_DENIED,
+                receipt.getString("delivery_mode"))
+            assertFalse(receipt.getBoolean("delivery_guaranteed"))
+            val message = receipt.getString("message")
+            assertTrue("Expected $reason in $message", message.contains(reason))
+        }
+
+        checkReceipt(false, ScheduleOutcome.EXACT, "通知")
+        checkReceipt(true, ScheduleOutcome.UNSCHEDULED, "调度失败")
+        checkReceipt(true, ScheduleOutcome.INEXACT, "非精确")
     }
 
     @Test
@@ -457,5 +725,37 @@ class ReminderStoreTest {
         val added = store.add("喝水", baseMs + 60_000L, zoneId = "UTC")
         assertFalse(added.getBoolean("duplicate"))
         assertEquals(1, store.list().getInt("count"))
+    }
+
+    @Test
+    fun customSnoozeRemoteInputParsesBoundedDurationsAndRejectsInvalidInput() {
+        assertEquals(60_000L, AndroidReminderNotifier.parseCustomSnoozeDelayMs("1m"))
+        assertEquals(10 * 60_000L, AndroidReminderNotifier.parseCustomSnoozeDelayMs("10"))
+        assertEquals(15 * 60_000L, AndroidReminderNotifier.parseCustomSnoozeDelayMs(" 15 分钟 "))
+        assertEquals(30 * 60_000L, AndroidReminderNotifier.parseCustomSnoozeDelayMs("30 min"))
+        assertEquals(1440 * 60_000L, AndroidReminderNotifier.parseCustomSnoozeDelayMs("1440"))
+        for (invalid in listOf(null, "", "   ", "0", "-5", "1441", "abc", "10h", "10.5")) {
+            assertEquals("must reject $invalid", null, AndroidReminderNotifier.parseCustomSnoozeDelayMs(invalid))
+        }
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("test_reminders_custom_snooze", Application.MODE_PRIVATE).apply {
+            edit().clear().commit()
+        }
+        val scheduler = RecordingScheduler(ScheduleOutcome.EXACT)
+        val now = AtomicLong(1_000L)
+        val store = ReminderStore(prefs, scheduler, RecordingNotifier(), { true }, now::get)
+        val id = store.add("喝水", 2_000L, zoneId = "UTC").getString("id")
+        now.set(2_000L)
+        assertTrue(store.onTrigger(id, revision = 1))
+
+        assertFalse(store.snoozeFromNotification(id, revision = 1, delayMs = 30_000L))
+        assertFalse(store.snoozeFromNotification(id, revision = 1, delayMs = ReminderStore.MAX_SNOOZE_MS + 1L))
+        assertEquals(1, scheduler.scheduled.size)
+
+        assertTrue(store.snoozeFromNotification(id, revision = 1, delayMs = 10 * 60_000L))
+        val updated = store.list().getJSONArray("items").getJSONObject(0)
+        assertEquals(2, updated.getInt("revision"))
+        assertEquals(2_000L + 10 * 60_000L, updated.getLong("due_at_ms"))
     }
 }

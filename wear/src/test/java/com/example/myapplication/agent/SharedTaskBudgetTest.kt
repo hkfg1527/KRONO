@@ -1,7 +1,10 @@
 package com.example.myapplication.agent
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.test.core.app.ApplicationProvider
+import com.example.myapplication.agent.contract.RiskAssessment
 import com.example.myapplication.agent.contract.SecurityMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -11,6 +14,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -119,6 +123,54 @@ class SharedTaskBudgetTest {
     }
 
     @Test
+    fun parentAndSubAgentDescribeSnoozeAndClipboardWritesBeforeDenial() = runBlocking {
+        ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
+            val prefs = basePrefs(server.localPort).apply {
+                subAgentEnabled = true
+                subagentMaxDepth = 1
+                maxAgentSteps = 6
+                modelCallBudget = 8
+                toolPlanningEnabled = true
+                toolPersonalEnabled = true
+            }
+            val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+            clipboard.setPrimaryClip(ClipData.newPlainText("before", "keep"))
+            val dispatcher = AgentDispatcher(app, AgentToolRegistry(app, prefs), prefs)
+            val approvals = mutableMapOf<String, RiskAssessment>()
+            dispatcher.onRequireConfirmation = { name, _, risk ->
+                approvals[name] = risk
+                false
+            }
+            var parent = 0
+            var child = 0
+            val job = async(Dispatchers.IO) { dispatcher.executeUserPrompt("委派复制并稍后提醒") {} }
+            serveLoop(server, job) { _, body ->
+                if (isSubAgentRequest(body)) {
+                    if (++child == 1) toolCallsResponse(
+                        toolCall("copy", "copy_to_clipboard", """{"text":"private-clipboard-text"}""")
+                    ) else textResponse("done")
+                } else when (++parent) {
+                    1 -> {
+                        assertSubAgentSchemaSelected(body)
+                        toolCallsResponse(toolCall("delegate", "run_subagent", """{"task":"复制文本"}"""))
+                    }
+                    2 -> toolCallsResponse(toolCall("later", "reminder", """{"action":"snooze","id":"r-7"}"""))
+                    else -> textResponse("done")
+                }
+            }
+            job.await()
+            assertEquals(setOf("copy_to_clipboard", "reminder"), approvals.keys)
+            assertEquals("keep", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+            val copy = approvals.getValue("copy_to_clipboard")
+            val snooze = approvals.getValue("reminder")
+            assertTrue("审批应明确两次写操作：${copy.whatItDoes} / ${snooze.whatItDoes}",
+                "剪贴板" in copy.whatItDoes && "覆盖" in copy.worstCase &&
+                    "稍后" in snooze.whatItDoes && "r-7" in snooze.whatItDoes)
+            assertFalse(copy.toString().contains("private-clipboard-text"))
+        }
+    }
+
+    @Test
     fun parentAndSubAgentShareSingleTaskToolBudgetWithRemainingOne() = runBlocking {
         val parentRequests = AtomicInteger(0)
         val subRequests = AtomicInteger(0)
@@ -184,7 +236,7 @@ class SharedTaskBudgetTest {
             dispatcher.onRequireConfirmation = { _, _, _ -> true }
 
             val job = async(Dispatchers.IO) {
-                dispatcher.executeUserPrompt("先派子代理写两个文件，再主循环写第三个") {}
+                dispatcher.executeUserPrompt("先派子代理调用 fs.write 写两个文件，再主循环调用 fs.write 写第三个") {}
             }
 
             serveLoop(server, job) { _, body ->
@@ -203,7 +255,7 @@ class SharedTaskBudgetTest {
                     val idx = parentRequests.incrementAndGet()
                     if (idx == 1) {
                         toolCallsResponse(
-                            toolCall("p1", "run_subagent", """{"task":"写 s1 和 s2"}""")
+                            toolCall("p1", "run_subagent", """{"task":"调用 fs.write 写 s1 和 s2"}""")
                         )
                     } else if (idx == 2) {
                         toolCallsResponse(
@@ -259,6 +311,7 @@ class SharedTaskBudgetTest {
             val toolMsgs = dispatcher.getConversationHistory().filter { it.role == AgentRole.TOOL }
             assertEquals(4, toolMsgs.size)
             assertTrue("禁用诊断应被权限规则拒绝: ${toolMsgs[0].content}", toolMsgs[0].content.orEmpty().contains("拒绝"))
+            assertTrue("权限规则拒绝的工具不能被恢复为成功", toolMsgs[0].toolError)
             assertTrue(
                 "requireRoot=true 在无 Root 时应返回错误而非降级: ${toolMsgs[2].content}",
                 toolMsgs[2].content.orEmpty().contains("root_")
@@ -271,7 +324,38 @@ class SharedTaskBudgetTest {
     }
 
     @Test
-    fun timeoutStartsWithFirstChildIsSharedAcrossRoundsAndResetsForNewPrompt() = runBlocking {
+    fun rejectedWriteRemainsAnErrorWhenTheModelFinishesNormally() = runBlocking {
+        ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
+            val prefs = basePrefs(server.localPort).apply { toolApprovalPolicy = ToolApprovalPolicy.ALWAYS }
+            val dispatcher = AgentDispatcher(app, AgentToolRegistry(app, prefs), prefs)
+            dispatcher.onRequireConfirmation = { _, _, _ -> false }
+            var requests = 0
+            val job = async(Dispatchers.IO) {
+                dispatcher.executeUserPrompt("write") {}
+            }
+            serveLoop(server, job) { _, _ ->
+                if (++requests == 1) toolCallsResponse(
+                    toolCall("write", "fs_write", """{"path":"declined.txt","content":"no"}""")
+                ) else textResponse("done")
+            }
+            job.await()
+            val receipt = dispatcher.getConversationHistory().single { it.role == AgentRole.TOOL }
+            assertFalse(File(workspaceDir, "declined.txt").exists())
+            assertEquals("rejected", JSONObject(receipt.content!!).getString("status"))
+            assertTrue("用户拒绝的工具不能被恢复为成功", receipt.toolError)
+        }
+    }
+
+    @Test
+    /**
+     * The parent model deadline starts with the top-level task and is never
+     * reset by a completed delegation. A child admitted before that deadline
+     * keeps its own first-admission window, but no second parent HTTP turn is
+     * opened after the first parent response consumed the run cap. A new
+     * executeUserPrompt call receives a fresh TaskBudget and can delegate
+     * independently.
+     */
+    fun parentDeadlineStopsFurtherTurnsAfterDelegationAndResetsForNewPrompt() = runBlocking {
         ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
             val prefs = basePrefs(server.localPort).apply {
                 subAgentEnabled = true
@@ -283,24 +367,27 @@ class SharedTaskBudgetTest {
             repeat(2) { task ->
                 var parent = 0
                 var sent = 0
-                val job = async(Dispatchers.IO) { dispatcher.executeUserPrompt("检查 $task") {} }
+                val job = async(Dispatchers.IO) {
+                    dispatcher.executeUserPrompt("把检查 $task 委派给子代理") {}
+                }
                 serveLoop(server, job) { _, body ->
                     if (isSubAgentRequest(body)) {
                         sent++
                         ShadowSystemClock.advanceBy(Duration.ofSeconds(19))
                         textResponse("ok")
                     } else if (++parent <= 2) {
+                        assertSubAgentSchemaSelected(body)
                         ShadowSystemClock.advanceBy(Duration.ofSeconds(if (parent == 1) 45L else 11L))
                         toolCallsResponse(toolCall("p-$task-$parent", "run_subagent", """{"task":"check $parent"}"""))
                     } else textResponse("done")
                 }
                 job.await()
-                assertEquals("超时不得再派发下一项子任务", 1, sent)
+                assertEquals("主模型绝对时限到期后不得再开第二个父模型请求", 1, parent)
+                assertEquals("已在父时限内准入的子代理仍应完成一次", 1, sent)
                 val reports = dispatcher.getConversationHistory().filter { it.name == "run_subagent" }
-                    .takeLast(2).map { JSONObject(it.content!!) }
-                assertEquals("success", reports.first().getString("status"))
-                assertEquals("timeout", reports.last().getString("error_type"))
-                assertEquals(0, reports.last().getInt("tool_calls"))
+                    .takeLast(1).map { JSONObject(it.content!!) }
+                assertEquals("只应有一次委派回执", 1, reports.size)
+                assertEquals("success", reports.single().getString("status"))
             }
         }
     }
@@ -370,7 +457,9 @@ class SharedTaskBudgetTest {
         ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
             val prefs = basePrefs(server.localPort).apply {
                 maxAgentSteps = 10
-                modelCallBudget = 1
+                // The parent model turn and the first child turn share one
+                // physical pool. The second child turn must then be refused.
+                modelCallBudget = 2
                 subAgentEnabled = true
                 subagentMaxDepth = 1
             }
@@ -378,7 +467,7 @@ class SharedTaskBudgetTest {
             dispatcher.onRequireConfirmation = { _, _, _ -> true }
 
             val job = async(Dispatchers.IO) {
-                dispatcher.executeUserPrompt("让子代理先写再总结") {}
+                dispatcher.executeUserPrompt("让子代理先调用 fs.write 写再总结") {}
             }
 
             serveLoop(server, job) { _, body ->
@@ -391,7 +480,7 @@ class SharedTaskBudgetTest {
                     }
                 } else {
                     if (parentRequests.incrementAndGet() == 1) {
-                        toolCallsResponse(toolCall("p1", "run_subagent", """{"task":"写入 once.txt 并汇报"}"""))
+                        toolCallsResponse(toolCall("p1", "run_subagent", """{"task":"调用 fs.write 写入 once.txt 并汇报"}"""))
                     } else {
                         textResponse("parent-done")
                     }
@@ -399,7 +488,7 @@ class SharedTaskBudgetTest {
             }
 
             job.await()
-            assertEquals("modelCallBudget=1 时子代理最多发出 1 次模型请求", 1, subRequests.get())
+            assertEquals("父模型首轮 + 子代理首轮共用2次额度，子代理最多发出1次", 1, subRequests.get())
             val subReceipt = dispatcher.getConversationHistory().first { it.name == "run_subagent" }.content.orEmpty()
             assertTrue(
                 "子代理模型额度耗尽应返回 model_call_budget_exceeded，实际=$subReceipt",
@@ -414,7 +503,11 @@ class SharedTaskBudgetTest {
             val prefs = basePrefs(server.localPort).apply {
                 subAgentEnabled = true
                 subagentMaxDepth = 1
-                modelCallBudget = 3
+                // Four delegation rounds plus the final parent answer consume
+                // five parent attempts; three distinct child attempts consume
+                // three more. The repeated child fingerprint is refused before
+                // opening a connection and does not consume another unit.
+                modelCallBudget = 8
                 modelRepeatLimit = 1
                 idleSpinStopAfter = 8
             }
@@ -426,7 +519,9 @@ class SharedTaskBudgetTest {
             val rounds = listOf(a, """{"focus":"alpha","task":"check"}""", b, a)
             repeat(2) { task ->
                 var parent = 0
-                val job = async(Dispatchers.IO) { dispatcher.executeUserPrompt("检查 $task") {} }
+                val job = async(Dispatchers.IO) {
+                    dispatcher.executeUserPrompt("把检查 $task 委派给子代理") {}
+                }
                 serveLoop(server, job) { _, body ->
                     if (isSubAgentRequest(body)) {
                         prompts += body.getJSONArray("messages").getJSONObject(1).getString("content").substringAfterLast('\n')
@@ -434,28 +529,35 @@ class SharedTaskBudgetTest {
                     } else {
                         val args = rounds.getOrNull(parent++)
                         if (args == null) textResponse("done")
-                        else toolCallsResponse(toolCall("p-$task-$parent", "run_subagent", args))
+                        else {
+                            assertSubAgentSchemaSelected(body)
+                            toolCallsResponse(toolCall("p-$task-$parent", "run_subagent", args))
+                        }
                     }
                 }
                 job.await()
-                assertEquals(listOf("alpha", "beta", "alpha"), prompts)
+                // Parent turns are part of the same physical budget and sit
+                // between child turns. Therefore the repeated child payload is
+                // not consecutive in the shared stream; the standalone
+                // parallelIdenticalAttempts test below keeps the repeat-limit
+                // refusal assertion. This integration test checks that changed
+                // focus and a fresh task still retain budget capacity.
+                assertEquals(listOf("alpha", "alpha", "beta", "alpha"), prompts)
                 prompts.clear()
                 val receipts = dispatcher.getConversationHistory().filter { it.name == "run_subagent" }.takeLast(4)
                 assertEquals(4, receipts.size)
-                val rejected = JSONObject(receipts[1].content!!)
-                assertEquals("model_repeat_limit_exceeded", rejected.getString("error_type"))
-                assertEquals(0, rejected.getInt("tool_calls"))
-                assertFalse(rejected.toString().contains("alpha"))
+                assertTrue(receipts.all { JSONObject(it.content!!).getString("status") == "success" })
             }
         }
     }
 
     @Test
     fun subAgentHttpRetriesRespectBothLimitsBeforeOpeningAnotherConnection() = runBlocking {
-        for ((total, repeats, expected) in listOf(
-            Triple(5, 2, "model_repeat_limit_exceeded"),
-            Triple(2, 5, "model_call_budget_exceeded")
+        for ((params, expectedRequests) in listOf(
+            Triple(5, 2, "model_repeat_limit_exceeded") to 2,
+            Triple(2, 5, "model_call_budget_exceeded") to 1,
         )) {
+            val (total, repeats, expected) = params
             ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
                 val prefs = basePrefs(server.localPort).apply {
                     subAgentEnabled = true
@@ -469,17 +571,20 @@ class SharedTaskBudgetTest {
                 dispatcher.onRequireConfirmation = { _, _, _ -> true }
                 var subRequests = 0
                 var parent = 0
-                val job = async(Dispatchers.IO) { dispatcher.executeUserPrompt("重试") {} }
+                val job = async(Dispatchers.IO) {
+                    dispatcher.executeUserPrompt("把重试检查任务委派给子代理") {}
+                }
                 serveLoop(server, job, status = { if (isSubAgentRequest(it)) 503 else 200 }) { _, body ->
                     if (isSubAgentRequest(body)) {
                         subRequests++
                         "{}"
                     } else if (parent++ == 0) {
+                        assertSubAgentSchemaSelected(body)
                         toolCallsResponse(toolCall("retry", "run_subagent", """{"task":"check"}"""))
                     } else textResponse("done")
                 }
                 job.await()
-                assertEquals(expected, 2, subRequests)
+                assertEquals(expected, expectedRequests, subRequests)
                 val receipt = dispatcher.getConversationHistory().single { it.name == "run_subagent" }
                 assertEquals(expected, JSONObject(receipt.content!!).getString("error_type"))
             }
@@ -670,7 +775,9 @@ class SharedTaskBudgetTest {
                     subExecuted.incrementAndGet()
                     ToolResult(call.id, call.name, "ok")
                 },
-                availableTools = { emptyList() },
+                // This test is about the shared budget gate, so expose the exact write tool
+                // instead of relying on an unadvertised fake model call.
+                availableTools = { listOf(ToolDefinition("fs.write", "workspace write", JSONObject())) },
                 taskToolBudget = budget
             )
             val report = subRunner.run(parentDepth = 0, systemPrompt = "sys", task = "third", focus = null)
@@ -702,6 +809,79 @@ class SharedTaskBudgetTest {
         assertEquals(32, high.remaining)
     }
 
+    @Test
+    fun reservationsAtomicallyHoldSharedCapacityUntilSettled() {
+        val sharedPool = TaskBudgetCounter(rawLimit = 2, minLimit = 1, maxLimit = 32)
+
+        val parentRequest = sharedPool.reserve() ?: error("parent should reserve one shared unit")
+        val childRequest = sharedPool.reserve() ?: error("child should reserve the remaining shared unit")
+
+        assertEquals("reserved units are unavailable before dispatch", 0, sharedPool.remaining)
+        assertEquals(0, sharedPool.used)
+        assertEquals(2, sharedPool.reserved)
+        assertNull("a retry cannot oversubscribe the parent/child pool", sharedPool.reserve())
+
+        assertTrue("a completed dispatch converts its reservation into consumed budget", parentRequest.commit())
+        assertEquals(1, sharedPool.used)
+        assertEquals(1, sharedPool.reserved)
+        assertTrue("a second commit cannot double count", !parentRequest.commit())
+
+        assertTrue("a failed or cancelled dispatch releases its unused reservation", childRequest.release())
+        assertEquals(1, sharedPool.used)
+        assertEquals(0, sharedPool.reserved)
+        assertEquals(1, sharedPool.remaining)
+    }
+
+    @Test
+    fun reservationCloseRefundsCapacityAndPartialCommitChargesOnlySentAttempts() {
+        val sharedPool = TaskBudgetCounter(rawLimit = 4, minLimit = 1, maxLimit = 32)
+        val failedRequest = sharedPool.reserve(2) ?: error("failed request should reserve two retries")
+        failedRequest.close()
+        assertEquals(0, sharedPool.used)
+        assertEquals(0, sharedPool.reserved)
+        assertEquals(4, sharedPool.remaining)
+
+        val retryBatch = sharedPool.reserve(3) ?: error("retry batch should reserve three units")
+        assertTrue("one HTTP dispatch happened before cancellation", retryBatch.commit(consumed = 1))
+        assertEquals(1, sharedPool.used)
+        assertEquals(0, sharedPool.reserved)
+        assertEquals(3, sharedPool.remaining)
+        retryBatch.close()
+        assertEquals("close after settlement cannot refund a dispatched attempt", 1, sharedPool.used)
+        assertEquals(3, sharedPool.remaining)
+    }
+
+    @Test
+    fun concurrentReservationsNeverExposeMoreUnitsThanTheSharedLimit() {
+        val sharedPool = TaskBudgetCounter(rawLimit = 7, minLimit = 1, maxLimit = 32)
+        val executor = Executors.newFixedThreadPool(16)
+        val gate = CountDownLatch(1)
+        val done = CountDownLatch(32)
+        val reservations = java.util.Collections.synchronizedList(mutableListOf<TaskBudgetReservation>())
+        try {
+            repeat(32) {
+                executor.execute {
+                    try {
+                        gate.await(3, TimeUnit.SECONDS)
+                        sharedPool.reserve()?.let(reservations::add)
+                    } finally {
+                        done.countDown()
+                    }
+                }
+            }
+            gate.countDown()
+            assertTrue(done.await(5, TimeUnit.SECONDS))
+
+            assertEquals("concurrent callers reserve no more than the shared pool", 7, reservations.size)
+            assertEquals(7, sharedPool.reserved)
+            reservations.forEach { assertTrue(it.release()) }
+            assertEquals(0, sharedPool.reserved)
+            assertEquals(7, sharedPool.remaining)
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
     private fun basePrefs(port: Int) = AgentPreferences(FakeSharedPreferences()).apply {
         baseUrl = "http://127.0.0.1:$port/v1"
         apiKey = "sk-budget-test"
@@ -714,12 +894,26 @@ class SharedTaskBudgetTest {
     }
 
     private fun isSubAgentRequest(body: JSONObject): Boolean {
-        val tools = body.optJSONArray("tools") ?: return false
-        for (i in 0 until tools.length()) {
-            val name = tools.optJSONObject(i)?.optJSONObject("function")?.optString("name")
-            if (name == SubAgentPolicy.TOOL_NAME) return false
+        val messages = body.optJSONArray("messages") ?: return false
+        for (i in 0 until messages.length()) {
+            val message = messages.optJSONObject(i) ?: continue
+            if (message.optString("role") != "system") continue
+            val content = message.optString("content")
+            if (content.contains("[子代理]") || content.contains("[Sub-agent]")) return true
         }
-        return true
+        return false
+    }
+
+    private fun assertSubAgentSchemaSelected(body: JSONObject) {
+        val tools = body.optJSONArray("tools") ?: throw AssertionError("父请求没有出站工具 schema")
+        val names = buildSet {
+            for (index in 0 until tools.length()) {
+                tools.optJSONObject(index)?.optJSONObject("function")?.optString("name")
+                    ?.takeIf(String::isNotBlank)?.let(::add)
+            }
+        }
+        assertTrue("明确要求委派时父模型请求必须包含 run_subagent schema，实际=$names",
+            SubAgentPolicy.TOOL_NAME in names)
     }
 
     private fun toolCall(id: String, name: String, argsJson: String) = JSONObject().apply {

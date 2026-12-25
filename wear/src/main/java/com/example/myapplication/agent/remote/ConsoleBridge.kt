@@ -11,11 +11,23 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.example.myapplication.agent.AgentDispatcher
+import com.example.myapplication.agent.AgentRole
 import com.example.myapplication.agent.GestureAction
 import com.example.myapplication.agent.ModelConfigCodec
 import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.runtime.AgentRuntimeSnapshot
 import com.example.myapplication.agent.runtime.RuntimeController
+import com.example.myapplication.agent.runtime.TaskRuntimeState
+import com.example.myapplication.agent.runtime.TaskCheckpoint
+import com.example.myapplication.agent.runtime.TaskCheckpointStatus
+import com.example.myapplication.agent.runtime.HarnessEventKind
+import com.example.myapplication.agent.runtime.HarnessEventStore
+import com.example.myapplication.agent.runtime.HarnessToolOutcome
+import com.example.myapplication.agent.runtime.PersistentHarnessEventStore
+import com.example.myapplication.agent.runtime.StoredHarnessEvent
 import com.example.myapplication.agent.RuntimeDependencies
+import com.example.myapplication.agent.TaskStatus
+import com.example.myapplication.agent.contract.ConversationBlock
 import com.example.myapplication.agent.ReasoningEffort
 import com.example.myapplication.agent.SandboxLevel
 import com.example.myapplication.agent.SettingsChangeBus
@@ -43,6 +55,13 @@ import com.example.myapplication.presentation.ui.settings.WearAppearance
 import com.example.myapplication.voice.AsrResult
 import com.example.myapplication.voice.AudioRecordWavCapture
 import com.example.myapplication.voice.VoiceAsrGateway
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 /**
@@ -547,6 +566,141 @@ internal class AgentMemoryConsolePort(
 /** 把控制台接线到 App 现有的业务实现：偏好、特权层、ASR 网关、模型发现、assets。 */
 internal object ConsoleBridge {
 
+    internal data class RunEvidenceProjection(
+        val runId: String?,
+        val harnessState: String,
+        val harnessEventCount: Int?,
+        val harnessEventsTruncated: Boolean?,
+        val latestSafeHarnessEvent: ConsoleSafeHarnessEvent?,
+        val checkpointRecoveryState: String,
+        val verifierState: String = "NOT_PRESENT",
+        val receiptOutcome: String? = null,
+        val receiptCursorPresent: Boolean? = null,
+    ) {
+        val recoveryRequired: Boolean
+            get() = checkpointRecoveryState in setOf("EXECUTION_IN_PROGRESS", "RECOVERY_REQUIRED")
+    }
+
+    /**
+     * Read only the durable run-scoped Harness sidecar and checkpoint. A lookup failure or
+     * missing run identity stays explicit, while all verifier state remains NOT_PRESENT
+     * because this runtime has no independent verifier source wired into the projection.
+     */
+    internal fun projectRunEvidence(
+        checkpoint: TaskCheckpoint?,
+        checkpointUnavailable: Boolean,
+        harnessEventStore: HarnessEventStore,
+    ): RunEvidenceProjection {
+        if (checkpointUnavailable) return RunEvidenceProjection(
+            runId = null,
+            harnessState = "UNAVAILABLE",
+            harnessEventCount = null,
+            harnessEventsTruncated = null,
+            latestSafeHarnessEvent = null,
+            checkpointRecoveryState = "UNAVAILABLE",
+            receiptCursorPresent = null,
+        )
+        val state = checkpoint?.let(::checkpointRecoveryState) ?: "NO_CHECKPOINT"
+        val cursorPresent = checkpoint?.receiptCursor != null
+        val runId = checkpoint?.runId
+        if (runId.isNullOrBlank()) return RunEvidenceProjection(
+            runId = null,
+            harnessState = "NO_RUN_ID",
+            harnessEventCount = null,
+            harnessEventsTruncated = null,
+            latestSafeHarnessEvent = null,
+            checkpointRecoveryState = state,
+            receiptCursorPresent = cursorPresent,
+        )
+
+        val events = mutableListOf<StoredHarnessEvent>()
+        var afterCursor = 0L
+        var pagesRead = 0
+        var truncated = false
+        while (true) {
+            if (pagesRead >= MAX_HARNESS_PAGES) {
+                truncated = true
+                break
+            }
+            val page = harnessEventStore.readRun(
+                runId = runId,
+                afterCursor = afterCursor,
+                limit = HARNESS_PAGE_SIZE,
+            ).getOrElse {
+                return RunEvidenceProjection(
+                    runId, "UNAVAILABLE", null, null, null, state,
+                    receiptCursorPresent = cursorPresent,
+                )
+            }
+            pagesRead += 1
+            events += page.events
+            if (!page.hasMore) break
+            if (page.events.isEmpty() || page.nextCursor <= afterCursor) {
+                return RunEvidenceProjection(
+                    runId, "UNAVAILABLE", null, null, null, state,
+                    receiptCursorPresent = cursorPresent,
+                )
+            }
+            afterCursor = page.nextCursor
+            if (events.size >= PersistentHarnessEventStore.MAX_ENTRIES) {
+                events.subList(PersistentHarnessEventStore.MAX_ENTRIES, events.size).clear()
+                truncated = true
+                break
+            }
+        }
+
+        var expectedSequence = events.firstOrNull()?.event?.sequence ?: 1L
+        if (events.isNotEmpty() && events.first().event.kind != HarnessEventKind.TASK_STARTED) {
+            truncated = true
+        }
+        if (events.isNotEmpty()) {
+            for (stored in events) {
+                if (stored.event.sequence != expectedSequence) {
+                    truncated = true
+                    break
+                }
+                expectedSequence += 1L
+            }
+        }
+        val latestEvent = events.lastOrNull()?.event
+        val latestReceiptEvent = events.asReversed().firstOrNull { stored ->
+            stored.event.kind == HarnessEventKind.TOOL_RESULT_RECORDED
+        }?.event
+        val safeLatest = latestEvent?.takeUnless { truncated }?.let { event ->
+            ConsoleSafeHarnessEvent(
+                kind = event.kind.name,
+                sequence = event.sequence,
+                durable = true,
+                terminal = event.kind == HarnessEventKind.TASK_STOPPED || event.kind == HarnessEventKind.TASK_FAILED,
+                toolOutcome = event.toolOutcome?.name,
+            )
+        }
+        return RunEvidenceProjection(
+            runId = runId,
+            harnessState = "AVAILABLE",
+            harnessEventCount = events.size,
+            harnessEventsTruncated = truncated,
+            latestSafeHarnessEvent = safeLatest,
+            checkpointRecoveryState = state,
+            receiptOutcome = latestReceiptEvent?.toolOutcome?.name,
+            receiptCursorPresent = cursorPresent,
+        )
+    }
+
+    private fun checkpointRecoveryState(checkpoint: TaskCheckpoint): String = when (checkpoint.status) {
+        TaskCheckpointStatus.RECOVERY_REQUIRED -> if (checkpoint.detailCode == "execution_in_progress") {
+            "EXECUTION_IN_PROGRESS"
+        } else "RECOVERY_REQUIRED"
+        TaskCheckpointStatus.WAITING_APPROVAL -> "WAITING_APPROVAL"
+        TaskCheckpointStatus.COMPLETED -> "COMPLETED"
+        TaskCheckpointStatus.FAILED -> "FAILED"
+        TaskCheckpointStatus.CANCELLED -> "CANCELLED"
+        TaskCheckpointStatus.INTERRUPTED -> "INTERRUPTED"
+    }
+
+    private const val HARNESS_PAGE_SIZE = 128
+    private const val MAX_HARNESS_PAGES = PersistentHarnessEventStore.MAX_ENTRIES / HARNESS_PAGE_SIZE
+
     fun buildApi(context: Context, serverPort: () -> Int): ConsoleApi {
         val appContext = context.applicationContext ?: context
         val runtime = RuntimeDependencies.from(appContext)
@@ -555,6 +709,7 @@ internal object ConsoleBridge {
         val privilege = runtime.privilege
         val tokens = ConsoleTokenStore(appContext)
         val startedAtMs = SystemClock.elapsedRealtime()
+        val streamScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         return ConsoleApi(
             settings = AgentPreferencesSettingsPort(preferences, appearancePrefs),
             capabilities = { capabilitiesOf(appContext, privilege, preferences) },
@@ -571,7 +726,221 @@ internal object ConsoleBridge {
                 lockDurationMs = preferences.consoleLockoutMinutes * 60_000L
             ),
             memory = AgentMemoryConsolePort(runtime.memory, preferences),
+            tasks = object : ConsoleTaskPort {
+                override fun list(): List<ConsoleTaskSummary> {
+                    // Pair one owner snapshot with each session's durable checkpoint and
+                    // matching run-scoped Harness sidecar. Never expose session titles.
+                    val snapshot = runtime.runtime.state.value
+                    return snapshot.sessions.map { session ->
+                        val task: TaskRuntimeState? = snapshot.tasks[session.id]
+                        val checkpointResult = runCatching { runtime.taskCheckpoints.load(session.id) }
+                        val evidence = projectRunEvidence(
+                            checkpoint = checkpointResult.getOrNull(),
+                            checkpointUnavailable = checkpointResult.isFailure,
+                            harnessEventStore = runtime.harnessEventStore,
+                        )
+                        val blocks = task?.agentState?.conversationBlocks.orEmpty()
+                        val activeToolNames = blocks
+                            .asSequence()
+                            .filterIsInstance<ConversationBlock.ToolCall>()
+                            .filter { it.isExecuting }
+                            .map { it.toolName }
+                            .distinct()
+                            .take(4)
+                            .toList()
+                        val approval = task?.pendingApproval
+                        val status = when {
+                            approval != null -> TaskStatus.WAITING_APPROVAL.name
+                            task?.isExecuting == true -> TaskStatus.RUNNING.name
+                            evidence.recoveryRequired -> "RECOVERY_REQUIRED"
+                            else -> session.taskStatus.name
+                        }
+                        val loopPhase = when {
+                            approval != null -> "WAITING_APPROVAL"
+                            activeToolNames.isNotEmpty() -> "TOOL_EXECUTING"
+                            task?.isThinkingActive == true -> "MODEL_THINKING"
+                            task?.isExecuting == true -> "RUNNING"
+                            else -> null
+                        }
+                        ConsoleTaskSummary(
+                            id = session.id,
+                            status = status,
+                            activeToolCount = blocks.count { it is ConversationBlock.ToolCall && it.isExecuting },
+                            completedToolCount = task?.agentState?.completedToolResults?.size
+                                ?: session.history.count { it.role == AgentRole.TOOL },
+                            createdAtMs = session.createdAt,
+                            active = session.id == snapshot.activeSessionId,
+                            runId = evidence.runId,
+                            harnessState = evidence.harnessState,
+                            harnessEventCount = evidence.harnessEventCount,
+                            harnessEventsTruncated = evidence.harnessEventsTruncated,
+                            latestSafeHarnessEvent = evidence.latestSafeHarnessEvent,
+                            checkpointRecoveryState = evidence.checkpointRecoveryState,
+                            verifierState = evidence.verifierState,
+                            receiptOutcome = evidence.receiptOutcome,
+                            receiptCursorPresent = evidence.receiptCursorPresent,
+                            activeToolNames = activeToolNames,
+                            loopPhase = loopPhase,
+                            approvalRequestId = approval?.requestId,
+                            approvalToolName = approval?.toolName,
+                            approvalRememberable = approval?.risk?.rememberable,
+                        )
+                    }
+                }
+
+                override fun subscribe(onChange: () -> Unit): () -> Unit {
+                    val job = streamScope.launch {
+                        runtime.runtime.state
+                            .map(::taskStreamKey)
+                            .distinctUntilChanged()
+                            .drop(1)
+                            .collect { onChange() }
+                    }
+                    return { job.cancel() }
+                }
+            },
+            taskControl = buildTaskControlPort(runtime.runtime),
         )
+    }
+
+    private fun buildTaskControlPort(controller: RuntimeController): ConsoleTaskControlPort =
+        object : ConsoleTaskControlPort {
+            override fun start(sessionId: String?, prompt: String, requestId: String): ConsoleControlResult =
+                runControl {
+                    if (!controller.acceptsCalls) {
+                        return@runControl ConsoleControlResult(false, error = "runtime_unavailable", status = 503)
+                    }
+                    val snapshot = controller.state.value
+                    val targetId = if (sessionId != null) {
+                        if (snapshot.sessions.none { it.id == sessionId }) {
+                            return@runControl ConsoleControlResult(
+                                false,
+                                sessionId = sessionId,
+                                error = "session_not_found",
+                                status = 404,
+                            )
+                        }
+                        sessionId
+                    } else {
+                        snapshot.activeSessionId.takeIf { id -> snapshot.sessions.any { it.id == id } }
+                            ?: snapshot.sessions.firstOrNull()?.id
+                            ?: controller.createSession().id
+                    }
+                    if (!controller.startTask(targetId, prompt)) {
+                        return@runControl ConsoleControlResult(
+                            false,
+                            sessionId = targetId,
+                            error = "task_rejected",
+                            status = 409,
+                        )
+                    }
+                    ConsoleControlResult(true, sessionId = targetId, status = 200)
+                }
+
+            override fun stop(sessionId: String, requestId: String): ConsoleControlResult =
+                runControl {
+                    if (!controller.acceptsCalls) {
+                        return@runControl ConsoleControlResult(false, sessionId = sessionId, error = "runtime_unavailable", status = 503)
+                    }
+                    if (controller.state.value.sessions.none { it.id == sessionId }) {
+                        return@runControl ConsoleControlResult(
+                            false,
+                            sessionId = sessionId,
+                            error = "session_not_found",
+                            status = 404,
+                        )
+                    }
+                    controller.stopTask(sessionId)
+                    ConsoleControlResult(true, sessionId = sessionId, status = 200)
+                }
+
+            override fun approve(
+                sessionId: String,
+                approvalRequestId: String,
+                decision: ConsoleApprovalDecision,
+                requestId: String,
+            ): ConsoleControlResult = runControl {
+                if (!controller.acceptsCalls) {
+                    return@runControl ConsoleControlResult(false, sessionId = sessionId, error = "runtime_unavailable", status = 503)
+                }
+                val snapshot = controller.state.value
+                if (snapshot.sessions.none { it.id == sessionId }) {
+                    return@runControl ConsoleControlResult(
+                        false,
+                        sessionId = sessionId,
+                        error = "session_not_found",
+                        status = 404,
+                    )
+                }
+                val pending = snapshot.tasks[sessionId]?.pendingApproval
+                    ?: return@runControl ConsoleControlResult(
+                        false,
+                        sessionId = sessionId,
+                        error = "approval_not_found",
+                        status = 409,
+                    )
+                if (pending.requestId != approvalRequestId) {
+                    return@runControl ConsoleControlResult(
+                        false,
+                        sessionId = sessionId,
+                        error = "approval_mismatch",
+                        status = 409,
+                    )
+                }
+                if (decision == ConsoleApprovalDecision.ALLOW_AND_REMEMBER && !pending.risk.rememberable) {
+                    return@runControl ConsoleControlResult(
+                        false,
+                        sessionId = sessionId,
+                        error = "approval_not_rememberable",
+                        status = 409,
+                    )
+                }
+                val accepted = when (decision) {
+                    ConsoleApprovalDecision.ALLOW_ONCE -> controller.approveTask(sessionId, approvalRequestId)
+                    ConsoleApprovalDecision.ALLOW_AND_REMEMBER -> controller.approveTaskAndRemember(sessionId, approvalRequestId)
+                    ConsoleApprovalDecision.DENY -> controller.rejectTask(sessionId, approvalRequestId)
+                }
+                if (accepted) {
+                    ConsoleControlResult(true, sessionId = sessionId, status = 200)
+                } else {
+                    ConsoleControlResult(false, sessionId = sessionId, error = "approval_rejected", status = 409)
+                }
+            }
+
+            private inline fun runControl(block: () -> ConsoleControlResult): ConsoleControlResult = try {
+                block()
+            } catch (_: Exception) {
+                ConsoleControlResult(false, error = "runtime_unavailable", status = 503)
+            }
+        }
+
+    /** Lightweight key projection over runtime state so SSE notifies without disk scans. */
+    private fun taskStreamKey(snapshot: AgentRuntimeSnapshot): List<Any?> = buildList {
+        add(snapshot.activeSessionId)
+        for (session in snapshot.sessions) {
+            val task = snapshot.tasks[session.id]
+            val approval = task?.pendingApproval
+            val blocks = task?.agentState?.conversationBlocks.orEmpty()
+            add(session.id)
+            add(session.taskStatus.name)
+            add(session.history.count { it.role == AgentRole.TOOL })
+            add(task?.isExecuting == true)
+            add(task?.isThinkingActive == true)
+            add(task?.agentState?.completedToolResults?.size ?: -1)
+            add(blocks.count { it is ConversationBlock.ToolCall && it.isExecuting })
+            add(
+                blocks.asSequence()
+                    .filterIsInstance<ConversationBlock.ToolCall>()
+                    .filter { it.isExecuting }
+                    .map { it.toolName }
+                    .distinct()
+                    .take(4)
+                    .toList(),
+            )
+            add(approval?.requestId)
+            add(approval?.toolName)
+            add(approval?.risk?.rememberable)
+        }
     }
 
     private fun capabilitiesOf(

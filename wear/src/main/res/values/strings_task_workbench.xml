@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_task_status_idle">Idle</string>
+    <string name="settings_task_status_running">Running</string>
+    <string name="settings_task_status_waiting_approval">Waiting for approval</string>
+    <string name="settings_task_status_completed">Completed</string>
+    <string name="settings_task_status_failed">Failed</string>
+    <string name="settings_task_status_cancelled">Cancelled</string>
+    <string name="settings_task_status_interrupted">Interrupted</string>
+    <string name="settings_task_phase_idle">Idle</string>
+    <string name="settings_task_phase_running">Agent loop running</string>
+    <string name="settings_task_phase_model_thinking">Model turn</string>
+    <string name="settings_task_phase_tool_executing">Tool execution</string>
+    <string name="settings_task_phase_waiting_approval">Approval waiting</string>
+    <string name="settings_task_phase_completed">Loop completed</string>
+    <string name="settings_task_phase_failed">Loop failed</string>
+    <string name="settings_task_phase_cancelled">Loop cancelled</string>
+    <string name="settings_task_phase_interrupted">Loop interrupted</string>
+    <string name="settings_task_phase_value">Current phase · %1$s</string>
+    <string name="settings_task_evidence_none">No tool receipt is visible.</string>
+    <string name="settings_task_evidence_reported_ok">Tool reported completion.</string>
+    <string name="settings_task_evidence_failed">A tool reported failure.</string>
+    <string name="settings_task_evidence_declined">A tool request was declined.</string>
+    <string name="settings_task_evidence_not_run">A tool request was not run.</string>
+    <string name="settings_task_evidence_unknown">Tool result is unconfirmed.</string>
+    <string name="settings_task_tool_counts">Active tools %1$d · observed results %2$d</string>
+    <string name="settings_task_evidence_current_only">This comes from the visible session history only.</string>
+    <string name="settings_task_evidence_runtime_only">This is a current runtime observation, not a durable verification.</string>
+    <string name="settings_task_evidence_not_durable">No durable receipt or verifier cursor is exposed on this page.</string>
+    <string name="settings_task_approval_read_only">Approval is handled in the original task surface; this page is read-only.</string>
+    <string name="settings_task_projection_limited">Some history is limited or recovering; the page does not fill missing events.</string>
+    <string name="settings_task_error_present">The runtime reported an error. Details are kept out of this summary.</string>
+    <string name="settings_task_checking_history">Checking the visible session history…</string>
+</resources>

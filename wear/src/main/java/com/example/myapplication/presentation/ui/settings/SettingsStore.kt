@@ -22,6 +22,9 @@ import com.example.myapplication.agent.RootChannel
 import com.example.myapplication.agent.SandboxLevel
 import com.example.myapplication.agent.SettingsChangeBus
 import com.example.myapplication.agent.TtsQueueMode
+import com.example.myapplication.agent.profile.ExecutionProfile
+import com.example.myapplication.agent.profile.ProfilePolicyStore
+import com.example.myapplication.agent.profile.ProfileSnapshot
 import com.example.myapplication.agent.RuntimeDependencies
 import com.example.myapplication.agent.runtime.runtimeNotificationsAvailable
 import com.example.myapplication.agent.contract.MemoryEntry
@@ -55,6 +58,10 @@ class SettingsStore(context: Context) {
     private val runtime = RuntimeDependencies.from(appContext)
     private val prefs = runtime.preferences
     private val extensions by lazy { AndroidExtensions.from(appContext) }
+    /** Shared durable selector used by both settings surfaces and runtime admission. */
+    private val profilePolicy: ProfilePolicyStore
+        get() = runtime.profilePolicyStore
+
 
     @Volatile
     private var lastFetchStatus: String = ""
@@ -214,9 +221,22 @@ class SettingsStore(context: Context) {
             sideKeyLong = prefs.sideKeyLongAction,
             activePromptPresetId = prefs.activePromptPresetId,
             promptPresetOptions = presetOptions,
+            executionProfile = profilePolicy.selectedProfile(),
+            // This is a read-only observation for the settings surfaces. It is not the
+            // authority for an in-flight task; AgentRuntime pins its own snapshot at admission.
+            executionProfileSnapshot = this.executionProfileSnapshot(),
             runtime = runtimeSettings(),
         )
     }
+
+    /**
+     * Capture the same immutable policy view that a newly admitted run would use.
+     * Settings rendering may choose not to call this on every frame; it exists as a
+     * narrow observation seam and never changes the manually selected profile.
+     */
+    internal fun executionProfileSnapshot(): ProfileSnapshot =
+        // RuntimeDependencies delegates this to the shared ProfilePolicyStore.snapshotForRun.
+        runtime.profileSnapshotForRun()
 
     private fun runtimeSettings() = RuntimeSettings(
         runtimeMode = prefs.runtimeMode,
@@ -404,6 +424,11 @@ class SettingsStore(context: Context) {
 
     fun applyChoice(key: SettingsKey, value: String) {
         when (key) {
+            SettingsKey.EXECUTION_PROFILE -> {
+                val selected = value.trim().uppercase()
+                val profile = ExecutionProfile.entries.firstOrNull { it.storageId == selected } ?: return
+                if (!profilePolicy.selectProfile(profile)) return
+            }
             SettingsKey.ROOT_CHANNEL -> {
                 val channel = RootChannel.entries.firstOrNull { it.name == value } ?: return
                 prefs.rootChannel = channel
@@ -473,7 +498,16 @@ class SettingsStore(context: Context) {
             SettingsKey.GESTURE_DOUBLE_TAP -> prefs.doubleTapAction = GestureAction.fromStorage(value)
             SettingsKey.SIDE_KEY_SHORT -> prefs.sideKeyShortAction = GestureAction.fromStorage(value)
             SettingsKey.SIDE_KEY_LONG -> prefs.sideKeyLongAction = GestureAction.fromStorage(value)
-            SettingsKey.ACTIVE_PROMPT_PRESET -> prefs.activePromptPresetId = value.trim()
+            SettingsKey.ACTIVE_PROMPT_PRESET -> {
+                val presetId = value.trim()
+                // Empty is an explicit clear. Any non-empty value must refer to the
+                // current persisted catalog; otherwise a stale console/UI choice could
+                // silently replace a valid active preset.
+                if (presetId.isNotEmpty() &&
+                    PromptPresetPolicy.listPresets(prefs.promptPresetsJson).none { it.first == presetId }
+                ) return
+                prefs.activePromptPresetId = presetId
+            }
             SettingsKey.STYLE -> {
                 val style = SettingsStyle.fromStorage(value)
                 // 走外观层而不是直接写仓库：WearAppearance 是运行时镜像，不跟着写就会停在旧风格

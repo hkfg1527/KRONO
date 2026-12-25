@@ -1,7 +1,7 @@
 package com.example.myapplication.agent
 
 import java.security.MessageDigest
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicIntegerArray
 
 /** 空转检测的判定结果：继续、先提示一次、收口停手。 */
@@ -130,28 +130,84 @@ class TaskBudgetCounter(
     maxLimit: Int = StepBudgetGate.MAX_MAX_STEPS
 ) {
     val limit: Int = rawLimit.coerceIn(minLimit, maxLimit)
-    private val consumed = AtomicInteger(0)
+    private val lock = Any()
+    private var consumedUnits = 0
+    private var reservedUnits = 0
 
-    val used: Int get() = consumed.get()
-    val remaining: Int get() = (limit - consumed.get()).coerceAtLeast(0)
-    val isExhausted: Boolean get() = consumed.get() >= limit
+    val used: Int get() = synchronized(lock) { consumedUnits }
+    val reserved: Int get() = synchronized(lock) { reservedUnits }
+    val remaining: Int get() = synchronized(lock) { (limit - consumedUnits - reservedUnits).coerceAtLeast(0) }
+    val isExhausted: Boolean get() = remaining == 0
 
     fun tryConsume(count: Int = 1): Boolean {
         require(count > 0) { "count must be positive" }
-        while (true) {
-            val current = consumed.get()
-            if (count > limit - current) return false
-            if (consumed.compareAndSet(current, current + count)) return true
+        return synchronized(lock) {
+            if (count > limit - consumedUnits - reservedUnits) false
+            else {
+                consumedUnits += count
+                true
+            }
         }
+    }
+
+    /**
+     * Atomically hold capacity before starting an expensive operation. Call [TaskBudgetReservation.commit]
+     * only for attempts that were actually dispatched; [TaskBudgetReservation.close] releases unused
+     * capacity on failure or cancellation. A single counter instance is the shared parent/child pool.
+     */
+    fun reserve(count: Int = 1): TaskBudgetReservation? {
+        require(count > 0) { "count must be positive" }
+        val accepted = synchronized(lock) {
+            if (count > limit - consumedUnits - reservedUnits) false
+            else {
+                reservedUnits += count
+                true
+            }
+        }
+        if (!accepted) return null
+        return TaskBudgetReservation(count) { consumed ->
+            synchronized(lock) {
+                check(reservedUnits >= count) { "budget reservation accounting underflow" }
+                reservedUnits -= count
+                consumedUnits += consumed
+            }
+        }
+    }
+}
+
+/** One-shot settlement for capacity held by [TaskBudgetCounter.reserve]. */
+class TaskBudgetReservation internal constructor(
+    val units: Int,
+    private val settle: (consumedUnits: Int) -> Unit,
+) : AutoCloseable {
+    private val settled = AtomicBoolean(false)
+
+    /** Charge only units that reached dispatch; any unconsumed reserved units are released. */
+    fun commit(consumed: Int = units): Boolean {
+        require(consumed in 0..units) { "consumed units must be within the reservation" }
+        if (!settled.compareAndSet(false, true)) return false
+        settle(consumed)
+        return true
+    }
+
+    /** Release all capacity when a request failed before dispatch or was cancelled. */
+    fun release(): Boolean = commit(consumed = 0)
+
+    override fun close() {
+        release()
     }
 }
 
 internal class ModelCallRejected(val errorType: String, override val message: String) : Exception(message)
 
 /** 每次实际发送前统一检查。只留上一份请求的摘要，不保留对话、地址或凭据。 */
-class ModelCallBudget(rawLimit: Int, rawRepeatLimit: Int) {
+class ModelCallBudget(
+    rawLimit: Int,
+    rawRepeatLimit: Int,
+    minLimit: Int = AgentPreferences.MIN_MODEL_CALL_BUDGET,
+) {
     private val total = TaskBudgetCounter(
-        rawLimit, AgentPreferences.MIN_MODEL_CALL_BUDGET, AgentPreferences.MAX_MODEL_CALL_BUDGET
+        rawLimit, minLimit, AgentPreferences.MAX_MODEL_CALL_BUDGET
     )
     private val repeatLimit = rawRepeatLimit.coerceIn(
         AgentPreferences.MIN_MODEL_REPEAT_LIMIT, AgentPreferences.MAX_MODEL_REPEAT_LIMIT
@@ -210,20 +266,38 @@ internal class ModelDispatchTally {
 class TaskBudget(
     val tools: TaskBudgetCounter,
     val subModelCalls: ModelCallBudget,
-    modelRunTimeoutSeconds: Int,
+    private val modelRunTimeoutSeconds: Int,
     val clockMs: () -> Long
 ) {
     internal val dispatches = ModelDispatchTally()
     internal val toolDispatch = ToolDispatchLedger()
-    // 首次派发子代理时开始计时。并行和后续调用都读同一个截止时间。
+    // 子代理时限在首次子代理 admission 时开始计时。主模型有独立的绝对时限，
+    // 由 Dispatcher 首次打开父模型请求时开始；这样接入主模型 deadline 不会
+    // 改变已有“从首次子代理开始计时”的语义。
     private val deadlineMs by lazy { clockMs() + modelRunTimeoutSeconds * 1_000L }
+    // The parent run window starts when this TaskBudget is created, before any
+    // prompt assembly or first HTTP turn.  Child admission keeps the separate
+    // lazy deadline above so nested work retains its existing timing contract.
+    private val mainDeadlineMs: Long = clockMs() + modelRunTimeoutSeconds * 1_000L
 
     fun remainingModelMs(): Long = (deadlineMs - clockMs()).coerceAtLeast(0L)
+
+    fun remainingMainModelMs(): Long {
+        return (mainDeadlineMs - clockMs()).coerceAtLeast(0L)
+    }
 
     fun requireModelTime(): Int {
         val remaining = remainingModelMs()
         if (remaining == 0L) {
             throw ModelCallRejected(SubAgentReport.ERROR_TIMEOUT, "本次任务的子代理总时限已到")
+        }
+        return remaining.toInt()
+    }
+
+    fun requireMainModelTime(): Int {
+        val remaining = remainingMainModelMs()
+        if (remaining == 0L) {
+            throw ModelCallRejected(SubAgentReport.ERROR_TIMEOUT, "本次任务的主模型时限已到")
         }
         return remaining.toInt()
     }

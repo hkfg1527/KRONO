@@ -87,6 +87,12 @@ object MemoryInjection {
  * 缺回执的 tool_calls 由既有的 sanitizeConversationHistory 自愈补齐。
  */
 object ContextCompactor {
+    /** Hard cap for a model-produced digest stored back into the conversation. */
+    const val MAX_SUMMARY_CHARS = 800
+
+    /** Hard cap for the extra summary request assembled from old history. */
+    const val MAX_SUMMARY_PROMPT_CHARS = 16_000
+
     fun trim(history: List<ChatMessage>, maxTurns: Int, enabled: Boolean): List<ChatMessage> {
         if (!enabled) return history
         return trimToMessages(history, maxTurns.coerceAtLeast(1) * 2)
@@ -267,7 +273,21 @@ object ContextCompactor {
                     "$roleLabel: $content"
                 }
             }
-        return "请将以下历史对话压缩为简洁的高信息密度摘要（保留关键事实、用户目标、约束和工具结论，不超过 200 字）：\n$body"
+        val prefix = "请将以下历史对话压缩为简洁的高信息密度摘要（保留关键事实、用户目标、约束和工具结论，不超过 200 字）：\n"
+        val bodyBudget = (MAX_SUMMARY_PROMPT_CHARS - prefix.length).coerceAtLeast(0)
+        val boundedBody = if (body.length <= bodyBudget) {
+            body
+        } else {
+            // Preserve both the oldest goal and the newest conclusion while bounding the
+            // extra request. This prevents a large history from turning compaction itself
+            // into an unbounded model call on a constrained watch.
+            val marker = "\n...[中间历史已省略以控制上下文]\n"
+            val contentBudget = (bodyBudget - marker.length).coerceAtLeast(0)
+            val headChars = contentBudget / 2
+            val tailChars = contentBudget - headChars
+            takeCodePointSafe(body, headChars) + marker + takeLastCodePointSafe(body, tailChars)
+        }
+        return prefix + boundedBody
     }
 
     fun fallbackSummary(messagesToCompact: List<ChatMessage>): String {
@@ -292,13 +312,34 @@ object ContextCompactor {
         val head = history.takeWhile { it.role == AgentRole.SYSTEM }
         val dialog = history.drop(head.size).filter { it.role != AgentRole.SYSTEM }
         val tail = selectTailPreservingToolPairs(dialog, keepLastTurns)
-        val trimmedSummary = summaryText.trim()
+        val trimmedSummary = takeCodePointSafe(summaryText.trim(), MAX_SUMMARY_CHARS)
         if (trimmedSummary.isEmpty()) return head + tail
         val digest = ChatMessage(
             role = AgentRole.ASSISTANT,
             content = "$SUMMARY_PREFIX\n$trimmedSummary"
         )
         return head + digest + tail
+    }
+
+    /** Kotlin String.take counts UTF-16 code units; avoid persisting half a surrogate pair. */
+    private fun takeCodePointSafe(value: String, maxChars: Int): String {
+        if (maxChars <= 0 || value.isEmpty()) return ""
+        val end = maxChars.coerceAtMost(value.length)
+        return if (end < value.length && value[end - 1].isHighSurrogate()) {
+            value.substring(0, end - 1)
+        } else {
+            value.substring(0, end)
+        }
+    }
+
+    private fun takeLastCodePointSafe(value: String, maxChars: Int): String {
+        if (maxChars <= 0 || value.isEmpty()) return ""
+        val start = (value.length - maxChars).coerceAtLeast(0)
+        return if (start > 0 && value[start].isLowSurrogate()) {
+            value.substring(start + 1)
+        } else {
+            value.substring(start)
+        }
     }
 }
 

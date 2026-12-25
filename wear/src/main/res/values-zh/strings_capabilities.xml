@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="capability_rule_inherited">继承策略</string>
+    <string name="capability_rule_allow">允许覆写</string>
+    <string name="capability_rule_ask">询问覆写</string>
+    <string name="capability_rule_deny">禁止覆写</string>
+    <string name="capability_exposed_inherited">本地模型注册快照中的工具；执行仍受继承规则和实时审批约束。</string>
+    <string name="capability_exposed_override">本地模型注册快照中的工具；直接规则：%1$s。执行时仍会重新校验。</string>
+    <string name="settings_capabilities_refresh">刷新快照</string>
+    <string name="settings_capabilities_loading">正在加载本地能力快照……</string>
+    <string name="settings_capabilities_refreshing">正在刷新本地快照……</string>
+    <string name="settings_capabilities_load_error">无法加载能力快照。</string>
+    <string name="settings_capabilities_stale">显示上一次本地快照；刷新失败。</string>
+    <string name="settings_capabilities_empty">本地模型快照未暴露工具。</string>
+</resources>

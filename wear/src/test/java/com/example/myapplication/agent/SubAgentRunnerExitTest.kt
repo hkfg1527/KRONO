@@ -60,6 +60,8 @@ class SubAgentRunnerExitTest {
                 now += 51
                 ToolResult(it.id, it.name, "ok")
             },
+            availableTools = { listOf(ToolDefinition("first", "fixture", org.json.JSONObject()),
+                ToolDefinition("second", "fixture", org.json.JSONObject())) },
             clock = { now },
             timeoutMs = 50
         )
@@ -128,7 +130,7 @@ class SubAgentRunnerExitTest {
             } else {
                 SubAgentTurn(content = "收尾结论")
             }
-        })
+        }, availableTools = { (1..45).map { ToolDefinition("tool_$it", "fixture", org.json.JSONObject()) } })
 
         val report = subject.run(0, "sys", "task", null)
 
@@ -149,7 +151,8 @@ class SubAgentRunnerExitTest {
                 requests += 1
                 SubAgentTurn(content = "", toolCalls = listOf(toolSpec("get_device_status", "{\"x\":1}")))
             },
-            executeTool = { executed += 1; ToolResult(it.id, it.name, "ok") }
+            executeTool = { executed += 1; ToolResult(it.id, it.name, "ok") },
+            availableTools = { listOf(ToolDefinition("get_device_status", "fixture", org.json.JSONObject())) }
         )
 
         val report = subject.run(0, "sys", "task", null)
@@ -171,7 +174,8 @@ class SubAgentRunnerExitTest {
                     SubAgentTurn(content = "工具挂了，我改用结论")
                 }
             },
-            executeTool = { executed += 1; throw IllegalStateException("特权层不可用") }
+            executeTool = { executed += 1; throw IllegalStateException("特权层不可用") },
+            availableTools = { listOf(ToolDefinition("run_shell", "fixture", org.json.JSONObject())) }
         )
 
         val report = subject.run(0, "sys", "task", null)

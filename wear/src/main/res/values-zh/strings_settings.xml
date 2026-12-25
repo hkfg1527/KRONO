@@ -360,6 +360,14 @@
     <string name="settings_memory_clear">清空记忆</string>
     <string name="settings_memory_clear_confirm">确认清空？</string>
     <string name="settings_memory_delete">删除</string>
+    <string name="settings_memory_edit">编辑</string>
+    <string name="settings_memory_save">保存</string>
+    <string name="settings_memory_cancel">取消</string>
+    <string name="settings_memory_save_failed">保存失败，请重试</string>
+    <string name="settings_memory_entry_expand">展开完整记忆</string>
+    <string name="settings_memory_entry_collapse">收起记忆</string>
+    <string name="settings_memory_entry_expanded_state">已展开</string>
+    <string name="settings_memory_entry_collapsed_state">已收起</string>
     <string name="settings_provider_add_from_current">新增为供应商档案</string>
     <string name="settings_provider_name_hint">供应商名称</string>
     <string name="settings_provider_delete">删除</string>
@@ -445,6 +453,8 @@
     <string name="settings_net_diag_ok">全部 %1$d 项正常</string>
     <string name="settings_net_diag_issues">%2$d 项中 %1$d 项异常</string>
     <string name="settings_net_diag_failed">自检失败</string>
+    <string name="settings_net_diag_expand">展开完整报告</string>
+    <string name="settings_net_diag_collapse">收起报告</string>
 
     <string name="settings_row_mcp_max_pages">MCP 工具分页</string>
     <string name="settings_summary_mcp_max_pages">每次拉取远端工具清单的最大翻页数</string>
@@ -487,6 +497,8 @@
     <string name="settings_summary_tool_personal">待办、购物、笔记和记账，保存在手表上</string>
     <string name="settings_row_tool_planning">任务计划</string>
     <string name="settings_summary_tool_planning">为 Agent 保存步骤并跟踪完成情况</string>
+    <string name="settings_row_reminders_manage">提醒管理</string>
+    <string name="settings_summary_reminders_manage">查看、取消或稍后处理本机提醒</string>
     <string name="settings_row_tool_workspace">文件工作区</string>
     <string name="settings_summary_tool_workspace">允许读写、搜索、比较和校验私有文件</string>
     <string name="settings_row_tool_monitor">资源监测</string>
@@ -543,6 +555,14 @@
     <string name="settings_runtime_standard">标准</string>
     <string name="settings_runtime_connecting">运行时连接中或暂不可用</string>
     <string name="settings_runtime_detached">分离（重启后生效）</string>
+    <string name="settings_execution_profile">执行档位</string>
+    <string name="settings_execution_profile_hint">为新任务手动选择资源与能力预算。LAB 和 FRONTIER 始终保持实验隔离。</string>
+    <string name="settings_execution_profile_lite">轻量</string>
+    <string name="settings_execution_profile_balanced">均衡</string>
+    <string name="settings_execution_profile_high">高性能</string>
+    <string name="settings_execution_profile_ultra">极高</string>
+    <string name="settings_execution_profile_lab">LAB（实验）</string>
+    <string name="settings_execution_profile_frontier">FRONTIER（隔离）</string>
     <string name="settings_root_channel">Root 通道</string>
     <string name="settings_root_channel_hint">选读写模式会请求 Root 授权。危险操作仍需审查。</string>
     <string name="settings_root_strict">读写 · 严格</string>

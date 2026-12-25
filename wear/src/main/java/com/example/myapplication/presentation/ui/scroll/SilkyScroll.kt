@@ -534,13 +534,13 @@ data class SilkyMotion(
 /** 两套目标风格的推荐值（旧五套的实测值，可直接用）。 */
 object SilkyMotions {
     val M3e = SilkyMotion(
-        staggerMs = 32,
+        staggerMs = 18,
         enterMs = 200,
         enterSlide = 6.dp,
-        edgeScaleMin = 0.76f,
+        edgeScaleMin = 0.86f,
         // 0.55 在刚进页面时会把第 2 行读到像 disabled（真机 A4 证据）。
-        // 抬到 0.78：屏心仍是 1.0，越靠边越淡，但"可读"这条底线不被穿透。
-        edgeAlphaMin = 0.78f,
+        // 抬到 0.86：屏心仍是 1.0，越靠边越淡，但"可读"这条底线不被穿透。
+        edgeAlphaMin = 0.86f,
         enterMaxIndex = 4,
     )
     val Terminal = SilkyMotion(
@@ -605,8 +605,8 @@ internal fun rememberEnterState(index: Int, motion: SilkyMotion): State<Float> {
         anim.animateTo(
             targetValue = 1f,
             animationSpec = spring(
-                dampingRatio = 0.85f,
-                stiffness = Spring.StiffnessMediumLow,
+                dampingRatio = 1f,
+                stiffness = 540f,
             ),
         )
     }

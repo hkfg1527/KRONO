@@ -3,6 +3,7 @@
     <string name="tool_chip_personal">Lists</string>
     <string name="tool_chip_plan">Plan</string>
     <string name="tool_chip_reminder">Reminder</string>
+    <string name="tool_chip_copy_to_clipboard">Copy text</string>
     <string name="tool_chip_monitor">Monitor</string>
     <string name="tool_chip_root_diagnose">Root check</string>
     <string name="tool_chip_time_calc">Date math</string>
@@ -31,4 +32,46 @@
     <string name="tool_chip_remove_tool">Remove tool</string>
     <string name="tool_chip_remember_fact">Remember</string>
     <string name="tool_chip_provider_web_search">Provider search</string>
+    <string name="tool_chip_clock_view">Clock lists</string>
+    <string name="tool_chip_watch_settings">Watch settings</string>
+    <string name="reminder_snooze_5_minutes">Snooze 5 minutes</string>
+    <string name="reminder_snooze_custom_action">Custom snooze</string>
+    <string name="reminder_snooze_custom_prompt">Minutes (1-1440)</string>
+    <string name="reminders_page_title">Reminders</string>
+    <string name="reminders_loading">Loading reminders…</string>
+    <string name="reminders_load_failed">Failed to read reminders. Tap Refresh to retry.</string>
+    <string name="reminders_empty">No local reminders.</string>
+    <string name="reminders_group_scheduled">Scheduled</string>
+    <string name="reminders_group_actionable">Fired or missed</string>
+    <string name="reminders_group_history">History</string>
+    <string name="reminders_status_scheduled">Scheduled</string>
+    <string name="reminders_status_fired">Fired</string>
+    <string name="reminders_status_missed">Missed</string>
+    <string name="reminders_status_cancelled">Cancelled</string>
+    <string name="reminders_status_missed_no_permission">Missed (no permission)</string>
+    <string name="reminders_delivery_exact">Exact alarm</string>
+    <string name="reminders_delivery_inexact">Inexact alarm</string>
+    <string name="reminders_delivery_denied">Notifications blocked</string>
+    <string name="reminders_delivery_unscheduled">Not scheduled</string>
+    <string name="reminders_action_cancel">Cancel</string>
+    <string name="reminders_action_refresh">Refresh</string>
+    <string name="reminders_action_refreshing">Refreshing…</string>
+    <string name="reminders_action_cancelled_ok">Reminder cancelled</string>
+    <string name="reminders_action_snoozed_ok">Snoozed for 5 minutes</string>
+    <string name="reminders_action_failed">Action failed. Please refresh and try again.</string>
+    <string name="reminders_reconciliation_required">Previous action receipt is unconfirmed. Check status before retrying.</string>
+    <string name="reminders_warn_title">Delivery status</string>
+    <string name="reminders_warn_post_notifications">Notification permission is missing.</string>
+    <string name="reminders_warn_app_notifications">App notifications are turned off.</string>
+    <string name="reminders_warn_channel_muted">Reminder notification channel is muted.</string>
+    <string name="reminders_warn_notifications_unavailable">Notifications are unavailable.</string>
+    <string name="reminders_warn_exact_alarm">Exact alarms are not allowed; reminders may arrive late.</string>
+    <string name="reminders_warn_reconciliation_count">%1$d unconfirmed reminder operation(s).</string>
+    <string-array name="reminder_snooze_custom_choices">
+        <item>5</item>
+        <item>10</item>
+        <item>15</item>
+        <item>30</item>
+        <item>60</item>
+    </string-array>
 </resources>

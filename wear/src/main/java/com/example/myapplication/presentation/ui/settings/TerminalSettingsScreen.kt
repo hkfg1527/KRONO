@@ -125,6 +125,12 @@ fun TerminalSettingsScreen(
         LocalTaskDetailsPage(onBack = close)
         return
     }
+    if (overlay == SettingsKey.REMINDERS_MANAGE) {
+        val close = { overlayState.value = null }
+        BackHandler(onBack = close)
+        RemindersPage(onBack = close)
+        return
+    }
     if (overlay == SettingsKey.CURRENT_CAPABILITIES) {
         val close = { overlayState.value = null }
         BackHandler(onBack = close)
@@ -273,7 +279,8 @@ fun TerminalSettingsScreen(
                 is SettingControl.Action -> when {
                     control.actionId == ACTION_ABOUT || control.actionId == ACTION_LEGACY_HISTORY_MIGRATION ||
                         control.actionId == ACTION_OWNER_ARTIFACTS || control.actionId == ACTION_CURRENT_CAPABILITIES ||
-                        control.actionId == ACTION_LOCAL_TASK_DETAILS -> {
+                        control.actionId == ACTION_LOCAL_TASK_DETAILS ||
+                        control.actionId == ACTION_REMINDERS -> {
                         overlayState.value = item.key
                         context.vibrateConfirm()
                     }

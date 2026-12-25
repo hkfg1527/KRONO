@@ -2,6 +2,8 @@ package com.example.myapplication.agent
 
 import com.example.myapplication.agent.contract.ConversationBlock
 import com.example.myapplication.agent.contract.RiskAssessment
+import com.example.myapplication.agent.runtime.AgentRunIdentity
+import com.example.myapplication.agent.runtime.InvocationObservation
 
 /**
  * Agent 能力入口契约：UI 层只依赖这一层，不直接持有调度引擎。
@@ -28,6 +30,25 @@ interface AgentGateway {
         imageDataUrls: List<String>,
         onStateUpdate: (AgentExecutionState) -> Unit
     ) = send(prompt, existingBlocks, onStateUpdate)
+
+    /** A runtime-owned run identity; legacy gateway adapters keep source compatibility. */
+    suspend fun send(
+        identity: AgentRunIdentity,
+        prompt: String,
+        existingBlocks: List<ConversationBlock>,
+        imageDataUrls: List<String>,
+        onStateUpdate: (AgentExecutionState) -> Unit,
+    ) = send(prompt, existingBlocks, imageDataUrls, onStateUpdate)
+
+    /** Observer-aware extension retained as a separate overload for old gateway fakes. */
+    suspend fun send(
+        identity: AgentRunIdentity,
+        prompt: String,
+        existingBlocks: List<ConversationBlock>,
+        imageDataUrls: List<String>,
+        onStateUpdate: (AgentExecutionState) -> Unit,
+        onInvocationObservation: (InvocationObservation) -> Unit,
+    ) = send(identity, prompt, existingBlocks, imageDataUrls, onStateUpdate)
 
     /** 取消当前执行（引擎内的 isCancelled 闸门）。 */
     fun stop()
@@ -107,6 +128,22 @@ class AgentRepository(
         existingBlocks = existingBlocks,
         imageDataUrls = imageDataUrls,
         onStateUpdate = onStateUpdate
+    )
+
+    override suspend fun send(
+        identity: AgentRunIdentity,
+        prompt: String,
+        existingBlocks: List<ConversationBlock>,
+        imageDataUrls: List<String>,
+        onStateUpdate: (AgentExecutionState) -> Unit,
+        onInvocationObservation: (InvocationObservation) -> Unit,
+    ) = dispatcher.executeUserPrompt(
+        prompt = prompt,
+        existingBlocks = existingBlocks,
+        imageDataUrls = imageDataUrls,
+        runIdentity = identity,
+        onStateUpdate = onStateUpdate,
+        invocationObserver = onInvocationObservation,
     )
 
     override fun stop() = dispatcher.cancelCurrentExecution()

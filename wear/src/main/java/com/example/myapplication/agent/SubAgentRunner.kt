@@ -1,10 +1,13 @@
 package com.example.myapplication.agent
 
+import com.example.myapplication.agent.context.dispatch.DispatchContextProjection
+import com.example.myapplication.agent.toolbox.WatchTools
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.util.UUID
 
 /** 一次模型轮次的产物：正文 + 思考 + 要执行的工具。子代理与主循环共用这一形状。 */
 data class SubAgentTurn(
@@ -45,6 +48,7 @@ data class SubAgentReport(
         const val ERROR_REQUEST = "request_failed"
         const val ERROR_IDLE_SPIN = "idle_spin"
         const val ERROR_INVALID_TASK = "invalid_task"
+        const val ERROR_TOOL_NOT_EXPOSED = "tool_not_exposed"
         const val ERROR_TOOL_BUDGET_EXCEEDED = StepBudgetGate.ERROR_TOOL_BUDGET_EXCEEDED
         const val ERROR_MODEL_CALL_BUDGET_EXCEEDED = StepBudgetGate.ERROR_MODEL_CALL_BUDGET_EXCEEDED
     }
@@ -58,6 +62,8 @@ data class SubAgentReport(
  * 清单只是"告知"，执行侧另有一道硬拒：模型自造 run_subagent 时不许落到执行层，
  * 否则 [SubAgentPolicy.MAX_DEPTH] 会被执行侧的 parentDepth 常量绕过。
  * 轮数：与主循环共用 [AgentLoopPolicy]，无上限，靠取消 / 能量提示 / 空转检测 / 超时退出。
+ * 历史会在每轮结束时收缩为有界的 system/task + 完整最近 turns 视图，避免低内存设备上的
+ * 子代理长任务把所有工具正文永久留在循环内存中。
  */
 class SubAgentRunner(
     private val requestTurn: suspend (history: List<ChatMessage>, tools: List<ToolDefinition>) -> SubAgentTurn,
@@ -74,6 +80,9 @@ class SubAgentRunner(
     private val taskToolBudget: TaskBudgetCounter? = null,
     private val sharedRemainingMs: (() -> Long)? = null,
     private val sharedToolClaim: ((ToolCall, Boolean, Boolean) -> String?)? = null,
+    /** Child histories use the shared Folio projection with a smaller hot window than the main loop. */
+    private val contextHotMessageLimit: Int = DEFAULT_CONTEXT_HOT_MESSAGE_LIMIT,
+    private val contextEvidencePageSize: Int = DEFAULT_CONTEXT_EVIDENCE_PAGE_SIZE,
 ) {
     internal val effectiveMaxDepth: Int
         get() = clampMaxDepth(subagentMaxDepth)
@@ -106,16 +115,22 @@ class SubAgentRunner(
         }
 
         // 子代理自己的上下文：system + task，主对话一条都不进来
+        val childTaskPrompt = taskPrompt(trimmedTask, focus)
         val history = mutableListOf(
             ChatMessage(role = AgentRole.SYSTEM, content = systemPrompt),
-            ChatMessage(role = AgentRole.USER, content = taskPrompt(trimmedTask, focus))
+            ChatMessage(role = AgentRole.USER, content = childTaskPrompt)
         )
         val tools = availableTools().filter { it.name != SubAgentPolicy.TOOL_NAME }
+        // Folio handles are request-scoped and never escape this child run. The opaque scope avoids
+        // aliasing separate child timelines without introducing a persisted child-history store.
+        val contextRunId = UUID.randomUUID().toString()
 
         val executedCounter = intArrayOf(0)
         val ledger = ToolDispatchLedger()
         val remainingMs = remaining(startedAt)
-        return withTimeoutOrNull(remainingMs) { loop(history, tools, startedAt, executedCounter, ledger) }
+        return withTimeoutOrNull(remainingMs) {
+            loop(history, tools, startedAt, executedCounter, ledger, contextRunId, childTaskPrompt)
+        }
             ?: timedOut(executedCounter[0], startedAt)
     }
 
@@ -135,12 +150,18 @@ class SubAgentRunner(
         startedAt: Long,
         executedCounter: IntArray,
         ledger: ToolDispatchLedger,
+        contextRunId: String,
+        taskText: String,
     ): SubAgentReport {
         var executed = 0
         var consecutiveToolTurns = 0
         var energyHinted = false
         var lastNudgeSig: String? = null
-        val spinDetector = IdleSpinDetector(idleSpinStopAfter)
+        var contextRevision = 0L
+        // Apply the same fail-closed clamp used by the public/effective setting. Passing the
+        // raw value here lets 0/1 bypass the minimum and stop a child after the first call,
+        // even though the effective setting (and the report message) says the minimum is 2.
+        val spinDetector = IdleSpinDetector(effectiveIdleSpinLimit)
 
         // 同步 I/O 可能跨过截止时间才返回，不能依赖下一次挂起才检查取消。
         suspend fun stopIfNeeded(): SubAgentReport? {
@@ -153,8 +174,31 @@ class SubAgentRunner(
         // 无轮数上限：退出只看取消 / 无工具 / 异常 / 提示后空转 / 超时
         while (true) {
             stopIfNeeded()?.let { return it }
+            var exposedToolNames: Set<String> = emptySet()
             val turn = try {
-                requestTurn(history.toList(), tools)
+                val boundedHistory = ConversationWindow.boundSubAgentHistory(history)
+                val projection = DispatchContextProjection.build(
+                    sessionId = "subagent-$contextRunId",
+                    runId = contextRunId,
+                    historyRevision = contextRevision++,
+                    authoritativeHistory = boundedHistory,
+                    taskText = taskText,
+                    activeTools = tools,
+                    hotMessageLimit = contextHotMessageLimit,
+                    pageSize = contextEvidencePageSize,
+                )
+                val selectedEvidence = projection.selectEvidenceHandleIds(taskText)
+                val requestTools = projection.outboundToolDefinitions
+                // The model catalog uses the portable `device` wire name, while older
+                // providers may still return the compatibility call `get_device_status`.
+                // AgentToolRegistry accepts that alias at execution time, so the child
+                // allowlist must accept the same canonical/legacy pair instead of
+                // terminating the child after its first device call.
+                exposedToolNames = requestTools.flatMapTo(linkedSetOf()) { modelWireToolNames(it) }
+                requestTurn(
+                    projection.materializeOutboundHistory(selectedEvidence),
+                    requestTools,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ModelCallRejected) {
@@ -179,6 +223,18 @@ class SubAgentRunner(
                     summary = turn.content.trim().ifEmpty { "子代理已完成任务，但没有给出文字结论" },
                     toolCalls = executed,
                     elapsedMs = clock() - startedAt
+                )
+            }
+
+            // Treat the exact request schema set as an execution boundary. Preflight the whole
+            // batch so a valid sibling cannot run before a hidden name is discovered later in it.
+            // Nested delegation keeps its explicit refusal below and never reaches executeTool.
+            if (calls.any { it.name != SubAgentPolicy.TOOL_NAME && it.name !in exposedToolNames }) {
+                return errorReport(
+                    type = SubAgentReport.ERROR_TOOL_NOT_EXPOSED,
+                    message = "子代理请求了本轮未公开的工具；整批工具调用均未执行。",
+                    executed = executed,
+                    startedAt = startedAt,
                 )
             }
 
@@ -290,6 +346,9 @@ class SubAgentRunner(
                     startedAt = startedAt
                 )
             }
+            val bounded = ConversationWindow.boundSubAgentHistory(history)
+            history.clear()
+            history.addAll(bounded)
         }
     }
 
@@ -335,6 +394,12 @@ class SubAgentRunner(
         return if (trimmedFocus.isEmpty()) task else task + "\n\n[只关注]\n" + trimmedFocus
     }
 
+    /** Mirrors AgentToolRegistry.modelDefinitions() and its compatibility aliases. */
+    private fun modelWireToolNames(tool: ToolDefinition): Set<String> = buildSet {
+        add(WatchTools.wireAliases.entries.firstOrNull { it.value == tool.name }?.key ?: tool.name)
+        if (tool.name == "device") add("get_device_status")
+    }
+
     private fun toolFailureJson(e: Exception): String {
         val detail = runCatching {
             JSONObject().apply {
@@ -352,6 +417,9 @@ class SubAgentRunner(
     companion object {
         /** 单个子代理的整体时限：超时返回结构化错误，不把调用方吊死。 */
         const val DEFAULT_TIMEOUT_MS = 120_000L
+
+        private const val DEFAULT_CONTEXT_HOT_MESSAGE_LIMIT = ConversationWindow.DEFAULT_SUBAGENT_MAX_MESSAGES / 2
+        private const val DEFAULT_CONTEXT_EVIDENCE_PAGE_SIZE = 8
 
         const val MIN_DEPTH = 0
         const val MAX_DEPTH_LIMIT = 3

@@ -1,5 +1,7 @@
 package com.example.myapplication.agent
 
+import com.example.myapplication.agent.toolbox.DailyPages
+
 import com.example.myapplication.agent.mcp.McpClient
 import android.content.Context
 import android.content.Intent
@@ -13,6 +15,9 @@ import com.example.myapplication.agent.privilege.ShellJobStartResult
 import com.example.myapplication.agent.contract.AgentMemory
 import com.example.myapplication.agent.contract.MemoryFactBook
 import com.example.myapplication.agent.contract.SecurityMode
+import com.example.myapplication.agent.capability.ScopedToolCapability
+import com.example.myapplication.agent.runtime.AgentRunIdentity
+import com.example.myapplication.agent.runtime.ToolInvocationContextElement
 import com.example.myapplication.agent.mcp.McpToolBinding
 import com.example.myapplication.agent.tools.CalendarIntents
 import com.example.myapplication.agent.tools.CalendarPolicy
@@ -20,11 +25,13 @@ import com.example.myapplication.agent.tools.PlanResult
 import com.example.myapplication.agent.tools.WearClockIntents
 import com.example.myapplication.agent.tools.WearClockPolicy
 import com.example.myapplication.agent.remote.ConsoleJson
+import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -38,6 +45,8 @@ import java.util.regex.Pattern
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 单工具权限覆写规则：优先于全局 [ToolApprovalPolicy]。
@@ -94,10 +103,13 @@ class AgentToolRegistry(
     private var preferences: AgentPreferences? = preferences
 
     /** Shared metadata-only audit ledger. Standalone registries can bind a test or host-owned store. */
-    private var auditLogStore: AuditLogStore? = null
+    private var auditLogStore: AuditLogSink? = null
+    private var toolInvocationJournal: ToolInvocationJournal? = null
+    private val preparedInvocationPermits = ConcurrentHashMap<String, PreparedToolInvocationPermit>()
 
-    fun bindAuditLogStore(value: AuditLogStore) {
+    fun bindAuditLogStore(value: AuditLogSink) {
         auditLogStore = value
+        toolInvocationJournal = value as? ToolInvocationJournal
     }
 
     fun bindPreferences(value: AgentPreferences) {
@@ -123,9 +135,17 @@ class AgentToolRegistry(
      * 参数 parentDepth 由调用方给（顶层循环恒为 0），子代理能否再下钻由 SubAgentPolicy 判定。
      */
     private var subAgentRunner: (suspend (task: String, focus: String?, parentDepth: Int) -> JSONObject)? = null
+    private var subAgentRunnerWithIdentity:
+        (suspend (task: String, focus: String?, parentDepth: Int, parentInvocationId: String?) -> JSONObject)? = null
 
     fun bindSubAgentRunner(runner: suspend (task: String, focus: String?, parentDepth: Int) -> JSONObject) {
         subAgentRunner = runner
+    }
+
+    fun bindSubAgentRunnerWithIdentity(
+        runner: suspend (task: String, focus: String?, parentDepth: Int, parentInvocationId: String?) -> JSONObject,
+    ) {
+        subAgentRunnerWithIdentity = runner
     }
 
     /**
@@ -253,10 +273,14 @@ class AgentToolRegistry(
                         val props = JSONObject()
                         props.put("hour", JSONObject().apply {
                             put("type", "integer")
+                            put("minimum", 0)
+                            put("maximum", 23)
                             put("description", "24 小时制的时，0~23")
                         })
                         props.put("minute", JSONObject().apply {
                             put("type", "integer")
+                            put("minimum", 0)
+                            put("maximum", 59)
                             put("description", "分，0~59")
                         })
                         props.put("label", JSONObject().apply {
@@ -266,7 +290,11 @@ class AgentToolRegistry(
                         props.put("repeatWeekdays", JSONObject().apply {
                             put("type", "array")
                             put("description", "可选。按周重复：ISO 星期，1=周一 … 7=周日；不传=只响一次")
-                            put("items", JSONObject().apply { put("type", "integer") })
+                            put("items", JSONObject().apply {
+                                put("type", "integer")
+                                put("minimum", 1)
+                                put("maximum", 7)
+                            })
                         })
                         props.put("skipUi", JSONObject().apply {
                             put("type", "boolean")
@@ -290,6 +318,8 @@ class AgentToolRegistry(
                         val props = JSONObject()
                         props.put("durationSeconds", JSONObject().apply {
                             put("type", "integer")
+                            put("minimum", 1)
+                            put("maximum", 86400)
                             put("description", "倒计时秒数，1~86400；与 duration 二选一")
                         })
                         props.put("duration", JSONObject().apply {
@@ -332,6 +362,8 @@ class AgentToolRegistry(
                         })
                         props.put("durationMinutes", JSONObject().apply {
                             put("type", "integer")
+                            put("minimum", 1)
+                            put("maximum", 1440)
                             put("description", "可选，默认 30；与 endLocal 二选一（endLocal 优先）")
                         })
                         props.put("endLocal", JSONObject().apply {
@@ -352,6 +384,8 @@ class AgentToolRegistry(
                         })
                         props.put("reminderMinutes", JSONObject().apply {
                             put("type", "integer")
+                            put("minimum", 0)
+                            put("maximum", CalendarPolicy.MAX_REMINDER_MINUTES)
                             put("description", "可选，提前多少分钟提醒；日历应用是否采纳取决于它自己，回执会说明")
                         })
                         put("properties", props)
@@ -459,9 +493,10 @@ class AgentToolRegistry(
         if (name == SearchToolGate.TOOL_PROVIDER_SEARCH &&
             rules[SearchToolGate.TOOL_LOCAL_SEARCH] == ToolPermissionRule.ASK) return ToolPermissionRule.ASK
         if (aliases.any { rules[it] == ToolPermissionRule.ASK }) return ToolPermissionRule.ASK
+        if (name == "copy_to_clipboard") return ToolPermissionRule.ASK
         if (name == "personal" && call.parseArgs().optString("action") != "list" ||
             name == "plan" && call.parseArgs().optString("action") == "remove" ||
-            name == "reminder" && call.parseArgs().optString("action") != "list") return ToolPermissionRule.ASK
+            name == "reminder" && call.parseArgs().optString("action") !in setOf("list", "status")) return ToolPermissionRule.ASK
         return resolveToolApproval(name, rules = rules)
     }
 
@@ -540,14 +575,210 @@ class AgentToolRegistry(
     internal suspend fun executePreparedTool(call: ToolCall, prepared: LiveToolPolicyStamp): ToolResult =
         executeCheckedTool(call, prepared)
 
+    /** Stable run-scoped path. The identity-aware overload refuses to dispatch without a durable journal. */
+    internal suspend fun executePreparedTool(
+        call: ToolCall,
+        prepared: LiveToolPolicyStamp,
+        runIdentity: AgentRunIdentity,
+        invocationId: String,
+        approvalRef: String? = null,
+    ): ToolResult {
+        return when (val preparation = prepareToolInvocation(call, prepared, runIdentity, invocationId, approvalRef)) {
+            is ToolInvocationPreparation.Ready -> executePreparedTool(call, prepared, preparation.permit)
+            is ToolInvocationPreparation.PreviouslyRecorded -> ToolResult(
+                call.id, call.name, errorJson(
+                    "tool_invocation_already_recorded",
+                    "该逻辑调用已有持久终态回执；为避免重复副作用，不会再次执行。",
+                ).put("recorded_outcome", preparation.state.receipt?.outcome?.name ?: "UNKNOWN")
+                    .put("receipt_digest", preparation.state.receipt?.receiptDigest ?: JSONObject.NULL).toString(),
+                isError = true,
+            )
+            ToolInvocationPreparation.Unresolved -> ToolResult(
+                call.id, call.name, errorJson(
+                    "tool_result_unknown",
+                    "该调用已有持久 intent 但没有终态回执。为避免重复副作用，本次不重放；请先核对原结果。",
+                ).toString(), isError = true,
+            )
+            ToolInvocationPreparation.Conflict -> ToolResult(
+                call.id, call.name, errorJson("tool_invocation_conflict", "调用身份与已记录操作冲突，工具没有执行。").toString(),
+                isError = true,
+            )
+            ToolInvocationPreparation.JournalUnavailable -> ToolResult(
+                call.id, call.name, errorJson(
+                    "tool_execution_journal_unavailable", "执行账本不可用，工具没有执行。",
+                ).toString(), isError = true,
+            )
+            is ToolInvocationPreparation.Rejected -> ToolResult(
+                call.id, call.name, errorJson(preparation.errorType, preparation.message).toString(), isError = true,
+            )
+        }
+    }
+
+    /** Persist the intent before showing an approval surface; the permit cannot survive process death. */
+    internal suspend fun prepareToolInvocation(
+        call: ToolCall,
+        prepared: LiveToolPolicyStamp,
+        runIdentity: AgentRunIdentity,
+        invocationId: String,
+        approvalRef: String? = null,
+    ): ToolInvocationPreparation {
+        if (!hasCompleteToolArguments(call)) {
+            return ToolInvocationPreparation.Rejected("tool_arguments_incomplete", "工具参数不完整，没有执行。")
+        }
+        liveToolRefusal(prepared, preparedToolPolicy(call))?.let {
+            return ToolInvocationPreparation.Rejected(it, "当前权限状态不允许提交该工具意图。")
+        }
+        val journal = toolInvocationJournal ?: return ToolInvocationPreparation.JournalUnavailable
+        val intent = ToolInvocationIntent(
+            runId = runIdentity.runId,
+            requestId = runIdentity.requestId,
+            ownerEpoch = runIdentity.ownerEpoch,
+            invocationId = invocationId,
+            toolName = call.name,
+            argumentDigest = AuditLogStore.digestArguments(call.arguments),
+            approvalRef = approvalRef,
+        )
+        val admission = withContext(Dispatchers.IO) { journal.beginToolInvocation(intent).getOrNull() }
+            ?: return ToolInvocationPreparation.JournalUnavailable
+        return when (admission) {
+            ToolInvocationAdmission.CLAIMED -> {
+                val nonce = UUID.randomUUID().toString()
+                val capability = issueScopedCapability(intent)
+                    ?: run {
+                        val persisted = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                            journal.recordToolInvocationReceipt(
+                                ToolInvocationReceipt(
+                                    intent = intent,
+                                    outcome = ToolInvocationOutcome.NOT_RUN,
+                                    receiptDigest = AuditLogStore.digestArguments("capability-issue-failed"),
+                                )
+                            ).getOrDefault(false)
+                        }
+                        return if (persisted) {
+                            ToolInvocationPreparation.Rejected(
+                                "tool_capability_rejected",
+                                "工具作用域授权无法安全签发，工具没有执行。",
+                            )
+                        } else {
+                            ToolInvocationPreparation.JournalUnavailable
+                        }
+                    }
+                val permit = PreparedToolInvocationPermit(intent, nonce, capability)
+                preparedInvocationPermits[nonce] = permit
+                ToolInvocationPreparation.Ready(permit)
+            }
+            ToolInvocationAdmission.UNRESOLVED -> ToolInvocationPreparation.Unresolved
+            ToolInvocationAdmission.CONFLICT -> ToolInvocationPreparation.Conflict
+            ToolInvocationAdmission.ALREADY_RECORDED -> {
+                val state = withContext(Dispatchers.IO) {
+                    journal.findToolInvocation(intent.runId, intent.invocationId).getOrNull()
+                } ?: return ToolInvocationPreparation.JournalUnavailable
+                if (state.intent == intent && state.receipt != null) {
+                    ToolInvocationPreparation.PreviouslyRecorded(state)
+                } else {
+                    ToolInvocationPreparation.Conflict
+                }
+            }
+        }
+    }
+
+    /** Seal an approved-but-not-run intent after approval refusal, cancellation or preflight rejection. */
+    internal suspend fun completePreparedToolInvocation(
+        permit: PreparedToolInvocationPermit,
+        outcome: ToolInvocationOutcome,
+        detail: String,
+    ): Boolean {
+        require(outcome in setOf(
+            ToolInvocationOutcome.NOT_RUN,
+            ToolInvocationOutcome.DECLINED,
+            ToolInvocationOutcome.UNKNOWN,
+            ToolInvocationOutcome.NEEDS_USER_CONFIRMATION,
+        )) { "pre-dispatch completion cannot claim a reported tool result" }
+        if (!consumePreparedPermit(permit)) return false
+        val journal = toolInvocationJournal ?: return false
+        val receipt = ToolInvocationReceipt(permit.intent, outcome, AuditLogStore.digestArguments(detail))
+        return withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+            journal.recordToolInvocationReceipt(receipt).getOrDefault(false)
+        }
+    }
+
+    /** Consume a prepared permit exactly once before crossing into the tool executor. */
+    internal suspend fun executePreparedTool(
+        call: ToolCall,
+        prepared: LiveToolPolicyStamp,
+        permit: PreparedToolInvocationPermit,
+    ): ToolResult {
+        val matchesIntent = call.name == permit.intent.toolName &&
+            AuditLogStore.digestArguments(call.arguments) == permit.intent.argumentDigest
+        if (!matchesIntent) {
+            completePreparedToolInvocation(permit, ToolInvocationOutcome.NOT_RUN, "permit-call-mismatch")
+            return ToolResult(
+                call.id,
+                call.name,
+                errorJson("tool_invocation_conflict", "批准的调用身份或参数与执行请求不一致，工具没有执行。").toString(),
+                isError = true,
+            )
+        }
+        return executeCheckedTool(call, prepared, permit.intent, permit.nonce, permit.capability)
+    }
+
+    private fun consumePreparedPermit(permit: PreparedToolInvocationPermit): Boolean =
+        preparedInvocationPermits.remove(permit.nonce) == permit
+
+    private fun issueScopedCapability(intent: ToolInvocationIntent): ScopedToolCapability? {
+        val permission = capabilityPermissionFor(intent.toolName)
+        return ScopedToolCapability.issue(
+            scope = ScopedToolCapability.Scope(
+                runId = intent.runId,
+                requestId = intent.requestId,
+                ownerEpoch = intent.ownerEpoch,
+                toolName = intent.toolName,
+                invocationId = intent.invocationId,
+            ),
+            permissions = setOf(permission),
+            // The ceiling is explicit and finite for every registered tool. It is deliberately
+            // equal to the one permission issued here, so a capability cannot widen the live
+            // registry/approval decision or borrow authority from another tool category.
+            permissionCeiling = setOf(permission),
+            issuedAtElapsedMs = SystemClock.elapsedRealtime(),
+            ttlMs = ScopedToolCapability.MAX_TTL_MS,
+        )
+    }
+
+    private fun capabilityPermissionFor(toolName: String): String = when {
+        toolName in setOf(TOOL_FS_READ, TOOL_FS_GREP, TOOL_FS_GLOB) -> "workspace_read"
+        toolName in setOf(TOOL_FS_WRITE, TOOL_FS_EDIT, "fs_copy", "fs_append") -> "workspace_write"
+        toolName == "copy_to_clipboard" -> "clipboard_write"
+        toolName in setOf("web_search", "web_fetch", SearchToolGate.TOOL_PROVIDER_SEARCH) ||
+            toolName.startsWith("mcp_") -> "network_read"
+        toolName == ShellPolicy.TOOL_REMEMBER_FACT || toolName == "memory_forget" -> "memory_write"
+        toolName == SubAgentPolicy.TOOL_NAME -> "delegate"
+        toolName == ShellPolicy.TOOL_RUN_SHELL || toolName == "root_diagnose" ||
+            selfDefinedTool(toolName) != null -> "root_execute"
+        toolName in setOf(
+            "device", "get_device_status", "vibrate_device", "adjust_matrix_density",
+            "change_matrix_mode", "set_system_power_mode", "query_time_weather",
+            WearClockPolicy.TOOL_SET_ALARM, WearClockPolicy.TOOL_START_TIMER,
+            CalendarPolicy.TOOL_CREATE_EVENT,
+        ) -> "device_control"
+        else -> "tool_dispatch"
+    }
+
     private class LiveAdmissionChanged(val reason: String) : IllegalStateException(reason)
 
-    private suspend fun executeCheckedTool(call: ToolCall, prepared: LiveToolPolicyStamp?): ToolResult {
+    private suspend fun executeCheckedTool(
+        call: ToolCall,
+        prepared: LiveToolPolicyStamp?,
+        invocationIntent: ToolInvocationIntent? = null,
+        reservedPermitNonce: String? = null,
+        reservedCapability: ScopedToolCapability? = null,
+    ): ToolResult {
         // Legacy direct callers still get a fresh starting policy. A standalone
         // diagnostic/test registry without a sink retains its no-audit contract;
         // dispatchers and compatibility calls with a bound sink fail closed.
         val captured = prepared ?: preparedToolPolicy(call)
         val bareCompatibility = prepared == null && auditLogStore == null
+        var permitConsumed = false
         fun executeRememberFact(args: JSONObject) =
             this@AgentToolRegistry.executeRememberFact(args, captured.memoryWriteEpoch)
         suspend fun reject(code: String): ToolResult {
@@ -555,24 +786,141 @@ class AgentToolRegistry(
             val message = when (code) {
                 "tool_arguments_incomplete" -> "工具参数不完整或文字编码无效，没有执行该操作。"
                 "tool_audit_unavailable" -> "审计记录未保存，工具没有执行。请检查存储空间。"
+                "tool_execution_journal_unavailable" -> "执行账本不可用，工具没有执行。请先检查存储空间并核对任务状态。"
                 "tool_permission_changed" -> "准备操作期间权限已变化，工具没有执行。请核对权限后重新发起。"
+                "tool_invocation_conflict" -> "调用身份与已记录操作冲突，工具没有执行。请核对原任务。"
+                "tool_capability_rejected" -> "工具作用域授权已撤销、过期或不匹配，工具没有执行。"
                 else -> "工具已被权限规则禁用。"
             }
             return ToolResult(call.id, call.name, errorJson(code, message).toString(), isError = true)
         }
-        if (!hasCompleteToolArguments(call)) return reject("tool_arguments_incomplete")
-        liveToolRefusal(captured, preparedToolPolicy(call))?.let { return reject(it) }
+        suspend fun recordInvocationReceipt(outcome: ToolInvocationOutcome, receiptText: String): Boolean {
+            val intent = invocationIntent ?: return true
+            val journal = toolInvocationJournal ?: return false
+            val receipt = ToolInvocationReceipt(
+                intent = intent,
+                outcome = outcome,
+                receiptDigest = AuditLogStore.digestArguments(receiptText),
+            )
+            return withContext(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                journal.recordToolInvocationReceipt(receipt).getOrDefault(false)
+            }
+        }
+        fun unknownJournalReceipt(errorType: String, message: String, operation: ToolResult? = null): ToolResult =
+            ToolOutputPolicy.boundedStoredReceipt(ToolResult(
+                toolCallId = call.id,
+                toolName = call.name,
+                output = JSONObject().apply {
+                    put("status", "unknown")
+                    put("error_type", errorType)
+                    put("message", message)
+                    put("operation_status", operation?.let { if (it.isError) "failed_or_unknown" else "reported_ok" }
+                        ?: JSONObject.NULL)
+                    put("operation_receipt", operation?.output ?: JSONObject.NULL)
+                }.toString(),
+                isError = true,
+            ))
+        suspend fun rejectAfterIntent(code: String): ToolResult {
+            if (reservedPermitNonce != null && !permitConsumed) {
+                val intent = invocationIntent ?: return reject(code)
+                val capability = reservedCapability ?: return reject("tool_capability_rejected")
+                val permit = PreparedToolInvocationPermit(intent, reservedPermitNonce, capability)
+                if (!consumePreparedPermit(permit)) return reject("tool_invocation_conflict")
+                permitConsumed = true
+            }
+            val refused = reject(code)
+            if (invocationIntent == null || recordInvocationReceipt(ToolInvocationOutcome.NOT_RUN, refused.output)) {
+                return refused
+            }
+            return unknownJournalReceipt(
+                "tool_audit_unavailable",
+                "工具未派发，但拒绝回执未持久化。请核对任务后再决定下一步。",
+                refused,
+            )
+        }
+        if (!hasCompleteToolArguments(call)) {
+            return if (reservedPermitNonce != null) rejectAfterIntent("tool_arguments_incomplete")
+            else reject("tool_arguments_incomplete")
+        }
+        liveToolRefusal(captured, preparedToolPolicy(call))?.let {
+            return if (invocationIntent != null) rejectAfterIntent(it) else reject(it)
+        }
+        if (invocationIntent != null) {
+            val journal = toolInvocationJournal ?: return rejectAfterIntent("tool_execution_journal_unavailable")
+            if (reservedPermitNonce != null) {
+                val capability = reservedCapability ?: return rejectAfterIntent("tool_capability_rejected")
+                val permit = PreparedToolInvocationPermit(invocationIntent, reservedPermitNonce, capability)
+                if (!consumePreparedPermit(permit)) return reject("tool_invocation_conflict")
+                permitConsumed = true
+            } else {
+                val admission = withContext(Dispatchers.IO) {
+                    journal.beginToolInvocation(invocationIntent).getOrNull()
+                } ?: return reject("tool_execution_journal_unavailable")
+                when (admission) {
+                    ToolInvocationAdmission.CLAIMED -> Unit
+                    ToolInvocationAdmission.UNRESOLVED -> return unknownJournalReceipt(
+                        "tool_result_unknown",
+                        "该调用已有持久 intent 但没有终态回执。为避免重复副作用，本次不重放；请先核对原结果。",
+                    )
+                    ToolInvocationAdmission.ALREADY_RECORDED -> {
+                        val state = withContext(Dispatchers.IO) {
+                            journal.findToolInvocation(invocationIntent.runId, invocationIntent.invocationId).getOrNull()
+                        }
+                        return ToolOutputPolicy.boundedStoredReceipt(ToolResult(
+                            toolCallId = call.id,
+                            toolName = call.name,
+                            output = JSONObject().apply {
+                                put("status", "unknown")
+                                put("error_type", "tool_invocation_already_recorded")
+                                put("message", "该逻辑调用已有持久终态回执；为避免重复副作用，不会再次执行。请读取原任务回执。")
+                                put("recorded_outcome", state?.receipt?.outcome?.name ?: "UNKNOWN")
+                                put("receipt_digest", state?.receipt?.receiptDigest ?: JSONObject.NULL)
+                                put("verified", false)
+                            }.toString(),
+                            isError = true,
+                        ))
+                    }
+                    ToolInvocationAdmission.CONFLICT -> return reject("tool_invocation_conflict")
+                }
+            }
+        }
         val auditOk = if (bareCompatibility) null else appendToolAudit(call, AuditOutcome.STARTED)
-        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        try {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            if (invocationIntent != null) recordInvocationReceipt(ToolInvocationOutcome.NOT_RUN, "cancelled-before-dispatch")
+            throw cancelled
+        }
         // The durable append suspends and may have raced a permission change.
-        liveToolRefusal(captured, preparedToolPolicy(call), auditOk)?.let { return reject(it) }
+        liveToolRefusal(captured, preparedToolPolicy(call), auditOk)?.let { return rejectAfterIntent(it) }
+        if (invocationIntent != null) {
+            val capability = reservedCapability
+                ?: return rejectAfterIntent("tool_capability_rejected")
+            val expectedScope = ScopedToolCapability.Scope(
+                runId = invocationIntent.runId,
+                requestId = invocationIntent.requestId,
+                ownerEpoch = invocationIntent.ownerEpoch,
+                toolName = invocationIntent.toolName,
+                invocationId = invocationIntent.invocationId,
+            )
+            if (!capability.consume(
+                    expectedScope = expectedScope,
+                    requiredPermissions = setOf(capabilityPermissionFor(call.name)),
+                    nowElapsedMs = SystemClock.elapsedRealtime(),
+                )) {
+                return rejectAfterIntent("tool_capability_rejected")
+            }
+        }
+        var effectAdmissionStarted = false
         // MCP 远端工具走独立分支：失败已经被翻译成结构化回执，不经过内置工具这条链路。
         // 同名的自写工具优先：define_tool 允许 mcp_ 开头的名字，注册表里已有它就按已有处理。
+        var executionThrewAfterAdmission = false
         val result = try {
             BoundedToolReceiptRunner.shared.await(ToolOutputPolicy.DEFAULT_RECEIPT_DEADLINE_MS) {
                 // A scheduled slot is not permission; check again on the actual dispatch thread.
                 liveToolRefusal(captured, preparedToolPolicy(call), auditOk)?.let { throw LiveAdmissionChanged(it) }
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                effectAdmissionStarted = true
                 // Write only the local name after the live admission gates.
                 preferences?.recordToolCall(call.name)
                 if (mcpTools.isMcpToolName(call.name) && selfDefinedTool(call.name) == null) {
@@ -580,6 +928,7 @@ class AgentToolRegistry(
                 } else {
                     val args = call.parseArgs()
                     val resultJson = when (WatchTools.wireAliases[call.name] ?: call.name) {
+                        "copy_to_clipboard" -> WatchTools.copyToClipboard(context, args.opt("text") as? String ?: "")
                         "device", "get_device_status", "vibrate_device", "adjust_matrix_density",
                         "change_matrix_mode", "set_system_power_mode", "query_time_weather" ->
                             executeDevice(policyName(call), args)
@@ -598,6 +947,17 @@ class AgentToolRegistry(
                         }
                         "web_fetch" -> withContext(Dispatchers.IO) { PageReader.fetch(context, preferences, args) }
                         "web_search" -> executeWebSearch(args.optString("query", ""), args.optInt("fetch_top", 0))
+                        in DailyPages.routes -> {
+                            val page = args.optString("page")
+                            val dest = DailyPages.target(call.name, page)
+                            if (dest == null || args.length() != 1) {
+                                errorJson("invalid_page", "请选择所列的手表页面")
+                            } else dispatchClockIntent(Intent(dest.action), "unsupported", "此设备没有可用的页面入口") { target ->
+                                JSONObject().put("status", "requested").put("verified", false)
+                                    .put("page", page).put("target_package", target)
+                                    .put("summary", "已请求打开${dest.label}，请在手表上确认")
+                            }
+                        }
                         "next_alarm" -> {
                             val manager = context.getSystemService(android.app.AlarmManager::class.java)
                                 ?: error("无法访问系统闹钟")
@@ -667,13 +1027,21 @@ class AgentToolRegistry(
                 errorJson("tool_result_unknown", "等待工具回执超时，不能确认结果。请先核对，不要自动重试。").toString(),
                 isError = true)
         } catch (denied: LiveAdmissionChanged) {
-            return reject(denied.reason)
+            return rejectAfterIntent(denied.reason)
         } catch (_: ToolReceiptSlotsBusy) {
             ToolResult(call.id, call.name, errorJson("tool_receipt_capacity",
                 "工具执行容量已满，这次没有派发。请先核对尚未确认的操作。").toString(), isError = true)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            if (invocationIntent != null) {
+                val outcome = if (effectAdmissionStarted) ToolInvocationOutcome.UNKNOWN else ToolInvocationOutcome.NOT_RUN
+                recordInvocationReceipt(
+                    outcome,
+                    if (effectAdmissionStarted) "cancelled-after-dispatch-admission" else "cancelled-before-dispatch",
+                )
+            }
             throw cancelled
         } catch (e: Exception) {
+            executionThrewAfterAdmission = effectAdmissionStarted
             // 错误回执自己不许再炸：宿主 org.json 退化（单测桩 / 极端裁剪）时 toString() 会返回 null，
             // 那会把"工具执行失败"升级成"调度器抛异常"。兜底成一行纯文本，语义与结构化回执一致。
             val detail = runCatching {
@@ -691,7 +1059,48 @@ class AgentToolRegistry(
             )
         }
         val bounded = ToolOutputPolicy.boundedStoredReceipt(result)
-        appendToolAudit(call, if (bounded.isError) AuditOutcome.FAILED else AuditOutcome.SUCCEEDED)
+        if (invocationIntent != null) {
+            val status = runCatching { JSONObject(bounded.output).optString("status") }.getOrDefault("")
+            val errorType = runCatching { JSONObject(bounded.output).optString("error_type") }.getOrDefault("")
+            val durableOutcome = when {
+                executionThrewAfterAdmission -> ToolInvocationOutcome.UNKNOWN
+                status == "unknown" || errorType == "tool_result_unknown" -> ToolInvocationOutcome.UNKNOWN
+                status == "needs_user_confirmation" -> ToolInvocationOutcome.NEEDS_USER_CONFIRMATION
+                status == "rejected" || status == "declined" -> ToolInvocationOutcome.DECLINED
+                errorType in setOf("tool_receipt_capacity", "tool_permission_changed", "tool_audit_unavailable") ->
+                    ToolInvocationOutcome.NOT_RUN
+                status == "not_run" -> ToolInvocationOutcome.NOT_RUN
+                bounded.isError -> ToolInvocationOutcome.FAILED
+                else -> ToolInvocationOutcome.REPORTED_OK
+            }
+            if (!recordInvocationReceipt(durableOutcome, bounded.output)) {
+                return unknownJournalReceipt(
+                    "tool_audit_unavailable",
+                    "工具已返回或可能已产生影响，但耐久终态回执未保存。请先核对结果，不要重试。",
+                    bounded,
+                )
+            }
+        }
+        if (!bareCompatibility && !appendToolAudit(
+                call,
+                if (bounded.isError) AuditOutcome.FAILED else AuditOutcome.SUCCEEDED,
+            )
+        ) {
+            // The operation may already have changed external state. Preserve its bounded
+            // receipt for reconciliation, but never let a missing durable outcome look final.
+            return ToolOutputPolicy.boundedStoredReceipt(ToolResult(
+                toolCallId = bounded.toolCallId,
+                toolName = bounded.toolName,
+                output = JSONObject().apply {
+                    put("status", "unknown")
+                    put("error_type", "tool_audit_unavailable")
+                    put("message", "工具操作已返回，但最终审计回执未保存。请先核对结果，不要直接重试。")
+                    put("operation_status", if (bounded.isError) "failed" else "succeeded")
+                    put("operation_receipt", bounded.output)
+                }.toString(),
+                isError = true,
+            ))
+        }
         return bounded
     }
 
@@ -879,7 +1288,34 @@ class AgentToolRegistry(
             }
         }
         return when (args.optString("action")) {
-            "list" -> store.list(args.optBoolean("include_history", false))
+            "list" -> store.list(args.optBoolean("include_history", false),
+                if (args.has("window")) args.optString("window") else null, zone)
+            "status" -> {
+                val id = args.optString("id", "").trim().ifEmpty { null }
+                val summary = store.statusSummary(id)
+                if (summary.optString("status") != "ok") return summary
+                val readiness = com.example.myapplication.agent.toolbox.AndroidReminderNotifier.readiness(context)
+                summary.put("notification_permission_granted", readiness.postNotificationsGranted)
+                summary.put("app_notifications_enabled", readiness.appNotificationsEnabled)
+                summary.put("reminder_channel_exists", readiness.channelExists)
+                summary.put("reminder_channel_importance", readiness.channelImportance)
+                summary.put("notifications_ready", readiness.notificationsReady)
+                summary.put("exact_alarm_allowed", readiness.exactAlarmAllowed)
+                val notes = mutableListOf<String>()
+                if (!readiness.notificationsReady) {
+                    if (!readiness.postNotificationsGranted) notes += "缺少通知权限"
+                    if (!readiness.appNotificationsEnabled) notes += "应用通知总开关已关闭"
+                    if (readiness.channelImportance == "none") notes += "提醒通知渠道已静音关闭"
+                }
+                if (!readiness.exactAlarmAllowed) notes += "未授权精确闹钟，触发可能延迟"
+                val pending = summary.optInt("pending_reconciliation_count", 0)
+                if (pending > 0) notes += "存在 $pending 条未决对账回执"
+                summary.put(
+                    "message",
+                    if (notes.isEmpty()) "提醒通知与精确闹钟就绪；未返回提醒标题或正文。"
+                    else "提醒投递受限：" + notes.joinToString("，") + "。未返回提醒标题或正文。"
+                )
+            }
             "add" -> {
                 val dueMs = parseDueMs(args.optString("due_iso", ""))
                     ?: return errorJson("invalid_due_time", "due_iso 必须是 ISO-8601 UTC 或本地时间")
@@ -903,6 +1339,16 @@ class AgentToolRegistry(
                 val id = args.optString("id", "").trim()
                 if (id.isEmpty()) return errorJson("invalid_id", "id 不可为空")
                 store.cancel(id)
+            }
+            "snooze" -> {
+                val id = args.optString("id", "").trim()
+                if (id.isEmpty()) return errorJson("invalid_id", "id 不可为空")
+                if (!args.has("delay_ms")) return store.snooze(id)
+                val delay = args.opt("delay_ms")
+                if (delay !is Number || delay.toDouble() % 1.0 != 0.0) {
+                    return errorJson("invalid_snooze", "稍后时间必须是整数毫秒")
+                }
+                store.snooze(id, delay.toLong())
             }
             else -> errorJson("invalid_action", "未知提醒操作")
         }
@@ -929,7 +1375,7 @@ class AgentToolRegistry(
      * 于是"接了个 MCP"就等于"把远端能力接到无人值守通道上"。审批是唯一能让人看见"这次要动远端什么"的地方。
      */
     fun requiresApprovalAlways(toolName: String): Boolean =
-        toolName in setOf("root_diagnose", "memory_update", "memory_forget") ||
+        toolName in setOf("root_diagnose", "memory_update", "memory_forget", "copy_to_clipboard") ||
         ShellPolicy.requiresApprovalAlways(toolName, selfDefinedToolNames()) ||
             (mcpTools.isMcpToolName(toolName) && selfDefinedTool(toolName) == null)
 
@@ -1985,12 +2431,21 @@ class AgentToolRegistry(
         val task = args.optString("task", "").trim()
         if (task.isEmpty()) return errorJson("invalid_task", "子任务描述不可为空")
         val focus = args.optString("focus", "").trim().ifEmpty { null }
-        val runner = subAgentRunner ?: return errorJson("subagent_unavailable", "子代理执行层尚未接线")
+        // New dispatchers bind the identity-aware runner only.  Do not let the
+        // legacy nullable binding short-circuit that path before it is tried.
+        // Keep the legacy runner as a compatibility fallback for older hosts.
+        val identityRunner = subAgentRunnerWithIdentity
+        val legacyRunner = subAgentRunner
+        if (identityRunner == null && legacyRunner == null) {
+            return errorJson("subagent_unavailable", "子代理执行层尚未接线")
+        }
         val mode = preferences?.securityMode ?: SecurityMode.STANDARD
         if (!SubAgentPolicy.isEffective(mode, preferences?.subAgentEnabled ?: false)) {
             return errorJson("subagent_disabled", "子代理模式需要专家模式与非空开关同时打开")
         }
-        return runner(task, focus, 0)
+        val parentInvocationId = currentCoroutineContext()[ToolInvocationContextElement]?.invocationId
+        return identityRunner?.invoke(task, focus, 0, parentInvocationId)
+            ?: legacyRunner!!.invoke(task, focus, 0)
     }
 
     private suspend fun executeSelfDefinedTool(tool: SelfDefinedTool, args: JSONObject): JSONObject {
@@ -2027,12 +2482,24 @@ class AgentToolRegistry(
      * 时钟应用有没有真的把闹钟写进它的库，本进程看不到（系统闹钟库是 signature 保护，见调研报告 §2.4）。
      */
     private fun executeSetAlarm(args: JSONObject): JSONObject {
-        val weekdays = args.optJSONArray("repeatWeekdays")?.let { array ->
-            (0 until array.length()).map { array.optInt(it) }
-        } ?: emptyList()
+        val weekdays = if (args.has("repeatWeekdays") && !args.isNull("repeatWeekdays")) {
+            val array = args.optJSONArray("repeatWeekdays")
+                ?: return errorJson("invalid_alarm", "repeatWeekdays 必须是 1~7 的整数数组")
+            val values = mutableListOf<Int>()
+            for (index in 0 until array.length()) {
+                val value = strictIntegerValue(array.get(index), 1, 7)
+                    ?: return errorJson("invalid_alarm", "repeatWeekdays 只能包含 1~7 的整数")
+                values += value
+            }
+            values
+        } else emptyList()
+        val hour = strictIntegerArgument(args, "hour", 0, 23)
+            ?: return errorJson("invalid_alarm", "hour 必须是 0~23 的整数")
+        val minute = strictIntegerArgument(args, "minute", 0, 59)
+            ?: return errorJson("invalid_alarm", "minute 必须是 0~59 的整数")
         val planned = WearClockPolicy.planAlarm(
-            hour = args.optInt("hour", -1),
-            minute = args.optInt("minute", -1),
+            hour = hour,
+            minute = minute,
             label = if (args.has("label") && !args.isNull("label")) args.optString("label", "") else null,
             repeatWeekdays = weekdays,
             skipUi = args.optBoolean("skipUi", true),
@@ -2064,7 +2531,8 @@ class AgentToolRegistry(
     /** start_timer：秒数与"人话时长"二选一；两个都给时以秒数为准（更精确的那个）。 */
     private fun executeStartTimer(args: JSONObject): JSONObject {
         val seconds = if (args.has("durationSeconds") && !args.isNull("durationSeconds")) {
-            args.optInt("durationSeconds", 0)
+            strictIntegerArgument(args, "durationSeconds", 1, 86400)
+                ?: return errorJson("invalid_duration", "durationSeconds 必须是 1~86400 的整数")
         } else {
             WearClockPolicy.parseDurationSeconds(args.optString("duration", ""))
                 ?: return errorJson("invalid_duration", "解析不了这个时长：" + args.optString("duration", "") + "；请改用秒数或 5m / 1h30m 这类写法")
@@ -2103,15 +2571,23 @@ class AgentToolRegistry(
      */
     private fun executeCreateCalendarEvent(args: JSONObject): JSONObject {
         val zone = java.util.TimeZone.getDefault().toZoneId()
+        val durationMinutes = if (args.has("durationMinutes") && !args.isNull("durationMinutes")) {
+            strictIntegerArgument(args, "durationMinutes", 1, 1440)
+                ?: return errorJson("invalid_event", "durationMinutes 必须是 1~1440 的整数")
+        } else null
+        val reminderMinutes = if (args.has("reminderMinutes") && !args.isNull("reminderMinutes")) {
+            strictIntegerArgument(args, "reminderMinutes", 0, CalendarPolicy.MAX_REMINDER_MINUTES)
+                ?: return errorJson("invalid_event", "reminderMinutes 必须是 0~${CalendarPolicy.MAX_REMINDER_MINUTES} 的整数")
+        } else null
         val planned = CalendarPolicy.draftFrom(
             title = args.optString("title", ""),
             beginLocal = args.optString("beginLocal", ""),
-            durationMinutes = if (args.has("durationMinutes")) args.optInt("durationMinutes", -1) else null,
+            durationMinutes = durationMinutes,
             endLocal = if (args.has("endLocal")) args.optString("endLocal", "") else null,
             allDay = args.optBoolean("allDay", false),
             location = if (args.has("location")) args.optString("location", "") else null,
             description = if (args.has("description")) args.optString("description", "") else null,
-            reminderMinutes = if (args.has("reminderMinutes")) args.optInt("reminderMinutes", -1) else null,
+            reminderMinutes = reminderMinutes,
             zone = zone,
         )
         val draft = when (planned) {
@@ -2133,7 +2609,13 @@ class AgentToolRegistry(
                 draft.location?.let { put("location", it) }
                 put("target_package", targetPackage)
                 put("verified", false)
-                put("summary", CalendarIntents.summaryOf(draft, targetPackage) + "（需在日历里确认保存）")
+                put("reminder_applied", false)
+                val reminderNote = if (draft.reminderMinutes != null) {
+                    "；提醒需在日历应用里手动设置并确认保存"
+                } else {
+                    "（需在日历里确认保存）"
+                }
+                put("summary", CalendarIntents.summaryOf(draft, targetPackage) + reminderNote)
             }
         }
         return result
@@ -2157,7 +2639,7 @@ class AgentToolRegistry(
         intent.setPackage(resolved.packageName)
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val launcher = onLaunchIntent
-            ?: return errorJson("ui_unavailable", "没有可用的界面通道：闹钟/倒计时必须由前台界面转发给系统时钟")
+            ?: return errorJson("ui_unavailable", "没有可用的前台界面，无法请求打开系统页面")
         val failure = launcher(intent)
         if (failure != null) return errorJson("launch_failed", failure)
         return success(resolved.packageName)
@@ -2167,6 +2649,19 @@ class AgentToolRegistry(
         put("status", "error")
         put("error_type", code)
         put("message", message)
+    }
+
+    private fun strictIntegerArgument(args: JSONObject, key: String, minimum: Int, maximum: Int): Int? {
+        if (!args.has(key) || args.isNull(key)) return null
+        return strictIntegerValue(args.get(key), minimum, maximum)
+    }
+
+    private fun strictIntegerValue(value: Any?, minimum: Int, maximum: Int): Int? {
+        val number = value as? Number ?: return null
+        val numericValue = number.toDouble()
+        if (!numericValue.isFinite() || numericValue % 1.0 != 0.0) return null
+        if (numericValue < minimum.toDouble() || numericValue > maximum.toDouble()) return null
+        return numericValue.toInt()
     }
 
     private fun SelfDefinedTool.toToolDefinition(): ToolDefinition = ToolDefinition(
@@ -2219,7 +2714,7 @@ class AgentToolRegistry(
             ShellPolicy.TOOL_REMOVE_TOOL,
             TOOL_FS_WRITE,
             "fs_copy", "fs_append",
-            "web_fetch", "calendar_view",
+            "web_fetch", "calendar_view", "clock_view", "watch_settings",
             TOOL_FS_EDIT
         )
     }

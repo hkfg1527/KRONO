@@ -38,7 +38,7 @@ class ToolDispatchLedgerTest {
                 }
             },
             executeTool = { executions++; throw java.io.IOException("fixture wrote, ack lost") },
-            availableTools = { emptyList() },
+            availableTools = { listOf(ToolDefinition("fixture.write", "fixture", org.json.JSONObject())) },
         )
         runner.run(0, "local fixture", "check", null)
         assertEquals(1, executions)

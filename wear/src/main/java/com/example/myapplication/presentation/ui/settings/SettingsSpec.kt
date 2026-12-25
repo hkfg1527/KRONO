@@ -16,6 +16,10 @@ import com.example.myapplication.agent.ShellPolicy
 import com.example.myapplication.agent.StepBudgetGate
 import com.example.myapplication.agent.SubAgentPolicy
 import com.example.myapplication.agent.TtsQueueMode
+import com.example.myapplication.agent.profile.ExecutionProfile
+import com.example.myapplication.agent.profile.ProfileAdmissionMode
+import com.example.myapplication.agent.profile.ProfileAdmissionReason
+import com.example.myapplication.agent.profile.ProfileSnapshot
 import com.example.myapplication.agent.net.DiagnosticTimeouts
 import com.example.myapplication.agent.net.NetworkDiagnostics
 import com.example.myapplication.agent.net.NetworkGate
@@ -188,7 +192,7 @@ enum class SettingsKey {
     SECURITY_MODE,
     APPROVAL_POLICY,
     SANDBOX_LEVEL,
-    TOOL_PERSONAL, TOOL_PLANNING, TOOL_WORKSPACE, TOOL_MONITOR,
+    TOOL_PERSONAL, TOOL_PLANNING, REMINDERS_MANAGE, TOOL_WORKSPACE, TOOL_MONITOR,
     TOOL_DEVICE_STATUS,
     TOOL_VIBRATE,
     TOOL_WEATHER,
@@ -249,6 +253,8 @@ enum class SettingsKey {
     MODEL_CALL_BUDGET,
     MODEL_REPEAT_LIMIT,
     MODEL_RUN_TIMEOUT_SECONDS,
+    /** 手动选择的执行档位；所有新任务在入场时捕获不可变 ProfileSnapshot。 */
+    EXECUTION_PROFILE,
     PROACTIVE_PROFILE,
     ABOUT,
 }
@@ -265,6 +271,8 @@ data class SettingItem(
     @StringRes val summaryRes: Int? = null,
     val control: SettingControl,
     val enabled: Boolean = true,
+    /** Optional read-only metadata; renderers must not use it as an in-flight run policy. */
+    val profileSnapshotPresentation: ProfileSnapshotPresentation? = null,
 )
 
 /** 分区标识：子页路由用它，不用下标（下标会随分区增减而错位）。 */
@@ -421,8 +429,54 @@ data class SettingsValues(
     val sideKeyLong: GestureAction = GestureAction.NONE,
     val activePromptPresetId: String = "",
     val promptPresetOptions: List<ChoiceOption> = emptyList(),
+    /** 当前手动档位，供 M3E 与终端共用同一 Choice 行。 */
+    val executionProfile: ExecutionProfile = ExecutionProfile.BALANCED,
+    /** 仅用于观察本次设置快照对应的资源准入结果；不会被 UI 修改。 */
+    val executionProfileSnapshot: ProfileSnapshot? = null,
     val runtime: RuntimeSettings = RuntimeSettings(),
 )
+
+/**
+ * Read-only display model for the selected profile's current resource admission.
+ *
+ * This is deliberately separate from [SettingsValues.executionProfile]: the latter is
+ * the user's durable choice, while this value is an observation that can change with
+ * memory/storage/thermal conditions. A running task keeps its own pinned snapshot and
+ * must never be mutated by settings UI.
+ */
+data class ProfileSnapshotPresentation(
+    val profile: ExecutionProfile,
+    val strategyVersion: String,
+    val admissionMode: ProfileAdmissionMode,
+    val admissionReason: ProfileAdmissionReason,
+    val maxModelAttempts: Int,
+    val maxToolAttempts: Int,
+    val maxParallelTools: Int,
+    val maxCandidateBranches: Int,
+    val maxSearchDepth: Int,
+    val frontierMechanismsEnabled: Boolean,
+) {
+    /** Settings observes a prospective new task; an active run has a separate pinned value. */
+    val scope: ProfileSnapshotScope = ProfileSnapshotScope.NEXT_RUN_PREVIEW
+}
+
+enum class ProfileSnapshotScope { NEXT_RUN_PREVIEW }
+
+internal fun profileSnapshotPresentation(snapshot: ProfileSnapshot?): ProfileSnapshotPresentation? =
+    snapshot?.let {
+        ProfileSnapshotPresentation(
+            profile = it.profile,
+            strategyVersion = it.strategyVersion,
+            admissionMode = it.admission.mode,
+            admissionReason = it.admission.reason,
+            maxModelAttempts = it.maxModelAttempts,
+            maxToolAttempts = it.maxToolAttempts,
+            maxParallelTools = it.maxParallelTools,
+            maxCandidateBranches = it.maxCandidateBranches,
+            maxSearchDepth = it.maxSearchDepth,
+            frontierMechanismsEnabled = it.frontierMechanismsEnabled,
+        )
+    }
 
 data class RuntimeSettings(
     val cliState: com.example.myapplication.agent.ExtensionState = com.example.myapplication.agent.ExtensionState.UNAVAILABLE,
@@ -1121,6 +1175,12 @@ fun buildSettingsSections(values: SettingsValues, migrationAvailable: Boolean = 
                 control = SettingControl.Toggle(values.toolPlanning),
             ),
             SettingItem(
+                SettingsKey.REMINDERS_MANAGE,
+                R.string.settings_row_reminders_manage,
+                R.string.settings_summary_reminders_manage,
+                control = SettingControl.Action(ACTION_REMINDERS, ""),
+            ),
+            SettingItem(
                 SettingsKey.TOOL_WORKSPACE,
                 R.string.settings_row_tool_workspace,
                 R.string.settings_summary_tool_workspace,
@@ -1562,12 +1622,31 @@ fun buildSettingsSections(values: SettingsValues, migrationAvailable: Boolean = 
             ),
         ),
     ),
-    runtimeSection(values.runtime),
+    runtimeSection(values.runtime, values.executionProfile, values.executionProfileSnapshot),
 )
 
-private fun runtimeSection(value: RuntimeSettings) = SettingSection(
+private fun runtimeSection(
+    value: RuntimeSettings,
+    executionProfile: ExecutionProfile = ExecutionProfile.BALANCED,
+    executionProfileSnapshot: ProfileSnapshot? = null,
+) = SettingSection(
     SettingsSectionId.RUNTIME,
     listOf(
+        SettingItem(
+            SettingsKey.EXECUTION_PROFILE,
+            R.string.settings_execution_profile,
+            R.string.settings_execution_profile_hint,
+            SettingControl.Choice(
+                executionProfile.storageId,
+                ExecutionProfile.entries.map { profile ->
+                    ChoiceOption(profile.storageId, executionProfileLabelRes(profile))
+                },
+            ),
+            // A blocked/paused resource admission does not disable the manual choice;
+            // it only affects the next run and is surfaced by the runtime snapshot.
+            enabled = true,
+            profileSnapshotPresentation = profileSnapshotPresentation(executionProfileSnapshot),
+        ),
         SettingItem(
             SettingsKey.RUNTIME_MODE, R.string.settings_runtime_mode, R.string.settings_runtime_mode_hint,
             SettingControl.Choice(value.effectiveMode.name, buildList {
@@ -1652,6 +1731,16 @@ private fun runtimeSection(value: RuntimeSettings) = SettingSection(
     ),
 )
 
+@StringRes
+private fun executionProfileLabelRes(profile: ExecutionProfile): Int = when (profile) {
+    ExecutionProfile.LITE -> R.string.settings_execution_profile_lite
+    ExecutionProfile.BALANCED -> R.string.settings_execution_profile_balanced
+    ExecutionProfile.HIGH -> R.string.settings_execution_profile_high
+    ExecutionProfile.ULTRA -> R.string.settings_execution_profile_ultra
+    ExecutionProfile.LAB -> R.string.settings_execution_profile_lab
+    ExecutionProfile.FRONTIER -> R.string.settings_execution_profile_frontier
+}
+
 /** 全部行（扁平化）：终端要一个不分区的总表，路由要按 key 找行。 */
 fun List<SettingSection>.allItems(): List<SettingItem> = flatMap { it.items }
 
@@ -1693,6 +1782,7 @@ const val ACTION_LEGACY_HISTORY_MIGRATION = "legacy_history_migration"
 const val ACTION_OWNER_ARTIFACTS = "owner_artifacts"
 const val ACTION_CURRENT_CAPABILITIES = "current_capabilities"
 const val ACTION_LOCAL_TASK_DETAILS = "local_task_details"
+const val ACTION_REMINDERS: String = "reminders_manage"
 
 /** 诊断摘要导出（[SettingsKey.DIAG_EXPORT]）。 */
 const val ACTION_DIAG_EXPORT: String = "diag_export"

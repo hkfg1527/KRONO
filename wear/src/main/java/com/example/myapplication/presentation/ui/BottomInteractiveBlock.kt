@@ -1790,29 +1790,16 @@ fun MinimalistLayersIcon(
     tint: Color,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier.size(13.dp, 11.dp)) {
-        val strokeW = 1.2.dp.toPx()
-        drawLine(
-            color = tint,
-            start = Offset(size.width * 0.15f, size.height * 0.2f),
-            end = Offset(size.width * 0.85f, size.height * 0.2f),
-            strokeWidth = strokeW,
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = tint,
-            start = Offset(size.width * 0.25f, size.height * 0.5f),
-            end = Offset(size.width * 0.75f, size.height * 0.5f),
-            strokeWidth = strokeW,
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = tint,
-            start = Offset(size.width * 0.15f, size.height * 0.8f),
-            end = Offset(size.width * 0.85f, size.height * 0.8f),
-            strokeWidth = strokeW,
-            cap = StrokeCap.Round
-        )
+    Canvas(modifier = modifier.size(18.dp)) {
+        val stroke = 1.5.dp.toPx()
+        val r = 2.dp.toPx()
+        for (index in 0..2) {
+            val y = center.y + (index - 1) * 5.dp.toPx()
+            val x = size.width * if (index == 1) 0.68f else 0.32f
+            drawLine(tint, Offset(stroke, y), Offset(x - r, y), stroke, StrokeCap.Round)
+            drawLine(tint, Offset(x + r, y), Offset(size.width - stroke, y), stroke, StrokeCap.Round)
+            drawCircle(tint, r, Offset(x, y), style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
+        }
     }
 }
 

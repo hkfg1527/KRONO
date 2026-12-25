@@ -32,7 +32,11 @@ internal class ToolTurnReceipts(private val detailLimit: Int = 12) {
             val status = json?.optString("status")
             val type = json?.optString("error_type")
             return when {
-                type == "tool_result_unknown" || status in setOf("requested", "partial", "running", "pending") ||
+                type in setOf("tool_result_unknown", "tool_audit_unavailable") ||
+                    status in setOf(
+                        "unknown", "requested", "partial", "running", "pending",
+                        "needs_user_confirmation", "opened", "accepted",
+                    ) ||
                     text.startsWith("[partial output:") || text.contains("[partial preview; not proof of tool success]") -> Outcome.UNKNOWN
                 status == "rejected" -> Outcome.DECLINED
                 isError || status in setOf("error", "failed", "http_error") -> Outcome.FAILED

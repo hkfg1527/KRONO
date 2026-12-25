@@ -10,6 +10,8 @@ interface IRuntimeWorker {
     oneway void revokeIfDisabled();
     oneway void disconnect(in Bundle lease);
     ParcelFileDescriptor snapshot(in Bundle lease);
-    oneway void request(in Bundle lease, long sequence, long expiresAtMs, String operation, in Bundle arguments,
+    /** Read the durable receipt for a previously timed-out request; never executes it. */
+    Bundle queryReceipt(in Bundle lease, long sequence, String requestId);
+    oneway void request(in Bundle lease, long sequence, String requestId, long expiresAtMs, String operation, in Bundle arguments,
         in @nullable ParcelFileDescriptor payload);
 }

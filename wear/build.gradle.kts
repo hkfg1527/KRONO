@@ -7,16 +7,23 @@ plugins {
 }
 
 // Release signing credentials come from keystore.properties, which is git-ignored.
-// Without it (CI, fresh clone) the release build type falls back to debug signing so
-// the project still builds.
+// Release packaging is blocked unless the complete configuration and keystore exist.
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {
         FileInputStream(keystorePropertiesFile).use { load(it) }
     }
 }
-val releaseKeystoreFile = keystoreProperties.getProperty("storeFile")?.let { rootProject.file(it) }
-val hasReleaseSigning = releaseKeystoreFile != null && releaseKeystoreFile.exists()
+val releaseStoreFile = keystoreProperties.getProperty("storeFile")
+    ?.takeIf { it.isNotBlank() }
+    ?.let { rootProject.file(it) }
+val releaseStorePassword = keystoreProperties.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias = keystoreProperties.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = keystoreProperties.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+val hasReleaseSigning = releaseStoreFile?.isFile == true &&
+    releaseStorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
 
 // Default APK stays Kotlin-only. Local opt-in requires Android NDK 28.2 and CMake 3.22.1.
 val withNativePty = providers.gradleProperty("kronoNativePty").orNull == "true"
@@ -58,20 +65,16 @@ android {
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
-                storeFile = releaseKeystoreFile
-                storePassword = keystoreProperties.getProperty("storePassword")
-                keyAlias = keystoreProperties.getProperty("keyAlias")
-                keyPassword = keystoreProperties.getProperty("keyPassword")
+                storeFile = requireNotNull(releaseStoreFile)
+                storePassword = requireNotNull(releaseStorePassword)
+                keyAlias = requireNotNull(releaseKeyAlias)
+                keyPassword = requireNotNull(releaseKeyPassword)
             }
         }
     }
     buildTypes {
         release {
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            signingConfig = if (hasReleaseSigning) signingConfigs.getByName("release") else null
             isMinifyEnabled = true
             // 少了这一行，isMinifyEnabled = true 只会吃 AGP 默认规则 —— 仓库里那份
             // proguard-rules.pro（coroutines ServiceLoader / Shizuku / AIDL 的 keep）**根本没生效**。
@@ -121,6 +124,27 @@ android {
         // 实测过 maxParallelForks = 4：50.3s → 1 fork 51.3s，差 2%（噪声内）。
         // 原因很朴素 —— 1295 条测试真正执行只占约 10s，剩下 40s 是编译。
         // 既然零收益，按"简洁优先"不引入这条配置。
+    }
+}
+
+val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
+    group = "verification"
+    description = "Checks that release packaging has a complete, existing signing configuration."
+    doLast {
+        check(hasReleaseSigning) {
+            "Release signing is required for release builds. Configure keystore.properties with " +
+                "storeFile, storePassword, keyAlias, and keyPassword, and ensure the keystore exists."
+        }
+    }
+}
+
+// Keep Debug unit tests unaffected while ensuring every Release variant passes
+// the signing check before its build tasks can produce distributable artifacts.
+tasks.configureEach {
+    if (name == "preReleaseBuild" || name == "assembleRelease" ||
+        name == "packageRelease" || name == "bundleRelease"
+    ) {
+        dependsOn(verifyReleaseSigning)
     }
 }
 

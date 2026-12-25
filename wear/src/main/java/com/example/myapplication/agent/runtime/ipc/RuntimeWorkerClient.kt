@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -71,14 +72,40 @@ internal class RuntimeWorkerClient(
     private val phases = MutableStateFlow(RuntimeLinkPhase.OFFLINE)
     internal val linkPhase: StateFlow<RuntimeLinkPhase> = phases.asStateFlow()
     private var refresh: Job? = null
+    /** Timed-out commands remain addressable by durable requestId for read-only recovery. */
+    private val timedOutRequests = ConcurrentHashMap<String, TimedOutRequest>()
     override val requiresAsyncCommands = true
     override val acceptsCalls: Boolean get() = synchronized(guard) {
         !revoked && attached?.binding?.hasSnapshot == true
     }
 
     private data class Link(val binding: Connection, val remote: IRuntimeWorker, @Volatile var lease: IpcLease,
+        /** Stable prefix independent from Binder's reconnect-scoped sequence. */
+        val requestId: String,
         val sequence: AtomicLong = AtomicLong(),
         val replies: ConcurrentHashMap<Long, CompletableFuture<Bundle>> = ConcurrentHashMap())
+
+    private data class TimedOutRequest(val link: Link, val sequence: Long, val requestId: String)
+
+    /**
+     * Durable IPC receipts intentionally carry only a bounded status envelope.
+     * These operations can reconstruct their public result from that envelope;
+     * session creation and history reads also carry payloads and must remain
+     * UNKNOWN after a lost reply instead of fabricating an incomplete result.
+     */
+    private val receiptRecoveryOperations = setOf(
+        "start", "stop", "approve", "remember", "deny", "switch",
+        "history_open", "delete", "compact", "prune",
+    )
+
+    private fun rememberTimedOut(request: TimedOutRequest) {
+        timedOutRequests[request.requestId] = request
+        // A client can only need a small bounded recovery window. Evict an arbitrary
+        // oldest-enough entry instead of retaining request metadata without bound.
+        while (timedOutRequests.size > 32) {
+            timedOutRequests.keys.firstOrNull()?.let(timedOutRequests::remove) ?: break
+        }
+    }
 
     private inner class Connection : ServiceConnection {
         val readiness = WorkerSnapshotReady()
@@ -104,7 +131,7 @@ internal class RuntimeWorkerClient(
             }.getOrNull()?.takeIf { it.token.isNotEmpty() && it.version == RuntimeIpcGate.VERSION }
             val published = synchronized(guard) {
                 if (pending !== this || lease == null || revoked) false else {
-                    attached = Link(this, remote, lease)
+                    attached = Link(this, remote, lease, requestId = "link-${UUID.randomUUID()}")
                     true
                 }
             }
@@ -333,7 +360,7 @@ internal class RuntimeWorkerClient(
         val budgetMs = if (op == "compact") 75_000L else 5_000L
         val expires = SystemClock.elapsedRealtime() + budgetMs
         val reply = CompletableFuture<Bundle>()
-        val sequence = synchronized(link) {
+        val token = synchronized(link) {
             if (!stillCurrent()) return Bundle()
             val seq = link.sequence.incrementAndGet()
             synchronized(guard) {
@@ -342,7 +369,8 @@ internal class RuntimeWorkerClient(
                     throw RuntimeNotSent()
                 link.replies[seq] = reply
             }
-            try { link.remote.request(link.lease.bundle(), seq, expires, op, args, fd) }
+            val requestId = "${link.requestId}-$seq"
+            try { link.remote.request(link.lease.bundle(), seq, requestId, expires, op, args, fd) }
             catch (e: Exception) {
                 link.replies.remove(seq)
                 scheduleIdle()
@@ -350,18 +378,79 @@ internal class RuntimeWorkerClient(
                 // a missing dispatch from one whose result was lost.
                 throw RuntimeResultUnknown(e)
             }
-            seq
+            TimedOutRequest(link, seq, requestId)
         }
         return try {
             val remaining = (expires - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-            awaitRuntimeCommandReply(reply, remaining).also {
-                if (it.getBoolean("timedOut")) throw RuntimeReplyTimeout()
+            try {
+                awaitRuntimeCommandReply(reply, remaining).also {
+                    if (it.getBoolean("timedOut")) throw RuntimeReplyTimeout()
+                }
+            } catch (failure: RuntimeReplyTimeout) {
+                rememberTimedOut(token)
+                throw RuntimeReplyTimeout(token.requestId)
+            }.also {
                 if (it.getBoolean("queueBusy")) throw RuntimeQueueBusy()
             }
         } finally {
-            link.replies.remove(sequence)
+            token.link.replies.remove(token.sequence)
+            // Keep only the bounded request identity for recovery; the Binder link may
+            // still go idle and reconnect later without replaying this command.
             scheduleIdle()
         }
+    }
+
+    /**
+     * Query a timed-out request's durable receipt using the original requestId/sequence.
+     * This path is intentionally read-only and never calls request() or replays a command.
+     * Null means no local timeout is retained or no authenticated link is available yet.
+     */
+    internal fun queryReceipt(requestId: String): Bundle? {
+        requireWorkerThread()
+        val remembered = timedOutRequests[requestId] ?: return null
+        val connection = ensureBinding()
+        if (!connection.readiness.awaitSettlement(850)) {
+            drop(connection, ownerDied = false, onlyBeforeSnapshot = true)
+            return null
+        }
+        val link = synchronized(guard) {
+            if (revoked) null else attached?.takeIf { it.binding === connection && it.binding.hasSnapshot }
+        } ?: return null
+        val result = runCatching {
+            link.remote.queryReceipt(link.lease.bundle(), remembered.sequence, remembered.requestId)
+        }.getOrNull() ?: return null
+        // Only a decoded durable terminal receipt closes the local recovery window.
+        // `receipt_not_found`, owner/journal errors and other recoveryRequired responses
+        // are transient evidence gaps and must retain the original request identity.
+        if (result.containsKey("receiptOutcome")) timedOutRequests.remove(requestId, remembered)
+        return result
+    }
+
+    /** Alias used by recovery callers; kept separate to make the no-replay contract explicit. */
+    internal fun recoverRequest(requestId: String): Bundle? = queryReceipt(requestId)
+
+    /**
+     * Make one bounded, read-only recovery attempt for a timed-out request.
+     * Pending, recovery-required, retry and timed-out envelopes stay unresolved;
+     * no mutable request is ever submitted from this path.
+     */
+    private fun recoverTimedOut(op: String, failure: RuntimeReplyTimeout): Bundle? {
+        val requestId = failure.requestId ?: return null
+        val receipt = try {
+            recoverRequest(requestId)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        if (receipt.getBoolean("pending") || receipt.getBoolean("recoveryRequired") ||
+            receipt.getBoolean("retryConnection") || receipt.getBoolean("timedOut")
+        ) return null
+        val outcome = receipt.getString("receiptOutcome") ?: return null
+        if (outcome != "ok" && outcome != "not_ok") return null
+        if (receipt.getString("operation") != op) return null
+        if (op !in receiptRecoveryOperations) return null
+        return receipt
     }
 
     private fun requireWorkerThread() {
@@ -390,7 +479,17 @@ internal class RuntimeWorkerClient(
             throw RuntimeNotSent()
         }
         val result = try { send(link, op, args, fd, stillCurrent) }
-        catch (e: RuntimeReplyTimeout) { invalidations.trySend(Unit); throw e }
+        catch (e: RuntimeReplyTimeout) {
+            invalidations.trySend(Unit)
+            // A single read-only lookup can close a durable terminal receipt.
+            // Rich payload operations deliberately remain unresolved because
+            // the bounded receipt cannot reconstruct their response body.
+            recoverTimedOut(op, e)?.let {
+                invalidations.trySend(Unit)
+                return it
+            }
+            throw e
+        }
         catch (e: RuntimeResultUnknown) {
             drop(link.binding, ownerDied = false)
             refreshSnapshotOnly() // never reissue the command

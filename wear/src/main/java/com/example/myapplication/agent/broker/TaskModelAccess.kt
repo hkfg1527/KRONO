@@ -39,6 +39,10 @@ internal class TaskModelOptIn(
     internal val reviewProgress = localReview?.let(::OwnerReviewProgress)
     private val submitted = AtomicBoolean(false)
     internal fun tryClaimForStart(): Boolean = submitted.compareAndSet(false, true)
+    /** Return a claim that never reached execution after a durable preflight failure. */
+    internal fun releaseClaimForStart() {
+        submitted.compareAndSet(true, false)
+    }
     init {
         require(this.profileIds.size in 1..5 && this.profileIds.all(PROFILE_ID::matches))
         require(localReview == null || (!loopback && this.profileIds == localReview.expected.keys))

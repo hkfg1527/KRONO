@@ -3,6 +3,7 @@ package com.example.myapplication.presentation.ui.settings
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.profile.ExecutionProfile
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -85,12 +86,51 @@ class RuntimeSettingsTest {
     }
 
     @Test
+    fun executionProfileIsSharedChoiceAndPersistsAcrossStoreRecreation() {
+        val item = row("EXECUTION_PROFILE")
+        val choice = item.control as SettingControl.Choice
+        assertEquals(ExecutionProfile.entries.map { it.storageId }, choice.options.map { it.value })
+        assertEquals(ExecutionProfile.BALANCED.storageId, choice.current)
+
+        store.applyChoice(SettingsKey.EXECUTION_PROFILE, ExecutionProfile.FRONTIER.storageId)
+        val recreated = SettingsStore(context)
+        val persisted = recreated.snapshot()
+        assertEquals(ExecutionProfile.FRONTIER, persisted.executionProfile)
+        assertEquals(
+            ExecutionProfile.FRONTIER.storageId,
+            (buildSettingsSections(persisted).allItems().single { it.key == SettingsKey.EXECUTION_PROFILE }
+                .control as SettingControl.Choice).current,
+        )
+
+        // Unknown input cannot silently switch the user's manual profile.
+        recreated.applyChoice(SettingsKey.EXECUTION_PROFILE, "DOES_NOT_EXIST")
+        assertEquals(ExecutionProfile.FRONTIER, SettingsStore(context).snapshot().executionProfile)
+    }
+
+    @Test
     fun proactiveProfileDoesNotOfferAnInactiveToggle() {
         val item = row("PROACTIVE_PROFILE")
         assertFalse(item.enabled)
         assertFalse((item.control as SettingControl.Toggle).on)
         store.applyToggle(item.key, true)
         assertFalse((row("PROACTIVE_PROFILE").control as SettingControl.Toggle).on)
+    }
+
+    @Test
+    fun promptPresetSelectionRejectsUnknownIdsButAllowsExplicitClear() {
+        val prefs = AgentPreferences(context)
+        prefs.promptPresetsJson = """[{"id":"brief","name":"简练","prompt":"三句内回复"}]"""
+
+        store.applyChoice(SettingsKey.ACTIVE_PROMPT_PRESET, "brief")
+        assertEquals("brief", prefs.activePromptPresetId)
+        assertEquals("新 SettingsStore 应读回已保存的预设", "brief", store.snapshot().activePromptPresetId)
+        store.applyChoice(SettingsKey.ACTIVE_PROMPT_PRESET, "missing")
+        assertEquals("未知预设不得覆盖当前有效选择", "brief", prefs.activePromptPresetId)
+        assertEquals("重建后的 SettingsStore 应保留有效选择", "brief", store.snapshot().activePromptPresetId)
+
+        store.applyChoice(SettingsKey.ACTIVE_PROMPT_PRESET, "")
+        assertEquals("空 ID 是显式取消选择", "", prefs.activePromptPresetId)
+        assertEquals("重建后的 SettingsStore 应读回显式取消", "", store.snapshot().activePromptPresetId)
     }
 
     @Test fun toolboxSwitchesHideAndBlockDisabledTools() {

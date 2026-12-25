@@ -475,4 +475,53 @@ class ToolAccessPolicyTest {
         assertFalse(rawAudit.contains("stdout"))
         assertFalse(rawAudit.contains("stderr"))
     }
+
+    @Test
+    fun successfulToolReportsUnknownWhenFinalAuditAppendFails() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val records = mutableListOf<AuditRecord>()
+        val registry = AgentToolRegistry(context, AgentPreferences(FakeSharedPreferences())).apply {
+            bindAuditLogStore(AuditLogSink { record ->
+                records += record
+                if (record.outcome == AuditOutcome.STARTED) Result.success(Unit)
+                else Result.failure(java.io.IOException("simulated final audit failure"))
+            })
+        }
+
+        val result = registry.executeTool(
+            ToolCall("audit-final-success", "fs.write", """{"path":"audit-final.txt","content":"saved"}""")
+        )
+
+        val receipt = JSONObject(result.output)
+        assertTrue("missing final audit receipt must not look successful", result.isError)
+        assertEquals("unknown", receipt.getString("status"))
+        assertEquals("tool_audit_unavailable", receipt.getString("error_type"))
+        assertEquals("succeeded", receipt.getString("operation_status"))
+        assertTrue(File(context.filesDir, "workspace/audit-final.txt").exists())
+        assertEquals(listOf(AuditOutcome.STARTED, AuditOutcome.SUCCEEDED), records.map { it.outcome })
+    }
+
+    @Test
+    fun failedToolKeepsFailureOutcomeWhenFinalAuditAppendFails() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val records = mutableListOf<AuditRecord>()
+        val registry = AgentToolRegistry(context, AgentPreferences(FakeSharedPreferences())).apply {
+            bindAuditLogStore(AuditLogSink { record ->
+                records += record
+                if (record.outcome == AuditOutcome.STARTED) Result.success(Unit)
+                else Result.failure(java.io.IOException("simulated final audit failure"))
+            })
+        }
+
+        val result = registry.executeTool(
+            ToolCall("audit-final-failure", "fs.read", """{"path":"absent-audit-final.txt"}""")
+        )
+
+        val receipt = JSONObject(result.output)
+        assertTrue(result.isError)
+        assertEquals("unknown", receipt.getString("status"))
+        assertEquals("tool_audit_unavailable", receipt.getString("error_type"))
+        assertEquals("failed", receipt.getString("operation_status"))
+        assertEquals(listOf(AuditOutcome.STARTED, AuditOutcome.FAILED), records.map { it.outcome })
+    }
 }

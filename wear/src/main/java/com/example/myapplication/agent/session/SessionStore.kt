@@ -1,6 +1,7 @@
 package com.example.myapplication.agent.session
 
 import com.example.myapplication.agent.ChatSession
+import com.example.myapplication.agent.TaskStatus
 import java.io.File
 import java.io.FileOutputStream
 import java.io.FilterInputStream
@@ -58,6 +59,23 @@ data class SessionRecoveryEntry(val id: String, val title: String, val availabil
 
 data class SessionRecoveryHead(val activeSessionId: String?, val inlineOnly: Boolean)
 
+/**
+ * Durable proof that a terminal session projection was committed. This metadata
+ * deliberately carries only bounded identities and source cursors; it never
+ * contains prompts, tool arguments, model output or credentials.
+ */
+data class SessionProjectionMarker(
+    val taskId: String,
+    val runId: String,
+    val requestId: String,
+    val ownerEpoch: Long,
+    val invocationId: String? = null,
+    val receiptCursor: Long? = null,
+    val evidenceCursor: Long? = null,
+    val taskStatus: TaskStatus,
+    val committedAtMs: Long,
+)
+
 data class SessionRecoveryPage(val entries: List<SessionRecoveryEntry>, val nextOffset: Int?,
     val activeSessionId: String?, val inlineOnly: Boolean, val generation: String)
 
@@ -89,6 +107,7 @@ class SessionStore internal constructor(
     private val originalRecoveryIndex = File(file.parentFile, file.name + ".recovery-original")
     private val recoveryDeletions = File(file.parentFile, file.name + ".recovery-deletions")
     private val pendingDeletions = File(file.parentFile, file.name + ".recovery-deletions-pending")
+    private val projectionMarkers = File(file.parentFile, file.name + ".projection-markers")
     private val migratedLegacy = File(file.parentFile, file.name + ".legacy-original")
     private val migratedLegacyBackup = File(file.parentFile, file.name + ".legacy-previous")
     private val writeStage = File(file.parentFile, file.name + ".write-stage")
@@ -185,6 +204,56 @@ class SessionStore internal constructor(
         null
     }
 
+    /** Run admission while the verified primary projection is protected by the session file lock. */
+    internal fun <T> withProjectedTerminalStatuses(
+        ids: Set<String>,
+        action: (Map<String, com.example.myapplication.agent.TaskStatus>) -> T,
+    ): T =
+        locked {
+            if (ids.isEmpty() || originalRecoveryIndex.isFile || recoveryDeletions.isFile || pendingDeletions.isFile)
+                return@locked action(emptyMap())
+            val index = readIndex(file) ?: return@locked action(emptyMap())
+            val budget = ReadBudget(MAX_RESTORE_BYTES)
+            val sessions = index.legacy?.sessions?.filter { it.id in ids }
+                ?: ids.mapNotNull { id -> index.refs[id]?.let { ref -> readTask(id, ref, budget) } }
+            val statuses = sessions.filter { it.taskStatus in setOf(
+                com.example.myapplication.agent.TaskStatus.COMPLETED,
+                com.example.myapplication.agent.TaskStatus.FAILED,
+                com.example.myapplication.agent.TaskStatus.CANCELLED,
+            ) }.associate { it.id to it.taskStatus }
+            action(statuses)
+        }
+
+    /**
+     * Commits a projection marker only after the matching terminal session row is
+     * already durable. A marker can therefore never make an unsaved in-memory
+     * session look committed during recovery.
+     */
+    internal fun saveProjectionMarker(marker: SessionProjectionMarker): Result<Unit> = runCatching {
+        require(validId(marker.taskId) && validId(marker.runId) && validId(marker.requestId))
+        require(marker.ownerEpoch >= 0L && marker.committedAtMs >= 0L)
+        require(marker.invocationId == null || validId(marker.invocationId))
+        require(marker.receiptCursor == null || marker.receiptCursor >= 0L)
+        require(marker.evidenceCursor == null || marker.evidenceCursor >= 0L)
+        require(marker.taskStatus in setOf(TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.INTERRUPTED))
+        locked {
+            val index = readIndex(file) ?: throw IOException("session projection missing")
+            val session = index.legacy?.sessions?.firstOrNull { it.id == marker.taskId }
+                ?: index.refs[marker.taskId]?.let { readTask(marker.taskId, it, ReadBudget(MAX_SHARD_BYTES.toLong())) }
+                ?: throw IOException("session projection missing")
+            require(session.taskStatus == marker.taskStatus) { "session projection status mismatch" }
+            val rows = readProjectionMarkers().toMutableMap()
+            rows[marker.taskId] = marker
+            atomicWrite(projectionMarkers, encodeProjectionMarkers(rows.values))
+        }
+    }
+
+    /** Reads one marker under the same file lock used by session snapshots. */
+    internal fun loadProjectionMarker(taskId: String): SessionProjectionMarker? {
+        require(validId(taskId))
+        return locked { readProjectionMarkers()[taskId] }
+    }
+
     fun save(sessions: List<ChatSession>, activeSessionId: String): Result<Unit> {
         if (lastLoadNeedsRecovery && !lastLoadExceededBudget) {
             // Compatibility for old callers submitting a previously loaded backup
@@ -279,6 +348,14 @@ class SessionStore internal constructor(
                     indexesTouched = true
                     atomicWrite(backup, encodeIndex(previous))
                     atomicWrite(file, encodeIndex(updated))
+                }
+                // Projection markers are keyed by session ID. Remove only markers
+                // for rows this committed generation no longer retains; never touch
+                // another session's marker or unverified files.
+                val markers = readProjectionMarkers()
+                val retainedMarkers = markers.filterKeys { it in next }
+                if (retainedMarkers.size != markers.size) {
+                    atomicWrite(projectionMarkers, encodeProjectionMarkers(retainedMarkers.values))
                 }
                 seen = observed
                 lastSaveImagesLimited = projected.any(::hasUnstoredImages)
@@ -1094,6 +1171,50 @@ class SessionStore internal constructor(
     private fun encodedId(id: String) = Base64.getEncoder().encodeToString(id.toByteArray())
     private fun decodedId(raw: String) = String(Base64.getDecoder().decode(raw), Charsets.UTF_8)
 
+    private fun readProjectionMarkers(): Map<String, SessionProjectionMarker> {
+        if (!projectionMarkers.isFile) return emptyMap()
+        val lines = String(readBounded(projectionMarkers, MAX_PROJECTION_MARKER_BYTES), Charsets.UTF_8)
+            .lineSequence().filter { it.isNotEmpty() }.toList()
+        if (lines.firstOrNull() != PROJECTION_HEADER) throw IOException("Invalid projection marker header")
+        val result = linkedMapOf<String, SessionProjectionMarker>()
+        for (line in lines.drop(1)) {
+            val fields = line.split('\t')
+            if (fields.size != PROJECTION_FIELDS) throw IOException("Invalid projection marker row")
+            val marker = SessionProjectionMarker(
+                taskId = fields[0], runId = fields[1], requestId = fields[2],
+                ownerEpoch = fields[3].toLongOrNull() ?: throw IOException("Invalid marker owner"),
+                invocationId = fields[4].ifEmpty { null },
+                receiptCursor = fields[5].ifEmpty { null }?.toLongOrNull()
+                    ?: if (fields[5].isEmpty()) null else throw IOException("Invalid marker receipt cursor"),
+                evidenceCursor = fields[6].ifEmpty { null }?.toLongOrNull()
+                    ?: if (fields[6].isEmpty()) null else throw IOException("Invalid marker evidence cursor"),
+                taskStatus = TaskStatus.entries.firstOrNull { it.name == fields[7] }
+                    ?: throw IOException("Invalid marker status"),
+                committedAtMs = fields[8].toLongOrNull() ?: throw IOException("Invalid marker timestamp"),
+            )
+            if (!validId(marker.taskId) || !validId(marker.runId) || !validId(marker.requestId) ||
+                marker.ownerEpoch < 0L || marker.committedAtMs < 0L ||
+                (marker.invocationId != null && !validId(marker.invocationId)) ||
+                (marker.receiptCursor != null && marker.receiptCursor < 0L) ||
+                (marker.evidenceCursor != null && marker.evidenceCursor < 0L)
+            ) throw IOException("Invalid projection marker identity")
+            if (result.put(marker.taskId, marker) != null) throw IOException("Duplicate projection marker")
+        }
+        if (result.size > MAX_SESSIONS) throw SessionSnapshotLimitException()
+        return result
+    }
+
+    private fun encodeProjectionMarkers(markers: Collection<SessionProjectionMarker>): ByteArray = buildString {
+        append(PROJECTION_HEADER).append('\n')
+        markers.sortedBy { it.taskId }.forEach { marker ->
+            append(marker.taskId).append('\t').append(marker.runId).append('\t').append(marker.requestId)
+                .append('\t').append(marker.ownerEpoch).append('\t').append(marker.invocationId.orEmpty())
+                .append('\t').append(marker.receiptCursor?.toString().orEmpty())
+                .append('\t').append(marker.evidenceCursor?.toString().orEmpty())
+                .append('\t').append(marker.taskStatus.name).append('\t').append(marker.committedAtMs).append('\n')
+        }
+    }.toByteArray(Charsets.UTF_8)
+
     // Only reclaim names this store could have emitted, and only when their
     // content also verifies. Never remove unknown files or follow symlinks.
     private fun cleanUnreferencedShards(keep: Set<String>) {
@@ -1210,6 +1331,9 @@ class SessionStore internal constructor(
         const val MAX_ID_CHARS = 1_024
         const val MAX_LEGACY_MIGRATION_BYTES = 64L * 1024 * 1024
         const val MAX_INDEX_BYTES = 8 * 1024 * 1024
+        const val MAX_PROJECTION_MARKER_BYTES = 128 * 1024
+        const val PROJECTION_HEADER = "session-projection-v1"
+        const val PROJECTION_FIELDS = 9
         const val MAX_SHARD_BYTES = 4 * 1024 * 1024
         const val MAX_RESTORE_BYTES = 16L * 1024 * 1024
         val HASH = Regex("[A-Za-z0-9_-]{43}")

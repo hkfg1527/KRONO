@@ -3,6 +3,7 @@ package com.example.myapplication.agent.remote
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -12,6 +13,9 @@ import android.os.Build
 import android.os.IBinder
 import com.example.myapplication.agent.SettingsChangeBus
 import com.example.myapplication.agent.RuntimeDependencies
+import com.example.myapplication.agent.profile.DeviceGuardMonitor
+import com.example.myapplication.agent.profile.DeviceGuardState
+import com.example.myapplication.agent.profile.ThermalPressure
 import com.example.myapplication.agent.runtime.CONSOLE_NOTIFICATION_CHANNEL_ID
 import com.example.myapplication.agent.runtime.RuntimeNotificationText
 import com.example.myapplication.agent.runtime.runtimeNotificationPlan
@@ -34,6 +38,7 @@ class ConsoleService : Service() {
 
     private var consoleRequested = false
     private var server: ConsoleServer? = null
+    private var guardMonitor: DeviceGuardMonitor? = null
     private val dependencies by lazy { RuntimeDependencies.from(applicationContext) }
     private var latestStartId = 0
     private var notificationReceiverRegistered = false
@@ -48,6 +53,23 @@ class ConsoleService : Service() {
     override fun onCreate() {
         super.onCreate()
         startForeground(NOTIFICATION_ID, buildNotification("KRONO", "启动中"))
+        val monitor = DeviceGuardMonitor(applicationContext).also {
+            guardMonitor = it
+            it.start()
+            activeGuardState = it.state.value
+        }
+        serviceScope.launch {
+            monitor.state.collect { guard ->
+                val previous = activeGuardState
+                activeGuardState = guard
+                val thermalChanged = isThermalProtectionActive(previous?.thermalPressure) !=
+                    isThermalProtectionActive(guard.thermalPressure)
+                if (thermalChanged && latestStartId > 0) {
+                    val now = dependencies.runtime.state.value
+                    refreshNotification(now.runningTaskCount, now.waitingApprovalCount, latestStartId)
+                }
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val filter = IntentFilter(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED).apply {
                 addAction(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED)
@@ -78,6 +100,9 @@ class ConsoleService : Service() {
 
     override fun onDestroy() {
         serviceScope.cancel()
+        guardMonitor?.stop()
+        guardMonitor = null
+        activeGuardState = null
         if (notificationReceiverRegistered) unregisterReceiver(notificationChanges)
         server?.let { runCatching { it.stop() } }
         super.onDestroy()
@@ -107,14 +132,23 @@ class ConsoleService : Service() {
             return
         }
         val includeTasks = plan.showTaskCounts
+        val baseContent = RuntimeNotificationText.content(
+            server?.port ?: -1, running, waiting, includeTasks, consoleRequested
+        )
+        val content = if (isThermalProtectionActive(activeGuardState?.thermalPressure)) {
+            "过温保护中 · $baseContent"
+        } else {
+            baseContent
+        }
         val manager = getSystemService(NotificationManager::class.java)
         manager?.notify(NOTIFICATION_ID, buildNotification(
             title = RuntimeNotificationText.title(running, waiting, includeTasks),
-            content = RuntimeNotificationText.content(
-                server?.port ?: -1, running, waiting, includeTasks, consoleRequested
-            )
+            content = content
         ))
     }
+
+    private fun isThermalProtectionActive(pressure: ThermalPressure?): Boolean =
+        pressure == ThermalPressure.SEVERE || pressure == ThermalPressure.CRITICAL
 
     private fun buildNotification(title: String, content: String): Notification {
         val manager = getSystemService(NotificationManager::class.java)
@@ -126,11 +160,21 @@ class ConsoleService : Service() {
             ).apply { description = "保持手机浏览器可以访问手表上的控制台并展示后台任务状态" }
             manager?.createNotificationChannel(channel)
         }
+        val openRuntime = PendingIntent.getActivity(
+            this,
+            NOTIFICATION_ID,
+            Intent(this, com.example.myapplication.presentation.MainActivity::class.java).apply {
+                action = ACTION_OPEN_RUNTIME
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         return Notification.Builder(this, CONSOLE_NOTIFICATION_CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(content)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setOngoing(true)
+            .setContentIntent(openRuntime)
             .build()
     }
 
@@ -138,6 +182,12 @@ class ConsoleService : Service() {
         private const val NOTIFICATION_ID = 4711
         private const val ACTION_START_CONSOLE = "krono.action.START_CONSOLE"
         private const val ACTION_HOST_TASKS = "krono.action.HOST_TASKS"
+        private const val ACTION_OPEN_RUNTIME = "krono.action.OPEN_RUNTIME"
+
+        @Volatile
+        private var activeGuardState: DeviceGuardState? = null
+
+        fun currentGuardState(): DeviceGuardState? = activeGuardState
 
         fun start(context: Context) {
             launch(context, ACTION_START_CONSOLE)

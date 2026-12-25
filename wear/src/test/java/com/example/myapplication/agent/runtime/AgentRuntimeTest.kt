@@ -8,17 +8,22 @@ import com.example.myapplication.agent.AgentRole
 import com.example.myapplication.agent.ChatMessage
 import com.example.myapplication.agent.ChatSession
 import com.example.myapplication.agent.TaskStatus
+import com.example.myapplication.agent.broker.TaskModelOptIn
 import com.example.myapplication.agent.ToolDefinition
 import com.example.myapplication.agent.contract.ConversationBlock
 import com.example.myapplication.agent.contract.RiskAssessment
 import com.example.myapplication.agent.contract.RiskLevel
 import com.example.myapplication.agent.session.SessionStore
+import com.example.myapplication.agent.session.SessionProjectionMarker
 import com.example.myapplication.presentation.ApprovalRememberPolicy
 import com.example.myapplication.presentation.FakeSharedPreferences
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -42,6 +47,72 @@ class AgentRuntimeTest {
     @get:Rule
     val temp = TemporaryFolder()
 
+    @Test
+    fun projectionMarkerIsPairedWithSnapshotCapturedBeforeAConcurrentTerminalUpdate() = runTest {
+        val file = File(temp.root, "projection-marker-race.txt")
+        val sessionId = "projection-race-session"
+        val initial = ChatSession(id = sessionId, title = "old", taskStatus = TaskStatus.COMPLETED)
+        var runtimeReady = false
+        lateinit var pending: MutableMap<String, SessionProjectionMarker>
+        val markerA = SessionProjectionMarker(
+            taskId = sessionId, runId = "run-a", requestId = "request-a", ownerEpoch = 1L,
+            taskStatus = TaskStatus.COMPLETED, committedAtMs = 10L,
+        )
+        val markerB = markerA.copy(runId = "run-b", requestId = "request-b", committedAtMs = 11L)
+        val markerSwappedDuringSave = AtomicBoolean(false)
+        val store = SessionStore(file) { target, phase ->
+            if (runtimeReady && target == file.name &&
+                phase == SessionStore.WritePhase.AFTER_RENAME &&
+                markerSwappedDuringSave.compareAndSet(false, true)
+            ) {
+                // Simulate a newer terminal callback arriving while the old
+                // session generation is being atomically published.
+                pending[sessionId] = markerB
+            }
+        }
+        store.save(listOf(initial), sessionId).getOrThrow()
+
+        val gateway = ControlledGateway(9001, AgentPreferences(FakeSharedPreferences()))
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val runtime = AgentRuntime(
+            sessionStore = store,
+            gatewayFactory = { gateway },
+            scope = CoroutineScope(SupervisorJob() + dispatcher),
+            ioDispatcher = dispatcher,
+        )
+        val pendingField = AgentRuntime::class.java.getDeclaredField("pendingProjectionMarkers")
+        pendingField.isAccessible = true
+        @Suppress("UNCHECKED_CAST")
+        pending = pendingField.get(runtime) as MutableMap<String, SessionProjectionMarker>
+        pending[sessionId] = markerA
+        runtimeReady = true
+
+        // Force a changed terminal snapshot so SessionStore performs a durable
+        // generation write and invokes the controlled race hook above.
+        val stateField = AgentRuntime::class.java.getDeclaredField("_state")
+        stateField.isAccessible = true
+        @Suppress("UNCHECKED_CAST")
+        val state = stateField.get(runtime) as MutableStateFlow<AgentRuntimeSnapshot>
+        state.value = state.value.copy(
+            sessions = state.value.sessions.map { if (it.id == sessionId) it.copy(title = "new") else it },
+        )
+
+        val persist = AgentRuntime::class.java.getDeclaredMethod(
+            "persistLatest", SessionStore::class.java, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
+        )
+        persist.isAccessible = true
+        assertTrue(persist.invoke(runtime, store, false, true) as Boolean)
+        assertTrue("test hook must race a newer marker during the save", markerSwappedDuringSave.get())
+        assertEquals(
+            "the marker captured for the old snapshot must be committed; the newer marker stays pending",
+            markerA,
+            SessionStore(file).loadProjectionMarker(sessionId),
+        )
+
+        pending.clear()
+        runtime.shutdown()
+    }
+
     private class ControlledGateway(
         val id: Int,
         private val prefs: AgentPreferences
@@ -50,6 +121,7 @@ class AgentRuntimeTest {
         override var onReasoningEffortIgnored: (() -> Unit)? = null
 
         val sentPrompts = mutableListOf<String>()
+        val receivedRunIdentities = mutableListOf<AgentRunIdentity>()
         val loadedHistories = mutableListOf<List<ChatMessage>>()
         var history: List<ChatMessage> = emptyList()
         var stopCount = 0
@@ -57,6 +129,7 @@ class AgentRuntimeTest {
         var compactCount = 0
         var compactHandler: (suspend () -> Boolean)? = null
         var emitCallback: ((AgentExecutionState) -> Unit)? = null
+        val emittedCallbacks = mutableListOf<(AgentExecutionState) -> Unit>()
         var sendHandler: (suspend ControlledGateway.(String, List<ConversationBlock>, (AgentExecutionState) -> Unit) -> Unit)? = null
 
         override suspend fun send(
@@ -66,6 +139,7 @@ class AgentRuntimeTest {
         ) {
             sentPrompts += prompt
             emitCallback = onStateUpdate
+            emittedCallbacks += onStateUpdate
             val firstBlocks = existingBlocks + ConversationBlock.Text(
                 id = "u-$id-$prompt",
                 content = prompt,
@@ -86,6 +160,17 @@ class AgentRuntimeTest {
         }
 
         override fun closeSession() { closeCount += 1 }
+
+        override suspend fun send(
+            identity: AgentRunIdentity,
+            prompt: String,
+            existingBlocks: List<ConversationBlock>,
+            imageDataUrls: List<String>,
+            onStateUpdate: (AgentExecutionState) -> Unit,
+        ) {
+            receivedRunIdentities += identity
+            send(prompt, existingBlocks, imageDataUrls, onStateUpdate)
+        }
 
         override fun clearSession() {
             history = emptyList()
@@ -129,6 +214,217 @@ class AgentRuntimeTest {
         runtime.shutdown()
         assertEquals("未到防抖时间", SessionStore(file).load()!!.sessions.single().history.single().content)
         assertEquals(1, gateway.closeCount)
+        val marker = SessionStore(file).loadProjectionMarker(id)
+        assertNotNull(marker)
+        assertEquals(id, marker!!.taskId)
+        assertEquals(TaskStatus.COMPLETED, marker.taskStatus)
+    }
+
+    @Test
+    fun checkpointStoreTracksApprovalAndTerminalStates() = runTest {
+        val checkpointFile = File(temp.root, "runtime-checkpoints.txt")
+        val checkpoints = TaskCheckpointStore(checkpointFile)
+        val gateway = ControlledGateway(1, AgentPreferences(FakeSharedPreferences()))
+        gateway.sendHandler = { prompt, blocks, emit ->
+            val approved = onRequireConfirmation!!.invoke(
+                "run_shell", "echo safe", RiskAssessment(commandText = "echo safe")
+            )
+            if (approved) emit(AgentExecutionState(prompt = prompt, conversationBlocks = blocks, isFinished = true))
+        }
+        val runtime = AgentRuntime(
+            sessionStore = null,
+            gatewayFactory = { gateway },
+            scope = backgroundScope,
+            approvalCollapseMs = 0L,
+            checkpointStore = checkpoints,
+        )
+        val id = runtime.state.value.activeSessionId
+        assertTrue(runtime.startTask(id, "checkpoint"))
+        runCurrent()
+        val requestId = runtime.state.value.tasks.getValue(id).pendingApproval!!.requestId
+        assertEquals(TaskCheckpointStatus.WAITING_APPROVAL, checkpoints.load(id)?.status)
+        assertTrue(runtime.approveTask(id, requestId))
+        runCurrent()
+        assertEquals(TaskCheckpointStatus.COMPLETED, checkpoints.load(id)?.status)
+        runtime.shutdown()
+    }
+
+    @Test
+    fun startTaskPropagatesOneRunIdentityToGatewayAndDurableCheckpoint() = runTest {
+        val checkpointFile = File(temp.root, "run-identity-checkpoint.txt")
+        val checkpoints = TaskCheckpointStore(checkpointFile)
+        val gateway = ControlledGateway(43, AgentPreferences(FakeSharedPreferences()))
+        gateway.sendHandler = { prompt, blocks, emit ->
+            emit(AgentExecutionState(prompt = prompt, conversationBlocks = blocks, isFinished = true))
+        }
+        val runtime = AgentRuntime(
+            sessionStore = null,
+            gatewayFactory = { gateway },
+            scope = backgroundScope,
+            checkpointStore = checkpoints,
+            ownerEpoch = 77L,
+        )
+        val sessionId = runtime.state.value.activeSessionId
+
+        assertTrue(runtime.startTask(sessionId, "identity-bound run"))
+        val admission = checkpoints.load(sessionId)!!
+        assertEquals(TaskCheckpointStatus.RECOVERY_REQUIRED, admission.status)
+        assertTrue(admission.runId!!.isNotBlank())
+        assertTrue(admission.requestId!!.isNotBlank())
+        assertEquals(77L, admission.ownerEpoch)
+
+        runCurrent()
+
+        val sent = gateway.receivedRunIdentities.single()
+        assertEquals(admission.runId, sent.runId)
+        assertEquals(admission.requestId, sent.requestId)
+        assertEquals(admission.ownerEpoch, sent.ownerEpoch)
+        val terminal = checkpoints.load(sessionId)!!
+        assertEquals(sent.runId, terminal.runId)
+        assertEquals(sent.ownerEpoch, terminal.ownerEpoch)
+        runtime.shutdown()
+    }
+
+    @Test
+    fun checkpointStoreTracksFailureAsFailed() = runTest {
+        val checkpointFile = File(temp.root, "failed-checkpoints.txt")
+        val checkpoints = TaskCheckpointStore(checkpointFile)
+        val gateway = ControlledGateway(3, AgentPreferences(FakeSharedPreferences()))
+        gateway.sendHandler = { prompt, blocks, emit ->
+            emit(AgentExecutionState(
+                prompt = prompt,
+                conversationBlocks = blocks,
+                isFinished = true,
+                errorMessage = "upstream failure"
+            ))
+        }
+        val runtime = AgentRuntime(
+            sessionStore = null,
+            gatewayFactory = { gateway },
+            scope = backgroundScope,
+            checkpointStore = checkpoints,
+        )
+        val id = runtime.state.value.activeSessionId
+        assertTrue(runtime.startTask(id, "failed checkpoint"))
+        runCurrent()
+        assertEquals(TaskCheckpointStatus.FAILED, checkpoints.load(id)?.status)
+        runtime.shutdown()
+    }
+
+    @Test
+    fun checkpointStoreTracksCancellation() = runTest {
+        val checkpointFile = File(temp.root, "cancel-checkpoints.txt")
+        val checkpoints = TaskCheckpointStore(checkpointFile)
+        val gateway = ControlledGateway(2, AgentPreferences(FakeSharedPreferences()))
+        val hold = CompletableDeferred<Unit>()
+        gateway.sendHandler = { _, _, _ -> hold.await() }
+        val runtime = AgentRuntime(
+            sessionStore = null,
+            gatewayFactory = { gateway },
+            scope = backgroundScope,
+            checkpointStore = checkpoints,
+        )
+        val id = runtime.state.value.activeSessionId
+        assertTrue(runtime.startTask(id, "cancel checkpoint"))
+        runCurrent()
+        val runningRequestId = checkpoints.load(id)?.requestId
+        assertNotNull(runningRequestId)
+        runtime.stopTask(id)
+        runCurrent()
+        assertEquals(TaskCheckpointStatus.CANCELLED, checkpoints.load(id)?.status)
+        assertEquals(runningRequestId, checkpoints.load(id)?.requestId)
+        runtime.shutdown()
+    }
+
+    @Test
+    fun lateCallbackFromPreviousRunCannotReplaceCurrentCheckpoint() = runTest {
+        val checkpoints = TaskCheckpointStore(File(temp.root, "late-callback-checkpoints.txt"))
+        val gateway = ControlledGateway(88, AgentPreferences(FakeSharedPreferences()))
+        val firstGate = CompletableDeferred<Unit>()
+        var sends = 0
+        gateway.sendHandler = { prompt, blocks, emit ->
+            if (sends++ == 0) firstGate.await()
+            else emit(AgentExecutionState(prompt = prompt, conversationBlocks = blocks, isFinished = true))
+        }
+        val runtime = AgentRuntime(
+            sessionStore = null,
+            gatewayFactory = { gateway },
+            scope = backgroundScope,
+            checkpointStore = checkpoints,
+            ownerEpoch = 91L,
+        )
+        val id = runtime.state.value.activeSessionId
+
+        assertTrue(runtime.startTask(id, "first run"))
+        runCurrent()
+        val oldCallback = gateway.emittedCallbacks.first()
+        runtime.stopTask(id)
+        runCurrent()
+        val cancelledCheckpoint = checkpoints.load(id)!!
+        assertEquals(TaskCheckpointStatus.CANCELLED, cancelledCheckpoint.status)
+
+        assertTrue(runtime.startTask(id, "second run"))
+        runCurrent()
+        val currentCheckpoint = checkpoints.load(id)!!
+        assertEquals(TaskCheckpointStatus.COMPLETED, currentCheckpoint.status)
+        assertTrue(currentCheckpoint.runId != cancelledCheckpoint.runId)
+
+        oldCallback(AgentExecutionState(
+            prompt = "first run",
+            isFinished = true,
+            errorMessage = "stale callback",
+        ))
+        runCurrent()
+
+        assertEquals(currentCheckpoint, checkpoints.load(id))
+        assertEquals(TaskStatus.COMPLETED, runtime.state.value.sessions.single { it.id == id }.taskStatus)
+        runtime.shutdown()
+    }
+
+    @Test
+    fun checkpointWriteFailureRejectsTaskBeforeAnySideEffect() = runTest {
+        val checkpointPath = File(temp.root, "checkpoint-directory")
+        assertTrue(checkpointPath.mkdir())
+        val checkpoints = TaskCheckpointStore(checkpointPath)
+        val sideEffects = AtomicInteger()
+        val gateway = ControlledGateway(4, AgentPreferences(FakeSharedPreferences()))
+        gateway.sendHandler = { _, _, _ -> sideEffects.incrementAndGet() }
+        val runtime = AgentRuntime(
+            sessionStore = null,
+            gatewayFactory = { gateway },
+            scope = backgroundScope,
+            checkpointStore = checkpoints,
+        )
+        val id = runtime.state.value.activeSessionId
+
+        assertFalse(runtime.startTask(id, "fail closed when recovery marker cannot be saved"))
+        runCurrent()
+        assertEquals(0, sideEffects.get())
+        assertFalse(runtime.state.value.hasActiveTasks)
+        runtime.shutdown()
+    }
+
+    @Test
+    fun failedCheckpointPreflightDoesNotConsumeOwnerModelOptIn() = runTest {
+        val checkpointPath = File(temp.root, "owner-checkpoint-directory")
+        assertTrue(checkpointPath.mkdir())
+        val checkpointStore = TaskCheckpointStore(checkpointPath)
+        val gateway = ControlledGateway(5, AgentPreferences(FakeSharedPreferences()))
+        val runtime = AgentRuntime(
+            sessionStore = null,
+            gatewayFactory = { gateway },
+            scope = backgroundScope,
+            checkpointStore = checkpointStore,
+        )
+        val permit = TaskModelOptIn(setOf("fixture"))
+        val id = runtime.state.value.activeSessionId
+
+        assertFalse(runtime.startTaskWithModels(id, "preflight fails", permit))
+        assertTrue(checkpointPath.delete())
+        assertTrue(runtime.startTaskWithModels(id, "preflight retry", permit))
+        runCurrent()
+        runtime.stopTask(id)
+        runtime.shutdown()
     }
 
     @Test
@@ -291,6 +587,60 @@ class AgentRuntimeTest {
         assertTrue(compacted.await())
         assertEquals(1, gateway.compactCount)
         runtime.shutdown()
+    }
+
+    @Test
+    fun cancellingAQueuedRetryCannotLetNewWorkOvertakeGatewayCleanup() = runTest {
+        for (compact in listOf(false, true)) {
+            val cleaningUp = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val gateway = ControlledGateway(1, AgentPreferences(FakeSharedPreferences()))
+            gateway.sendHandler = { prompt, blocks, emit ->
+                if (prompt == "first") {
+                    try {
+                        kotlinx.coroutines.awaitCancellation()
+                    } finally {
+                        withContext(NonCancellable) {
+                            cleaningUp.complete(Unit)
+                            release.await()
+                        }
+                    }
+                } else {
+                    emit(AgentExecutionState(prompt = prompt, conversationBlocks = blocks, isFinished = true))
+                }
+            }
+            val runtime = AgentRuntime(null, { gateway }, scope = backgroundScope)
+            val id = runtime.state.value.activeSessionId
+            assertTrue(runtime.startTask(id, "first"))
+            runCurrent()
+            runtime.stopTask(id)
+            cleaningUp.await()
+            try {
+                assertTrue(runtime.startTask(id, "queued"))
+                // Exercise both cancellation before dispatch and cancellation while waiting.
+                if (!compact) runCurrent()
+                runtime.stopTask(id)
+                runCurrent()
+                val compaction = if (compact) async { runtime.compactSession(id) } else null
+                if (!compact) assertTrue(runtime.startTask(id, "last"))
+                runCurrent()
+                assertEquals("first send still owns the gateway", listOf("first"), gateway.sentPrompts)
+                assertEquals(1, gateway.loadedHistories.size)
+                assertEquals(0, gateway.compactCount)
+                release.complete(Unit)
+                runCurrent()
+                if (compact) {
+                    assertTrue(compaction!!.await())
+                    assertEquals(1, gateway.compactCount)
+                } else {
+                    assertEquals(listOf("first", "last"), gateway.sentPrompts)
+                    assertEquals(TaskStatus.COMPLETED, runtime.state.value.activeSession.taskStatus)
+                }
+            } finally {
+                release.complete(Unit)
+                runtime.shutdown()
+            }
+        }
     }
 
     @Test
@@ -578,6 +928,334 @@ class AgentRuntimeTest {
         assertNull(runtime.state.value.tasks[sessionC]?.pendingApproval)
         assertEquals(beforeTimeoutSeq + 1L, runtime.state.value.tasks[sessionC]?.approvalTimeoutSeq)
         assertTrue(prefs.rememberedShellCommandList().none { it.contains("rm -rf") })
+    }
+
+    @Test
+    fun restartWarnsOnlyForTheMatchingRequestAndNeverReplaysOrRestoresApproval() = runTest {
+        val sessions = SessionStore(File(temp.root, "sessions.txt"))
+        val file = File(temp.root, "checkpoints.tsv")
+        val checkpoints = TaskCheckpointStore(file)
+        val user = ConversationBlock.Text("turn-1", "user prompt", isUser = true)
+        val first = ChatSession(id = "first", taskStatus = TaskStatus.WAITING_APPROVAL,
+            conversationBlocks = listOf(user))
+        val moreRecent = first.copy(id = "newer", conversationBlocks = listOf(user, user.copy(id = "turn-2")))
+        val confirmed = first.copy(id = "done", taskStatus = TaskStatus.COMPLETED)
+        val other = first.copy(id = "other")
+        sessions.save(listOf(first, moreRecent, confirmed, other), "newer").getOrThrow()
+        for (id in listOf(first.id, moreRecent.id, confirmed.id)) {
+            checkpoints.save(id, TaskCheckpointStatus.RECOVERY_REQUIRED, cursor = 7L,
+                requestId = user.id, detailCode = "tool_result_unknown").getOrThrow()
+        }
+        fun restore() = AgentRuntime(sessions, { error("restore must not create a gateway") },
+            scope = backgroundScope, checkpointStore = TaskCheckpointStore(file))
+        val runtime = restore()
+        runCurrent()
+        val snapshot = runtime.state.value
+        assertFalse(snapshot.hasActiveTasks)
+        assertNull(snapshot.activeTask.agentState.errorMessage)
+        assertNull(snapshot.tasks[other.id]?.agentState?.errorMessage)
+        assertNull(snapshot.tasks[confirmed.id]?.agentState?.errorMessage)
+        assertEquals(TaskStatus.COMPLETED, snapshot.sessions.single { it.id == confirmed.id }.taskStatus)
+        assertTrue(runtime.openHistorySession(first.id))
+        val restored = runtime.state.value
+        assertEquals(TaskStatus.INTERRUPTED, restored.activeSession.taskStatus)
+        assertTrue(restored.activeTask.agentState.errorMessage.orEmpty().contains("核对"))
+        assertNull(restored.activeTask.pendingApproval)
+        assertFalse(runtime.approveTask(first.id, user.id))
+        assertFalse(restored.hasActiveTasks)
+        runtime.shutdown()
+
+        file.writeText("truncated")
+        val damaged = restore()
+        assertEquals(TaskStatus.INTERRUPTED, damaged.state.value.activeSession.taskStatus)
+        assertFalse(damaged.state.value.hasActiveTasks)
+        assertNull(damaged.state.value.activeTask.agentState.errorMessage)
+        damaged.shutdown()
+    }
+
+    @Test
+    fun restartWarnsWhenApprovalCheckpointCouldPrecedeSessionSnapshot() = runTest {
+        val sessionFile = File(temp.root, "approval-race-sessions.txt")
+        val checkpointFile = File(temp.root, "approval-race-checkpoints.txt")
+        val sessionStore = SessionStore(sessionFile)
+        val session = ChatSession(
+            id = "approval-race",
+            taskStatus = TaskStatus.WAITING_APPROVAL,
+            conversationBlocks = listOf(ConversationBlock.Text("turn-1", "run risky tool", isUser = true)),
+        )
+        sessionStore.save(listOf(session), session.id).getOrThrow()
+        TaskCheckpointStore(checkpointFile).save(
+            session.id,
+            TaskCheckpointStatus.WAITING_APPROVAL,
+            requestId = "approval-request",
+            toolName = "run_shell",
+            detailCode = "owner_review",
+        ).getOrThrow()
+
+        val runtime = AgentRuntime(
+            sessionStore,
+            { error("recovery must not create a gateway") },
+            scope = backgroundScope,
+            checkpointStore = TaskCheckpointStore(checkpointFile),
+        )
+        runCurrent()
+
+        assertEquals(TaskStatus.INTERRUPTED, runtime.state.value.activeSession.taskStatus)
+        assertTrue(runtime.state.value.activeTask.agentState.errorMessage.orEmpty().contains("核对"))
+        assertNull(runtime.state.value.activeTask.pendingApproval)
+        runtime.shutdown()
+    }
+
+    @Test
+    fun restartWarnsWhenTerminalCheckpointPrecedesSessionSnapshot() = runTest {
+        val sessionFile = File(temp.root, "terminal-race-sessions.txt")
+        val checkpointFile = File(temp.root, "terminal-race-checkpoints.txt")
+        val sessionStore = SessionStore(sessionFile)
+        val session = ChatSession(
+            id = "terminal-race",
+            taskStatus = TaskStatus.IDLE,
+            conversationBlocks = listOf(ConversationBlock.Text("turn-1", "old snapshot", isUser = true)),
+        )
+        sessionStore.save(listOf(session), session.id).getOrThrow()
+        TaskCheckpointStore(checkpointFile).save(
+            session.id,
+            TaskCheckpointStatus.COMPLETED,
+            cursor = 1L,
+            requestId = "turn-1",
+            detailCode = "completed",
+        ).getOrThrow()
+
+        val runtime = AgentRuntime(
+            sessionStore,
+            { error("recovery must not create a gateway") },
+            scope = backgroundScope,
+            checkpointStore = TaskCheckpointStore(checkpointFile),
+        )
+        runCurrent()
+
+        assertEquals(TaskStatus.INTERRUPTED, runtime.state.value.activeSession.taskStatus)
+        assertTrue(runtime.state.value.activeTask.agentState.errorMessage.orEmpty().contains("核对"))
+        runtime.shutdown()
+    }
+
+    @Test
+    fun unknownToolCheckpointDoesNotOverrideTerminalSnapshotsOrIncompleteEvidence() = runTest {
+        val sessionFile = File(temp.root, "unknown-checkpoint-boundaries-sessions.txt")
+        val checkpointFile = File(temp.root, "unknown-checkpoint-boundaries-checkpoints.txt")
+        val sessionStore = SessionStore(sessionFile)
+        val userBlock = ConversationBlock.Text("old-turn", "previous request", isUser = true)
+        val terminalSessions = listOf(
+            ChatSession(id = "completed-session", taskStatus = TaskStatus.COMPLETED, conversationBlocks = listOf(userBlock)),
+            ChatSession(id = "failed-session", taskStatus = TaskStatus.FAILED, conversationBlocks = listOf(userBlock)),
+            ChatSession(id = "cancelled-session", taskStatus = TaskStatus.CANCELLED, conversationBlocks = listOf(userBlock)),
+        )
+        val matchingFailedSession = ChatSession(
+            id = "matching-failed-session",
+            taskStatus = TaskStatus.FAILED,
+            conversationBlocks = listOf(userBlock),
+        )
+        val incompleteEvidenceSessions = listOf(
+            ChatSession(id = "zero-cursor", taskStatus = TaskStatus.IDLE, conversationBlocks = listOf(userBlock)),
+            ChatSession(id = "blank-request", taskStatus = TaskStatus.IDLE, conversationBlocks = listOf(userBlock)),
+            ChatSession(id = "wrong-detail", taskStatus = TaskStatus.IDLE, conversationBlocks = listOf(userBlock)),
+        )
+        val allSessions = terminalSessions + matchingFailedSession + incompleteEvidenceSessions
+        sessionStore.save(allSessions, terminalSessions.first().id).getOrThrow()
+        val checkpoints = TaskCheckpointStore(checkpointFile)
+        for (session in terminalSessions) {
+            checkpoints.save(
+                session.id,
+                TaskCheckpointStatus.RECOVERY_REQUIRED,
+                cursor = 4L,
+                requestId = "new-turn",
+                detailCode = "tool_result_unknown",
+            ).getOrThrow()
+        }
+        checkpoints.save(
+            matchingFailedSession.id,
+            TaskCheckpointStatus.RECOVERY_REQUIRED,
+            cursor = 4L,
+            requestId = userBlock.id,
+            detailCode = "tool_result_unknown",
+        ).getOrThrow()
+        checkpoints.save(
+            "zero-cursor",
+            TaskCheckpointStatus.RECOVERY_REQUIRED,
+            cursor = 0L,
+            requestId = "new-turn",
+            detailCode = "tool_result_unknown",
+        ).getOrThrow()
+        checkpoints.save(
+            "blank-request",
+            TaskCheckpointStatus.RECOVERY_REQUIRED,
+            cursor = 4L,
+            // A missing request id is valid storage but incomplete recovery evidence;
+            // whitespace is rejected by TaskCheckpointStore's bounded-id contract.
+            requestId = null,
+            detailCode = "tool_result_unknown",
+        ).getOrThrow()
+        checkpoints.save(
+            "wrong-detail",
+            TaskCheckpointStatus.RECOVERY_REQUIRED,
+            cursor = 4L,
+            requestId = "new-turn",
+            detailCode = "tool_failed",
+        ).getOrThrow()
+
+        val gatewayCreations = AtomicInteger()
+        val runtime = AgentRuntime(
+            sessionStore,
+            {
+                gatewayCreations.incrementAndGet()
+                error("restoring checkpoints must not create a gateway")
+            },
+            scope = backgroundScope,
+            checkpointStore = TaskCheckpointStore(checkpointFile),
+        )
+        runCurrent()
+
+        for (session in allSessions) {
+            if (session.id == matchingFailedSession.id) continue
+            val restored = runtime.state.value.sessions.single { it.id == session.id }
+            assertEquals(session.id, session.taskStatus, restored.taskStatus)
+            assertEquals(session.id, session.conversationBlocks, restored.conversationBlocks)
+            assertNull(session.id, runtime.state.value.tasks[session.id]?.agentState?.errorMessage)
+        }
+        val matched = runtime.state.value.sessions.single { it.id == matchingFailedSession.id }
+        assertEquals(TaskStatus.INTERRUPTED, matched.taskStatus)
+        assertTrue(runtime.state.value.tasks[matched.id]?.agentState?.errorMessage.orEmpty().contains("核对"))
+        assertFalse(runtime.state.value.hasActiveTasks)
+        assertEquals(0, gatewayCreations.get())
+        runtime.shutdown()
+    }
+
+    @Test
+    fun fullCheckpointIndexReclaimsOnlyDurablyProjectedTerminalEvidence() = runTest {
+        val sessionFile = File(temp.root, "projected-terminal-sessions.txt")
+        val checkpointFile = File(temp.root, "projected-terminal-checkpoints.txt")
+        val sessionStore = SessionStore(sessionFile)
+        val checkpoints = TaskCheckpointStore(checkpointFile)
+        val now = System.currentTimeMillis()
+        val projectedTerminalId = "projected-terminal"
+        val approvalId = "pending-approval"
+        val newSessionId = "new-task"
+        val sessions = buildList {
+            add(ChatSession(id = projectedTerminalId, createdAt = now, taskStatus = TaskStatus.COMPLETED))
+            add(ChatSession(id = approvalId, createdAt = now, taskStatus = TaskStatus.WAITING_APPROVAL))
+            repeat(254) { index ->
+                add(ChatSession(id = "unknown-$index", createdAt = now, taskStatus = TaskStatus.INTERRUPTED))
+            }
+            add(ChatSession(id = newSessionId, createdAt = now))
+        }
+        sessionStore.save(sessions, newSessionId).getOrThrow()
+        checkpoints.save(projectedTerminalId, TaskCheckpointStatus.COMPLETED, cursor = 1L,
+            detailCode = "completed").getOrThrow()
+        checkpoints.save(approvalId, TaskCheckpointStatus.WAITING_APPROVAL, cursor = 1L,
+            requestId = "approval-request", toolName = "calendar", detailCode = "owner_review").getOrThrow()
+        repeat(254) { index ->
+            checkpoints.save("unknown-$index", TaskCheckpointStatus.RECOVERY_REQUIRED, cursor = 1L,
+                requestId = "request-$index", detailCode = "tool_result_unknown").getOrThrow()
+        }
+
+        val gatewayCreations = AtomicInteger()
+        val gateway = ControlledGateway(42, AgentPreferences(FakeSharedPreferences()))
+        gateway.sendHandler = { prompt, blocks, emit ->
+            emit(AgentExecutionState(prompt = prompt, conversationBlocks = blocks, isFinished = true))
+        }
+        val runtime = AgentRuntime(
+            sessionStore = sessionStore,
+            gatewayFactory = {
+                gatewayCreations.incrementAndGet()
+                gateway
+            },
+            scope = backgroundScope,
+            checkpointStore = checkpoints,
+        )
+        runCurrent()
+
+        assertTrue(runtime.startTask(newSessionId, "safe capacity reuse"))
+        runCurrent()
+        assertEquals(1, gatewayCreations.get())
+        assertEquals(256, checkpoints.loadAll().size)
+        assertNull(checkpoints.load(projectedTerminalId))
+        assertEquals(TaskCheckpointStatus.WAITING_APPROVAL, checkpoints.load(approvalId)?.status)
+        assertEquals(TaskCheckpointStatus.RECOVERY_REQUIRED, checkpoints.load("unknown-0")?.status)
+        assertEquals(TaskCheckpointStatus.COMPLETED, checkpoints.load(newSessionId)?.status)
+        runtime.shutdown()
+    }
+
+    @Test
+    fun fullCheckpointIndexPreservesUnsettledEvidenceAndDoesNotCreateGateway() = runTest {
+        val checkpointFile = File(temp.root, "full-unsettled-checkpoints.txt")
+        val checkpoints = TaskCheckpointStore(checkpointFile)
+        repeat(256) { index ->
+            checkpoints.save(
+                "unknown-$index",
+                TaskCheckpointStatus.RECOVERY_REQUIRED,
+                cursor = 1L,
+                requestId = "request-$index",
+                detailCode = "tool_result_unknown",
+            ).getOrThrow()
+        }
+        val gatewayCreations = AtomicInteger()
+        val runtime = AgentRuntime(
+            sessionStore = SessionStore(File(temp.root, "full-unsettled-sessions.txt")),
+            gatewayFactory = {
+                gatewayCreations.incrementAndGet()
+                error("a full unresolved index must block before gateway creation")
+            },
+            scope = backgroundScope,
+            checkpointStore = checkpoints,
+        )
+
+        runCurrent()
+        val sessionId = runtime.state.value.activeSessionId
+        assertFalse(runtime.startTask(sessionId, "must remain blocked"))
+        assertEquals(0, gatewayCreations.get())
+        assertTrue(runtime.state.value.tasks[sessionId]?.agentState?.errorMessage.orEmpty().contains("容量"))
+        assertEquals(256, checkpoints.loadAll().size)
+        assertEquals(TaskCheckpointStatus.RECOVERY_REQUIRED, checkpoints.load("unknown-0")?.status)
+        assertNull(checkpoints.load(sessionId))
+        runtime.shutdown()
+    }
+
+    @Test
+    fun interruptedTurnBeforeSessionDebounceIsMarkedUnknownAndNeverReplayed() = runTest {
+        val sessionFile = File(temp.root, "debounce-crash-sessions.txt")
+        val checkpointFile = File(temp.root, "debounce-crash-checkpoints.txt")
+        val sessionStore = SessionStore(sessionFile)
+        val session = ChatSession(id = "debounce-crash", taskStatus = TaskStatus.IDLE,
+            conversationBlocks = listOf(ConversationBlock.Text("welcome", "ready")))
+        sessionStore.save(listOf(session), session.id).getOrThrow()
+        val checkpoints = TaskCheckpointStore(checkpointFile)
+        val sideEffects = AtomicInteger()
+        val holdAfterEffect = CompletableDeferred<Unit>()
+        val gateway = ControlledGateway(41, AgentPreferences(FakeSharedPreferences()))
+        gateway.sendHandler = { _, _, _ ->
+            sideEffects.incrementAndGet()
+            holdAfterEffect.await()
+        }
+        val runtime = AgentRuntime(sessionStore, { gateway }, scope = backgroundScope,
+            checkpointStore = checkpoints)
+
+        assertTrue(runtime.startTask(session.id, "write before snapshot debounce"))
+        runCurrent()
+
+        assertEquals("simulated external side effect completed", 1, sideEffects.get())
+        assertEquals("the session snapshot is still the pre-turn version", TaskStatus.IDLE,
+            SessionStore(sessionFile).load()!!.sessions.single().taskStatus)
+        assertEquals("the user turn has not reached the debounced session snapshot", listOf("welcome"),
+            SessionStore(sessionFile).load()!!.sessions.single().conversationBlocks.map { it.id })
+        assertEquals("execution_in_progress", checkpoints.load(session.id)?.detailCode)
+        assertEquals(TaskCheckpointStatus.RECOVERY_REQUIRED, checkpoints.load(session.id)?.status)
+
+        val reopened = AgentRuntime(sessionStore, { error("startup must not replay a tool") },
+            scope = backgroundScope, checkpointStore = TaskCheckpointStore(checkpointFile))
+        runCurrent()
+        assertFalse(reopened.state.value.hasActiveTasks)
+        assertTrue(reopened.state.value.activeTask.agentState.errorMessage.orEmpty().contains("核对"))
+        assertEquals("recovery must not repeat the completed side effect", 1, sideEffects.get())
+        reopened.shutdown()
     }
 
     @Test

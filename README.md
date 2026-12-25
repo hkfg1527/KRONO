@@ -2,7 +2,7 @@
 
 在 Wear OS 圆形手表上用语音、文字或图片提问，让模型调用闹钟、计时器和日历等工具。手表直接连接你配置的模型服务，无需手机伴侣应用。日常对话无需 Root。
 
-[下载 v4.0.0](https://github.com/hkfg1527/KRONO/releases/tag/v4.0.0) · [首次使用](#首次使用) · [工具与权限](#工具与权限) · [常见问题](#常见问题) · [更新日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md)
+[下载 v4.0.0](https://github.com/hkfg1527/KRONO/releases/tag/v4.0.0) · [首次使用](#首次使用) · [工具与权限](#工具与权限) · [常见问题](#常见问题) · [开发与测试设备](#开发与测试设备) · [更新日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md)
 
 ## 首次使用
 
@@ -76,5 +76,9 @@ adb -s $serial install -r .\WristAgent-v4.0.0-wear-release.apk
 [提交问题或建议](https://github.com/hkfg1527/KRONO/issues/new/choose)时提供版本、手表型号、API 级别、复现步骤和已脱敏的现象。[贡献指南](CONTRIBUTING.md)列出源码目录、构建前提、测试选择和签名区别。[Android CI](https://github.com/hkfg1527/KRONO/actions/workflows/android.yml)展示公开提交的单测结果。
 
 </details>
+
+## 开发与测试设备
+
+维护者留有一台专门给开发代理测试用的手表。它是测试设备，不是摆件：代理可以随意安装、启动、录屏和做真机验收，不需要逐次请示。
 
 由 [花开富贵1527 (hkfg1527)](https://github.com/hkfg1527) 维护 · [MIT License](LICENSE)

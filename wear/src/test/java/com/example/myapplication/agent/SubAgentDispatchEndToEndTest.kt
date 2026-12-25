@@ -200,7 +200,7 @@ class SubAgentDispatchEndToEndTest {
         )
         assertTrue(
             "调度器必须把 run_subagent 的执行体接到真实 SubAgentRunner 上",
-            dispatcher.contains("toolRegistry.bindSubAgentRunner {")
+            dispatcher.contains("toolRegistry.bindSubAgentRunnerWithIdentity(bindSubAgent)")
         )
         assertTrue(
             "回执必须作为 TOOL 消息回填主链路：content = result.output",

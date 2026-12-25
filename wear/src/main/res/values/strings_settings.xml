@@ -369,6 +369,14 @@
     <string name="settings_memory_clear">Clear memory</string>
     <string name="settings_memory_clear_confirm">Confirm clear?</string>
     <string name="settings_memory_delete">Del</string>
+    <string name="settings_memory_edit">Edit</string>
+    <string name="settings_memory_save">Save</string>
+    <string name="settings_memory_cancel">Cancel</string>
+    <string name="settings_memory_save_failed">Could not save. Try again.</string>
+    <string name="settings_memory_entry_expand">Read full entry</string>
+    <string name="settings_memory_entry_collapse">Show less</string>
+    <string name="settings_memory_entry_expanded_state">Expanded</string>
+    <string name="settings_memory_entry_collapsed_state">Collapsed</string>
     <string name="settings_provider_add_from_current">Save current as provider</string>
     <string name="settings_provider_name_hint">Provider name</string>
     <string name="settings_provider_delete">Delete</string>
@@ -455,6 +463,8 @@
     <string name="settings_net_diag_ok">All %1$d checks OK</string>
     <string name="settings_net_diag_issues">%1$d issue(s) of %2$d</string>
     <string name="settings_net_diag_failed">Check failed</string>
+    <string name="settings_net_diag_expand">Show full report</string>
+    <string name="settings_net_diag_collapse">Show less</string>
 
     <string name="settings_row_mcp_max_pages">MCP tool pages</string>
     <string name="settings_summary_mcp_max_pages">Max pagination pages fetched per tools/list</string>
@@ -497,6 +507,8 @@
     <string name="settings_summary_tool_personal">Local tasks, shopping, notes and expenses</string>
     <string name="settings_row_tool_planning">Agent plans</string>
     <string name="settings_summary_tool_planning">Save steps and track progress</string>
+    <string name="settings_row_reminders_manage">Reminders</string>
+    <string name="settings_summary_reminders_manage">View, cancel or snooze local reminders</string>
     <string name="settings_row_tool_workspace">Workspace</string>
     <string name="settings_summary_tool_workspace">Read, write, search and compare private files</string>
     <string name="settings_row_tool_monitor">Resource monitor</string>
@@ -553,6 +565,14 @@
     <string name="settings_runtime_standard">Standard</string>
     <string name="settings_runtime_connecting">Runtime is starting or unavailable</string>
     <string name="settings_runtime_detached">Detached (applies after restart)</string>
+    <string name="settings_execution_profile">Execution profile</string>
+    <string name="settings_execution_profile_hint">Choose a manual resource and capability budget for new tasks. LAB and FRONTIER remain isolated experiments.</string>
+    <string name="settings_execution_profile_lite">Lite</string>
+    <string name="settings_execution_profile_balanced">Balanced</string>
+    <string name="settings_execution_profile_high">High</string>
+    <string name="settings_execution_profile_ultra">Ultra</string>
+    <string name="settings_execution_profile_lab">LAB (experimental)</string>
+    <string name="settings_execution_profile_frontier">FRONTIER (isolated)</string>
     <string name="settings_root_channel">Root access</string>
     <string name="settings_root_channel_hint">Choosing a read/write mode requests Root access. Risky operations still need review.</string>
     <string name="settings_root_strict">Read/write · strict</string>

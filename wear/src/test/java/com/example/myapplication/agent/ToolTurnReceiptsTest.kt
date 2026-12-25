@@ -34,4 +34,18 @@ class ToolTurnReceiptsTest {
         assertTrue(summary.contains("fixture29"))
         assertFalse(summary.contains("fixture0："))
     }
+
+    @Test fun missingFinalAuditReceiptIsUnknownAndRequiresReconciliation() {
+        val book = ToolTurnReceipts()
+
+        val outcome = book.receipt(ToolResult(
+            "audit-unknown",
+            "fs.write",
+            """{"status":"unknown","error_type":"tool_audit_unavailable","operation_status":"succeeded"}""",
+            isError = true,
+        ))
+
+        assertEquals(ToolTurnReceipts.Outcome.UNKNOWN, outcome)
+        assertTrue(checkNotNull(book.incompleteSummary()).contains("请先核对结果，不要直接重试。"))
+    }
 }

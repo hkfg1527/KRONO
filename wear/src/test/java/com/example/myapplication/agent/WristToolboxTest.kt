@@ -2,7 +2,11 @@ package com.example.myapplication.agent
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import com.example.myapplication.agent.toolbox.ReminderRecord
+import com.example.myapplication.agent.toolbox.ReminderStatus
+import com.example.myapplication.agent.toolbox.ReminderStore
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -14,6 +18,56 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class WristToolboxTest {
+    @Test fun dailyReminderWindowNeverFallsBackToAllWhenInvalid() {
+        prefs.toolPlanningEnabled = true
+        val schema = registry.currentModelDefinitions(refreshRemote = false).single { it.name == "reminder" }
+        assertTrue(schema.parametersSchema.getJSONObject("properties").has("window"))
+        assertTrue(call("reminder", """{"action":"list","window":"wrong"}""").isError)
+        assertTrue(call("reminder", """{"action":"list","window":"today","zone":"bad/zone"}""").isError)
+        val tomorrow = ok("reminder", """{"action":"list","window":"tomorrow","zone":"Asia/Shanghai"}""")
+        assertEquals("Asia/Shanghai", tomorrow.getString("window_zone"))
+        assertEquals("tomorrow", tomorrow.getString("window"))
+        assertEquals(86400000L, tomorrow.getLong("end_exclusive_ms") - tomorrow.getLong("start_ms"))
+        prefs.toolPlanningEnabled = false
+        assertTrue(call("reminder", """{"action":"list","window":"today"}""").isError)
+    }
+
+    @Test fun watchPowerSavingIsSeparateFromTheAppPreference() {
+        val manager = app.getSystemService(android.os.PowerManager::class.java)!!
+        org.robolectric.Shadows.shadowOf(manager).setIsPowerSaveMode(true)
+        assertTrue(ok("device", """{"action":"status"}""").getBoolean("system_power_save"))
+        org.robolectric.Shadows.shadowOf(manager).setIsPowerSaveMode(false)
+        assertFalse(ok("device", """{"action":"status"}""").getBoolean("system_power_save"))
+        prefs.toolDeviceStatusEnabled = false
+        assertTrue(call("device", """{"action":"status"}""").isError)
+    }
+
+    @Test fun reminderSchemaAdvertisesBoundedSnoozeAction() {
+        val schema = registry.currentModelDefinitions(refreshRemote = false).single { it.name == "reminder" }
+        val properties = schema.parametersSchema.getJSONObject("properties")
+        assertTrue(properties.getJSONObject("action").getJSONArray("enum").toString().contains("snooze"))
+        assertTrue(properties.has("delay_ms"))
+        assertEquals(ReminderStore.MIN_SNOOZE_MS, properties.getJSONObject("delay_ms").getLong("minimum"))
+        assertEquals(ReminderStore.MAX_SNOOZE_MS, properties.getJSONObject("delay_ms").getLong("maximum"))
+    }
+
+    @Test fun malformedSnoozeDelayCannotRearmAMissedReminder() {
+        val storage = app.getSharedPreferences(ReminderStore.PREFS_NAME, Application.MODE_PRIVATE)
+        val missed = ReminderRecord("past", "test", 1000L, "UTC", "past", 1,
+            ReminderStatus.MISSED, "unscheduled", false, 1000L)
+        val original = JSONArray().put(missed.toJson()).toString()
+        storage.edit().putString(ReminderStore.KEY_RECORDS, original).commit()
+        for (delay in listOf("true", "null", "\"60000\"", "60000.5", "59999", "86400001")) {
+            val result = call("reminder", """{"action":"snooze","id":"past","delay_ms":$delay}""")
+            assertTrue("Invalid delay $delay must be rejected", result.isError)
+            assertEquals("invalid_snooze", JSONObject(result.output).getString("error_type"))
+            assertEquals(original, storage.getString(ReminderStore.KEY_RECORDS, null))
+        }
+        val result = ok("reminder", """{"action":"snooze","id":"past"}""")
+        assertEquals(2, result.getInt("revision"))
+        assertEquals(ReminderStore.DEFAULT_SNOOZE_MS, result.getLong("due_at_ms") - result.getLong("updated_at_ms"))
+    }
+
     private val app = ApplicationProvider.getApplicationContext<Application>()
     private val prefs = AgentPreferences(FakeSharedPreferences())
     private val registry = AgentToolRegistry(app, prefs)
@@ -158,6 +212,7 @@ class WristToolboxTest {
 
     @Test fun newToolChipsHaveNames() {
         for (name in listOf("personal","plan","device","time_calc","monitor","root_diagnose","fs.read",
+            "copy_to_clipboard",
             "fs_compare","memory_search","web_fetch","next_alarm","calendar_view","run_shell")) {
             assertNotNull(name, com.example.myapplication.presentation.ui.ToolVisualMeta.resolve(name).displayNameRes)
         }
@@ -180,5 +235,62 @@ class WristToolboxTest {
         assertTrue(result.getLong("storage_total_bytes") > 0)
         assertTrue(result.getLong("heap_max_bytes") > 0)
         assertTrue(result.getLong("heap_used_bytes") in 0..result.getLong("heap_max_bytes"))
+    }
+
+    @Test fun monitorReportsCurrentProcessMemory() {
+        val result = ok("monitor", "{}")
+        assertEquals(android.os.Process.myPid(), result.getInt("process_pid"))
+        assertTrue(result.has("process_pss_bytes"))
+        assertTrue(result.getLong("process_pss_bytes") >= 0L)
+        assertTrue(result.has("battery_level_percent"))
+        assertTrue(result.has("battery_temperature_celsius"))
+        assertTrue(result.has("is_charging"))
+        assertTrue(result.has("system_power_save"))
+        val deviceStatus = com.example.myapplication.agent.toolbox.WatchTools.status(app)
+        for (key in listOf("battery_level_percent", "battery_temperature_celsius", "is_charging", "system_power_save")) {
+            assertEquals("monitor should expose the measured device value for $key", deviceStatus.get(key), result.get(key))
+        }
+    }
+
+    @Test fun reminderStatusActionReturnsWhitelistReadinessWithoutLeakingTitlesOrRequiringApproval() {
+        prefs.toolPlanningEnabled = true
+        val dueIso = java.time.Instant.now().plusSeconds(3600).toString()
+        val added = ok("reminder", JSONObject()
+            .put("action", "add")
+            .put("title", "secret-meds-title")
+            .put("due_iso", dueIso)
+            .toString())
+        val reminderId = added.getString("id")
+
+        assertEquals(
+            ToolPermissionRule.ALLOW,
+            registry.resolveToolApproval(
+                com.example.myapplication.agent.ToolCall("c-status", "reminder", JSONObject().put("action", "status").toString())
+            )
+        )
+        assertEquals(
+            ToolPermissionRule.ASK,
+            registry.resolveToolApproval(
+                com.example.myapplication.agent.ToolCall("c-add", "reminder", JSONObject().put("action", "add").toString())
+            )
+        )
+
+        val raw = call("reminder", JSONObject().put("action", "status").put("id", reminderId).toString())
+        assertFalse(raw.isError)
+        assertFalse("status must never leak reminder title", raw.output.contains("secret-meds-title"))
+        val status = JSONObject(raw.output)
+        assertEquals("ok", status.getString("status"))
+        assertTrue(status.has("notification_permission_granted"))
+        assertTrue(status.has("app_notifications_enabled"))
+        assertTrue(status.has("reminder_channel_importance"))
+        assertTrue(status.has("notifications_ready"))
+        assertTrue(status.has("exact_alarm_allowed"))
+        assertEquals(1, status.getInt("scheduled_count"))
+        assertTrue(status.getBoolean("reminder_found"))
+        val item = status.getJSONObject("reminder")
+        assertEquals(reminderId, item.getString("id"))
+        assertFalse(item.has("title"))
+        assertFalse(item.has("dedupe_key"))
+        assertTrue(status.getString("message").isNotBlank())
     }
 }

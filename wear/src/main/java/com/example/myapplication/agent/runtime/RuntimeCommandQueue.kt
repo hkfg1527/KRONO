@@ -13,7 +13,8 @@ internal enum class RuntimeCommandFailure { QUEUED_TOO_LONG, REPLY_TIMEOUT, RESU
 internal class RuntimeAccessRevoked : IllegalStateException("Worker authority revoked")
 internal class RuntimeNotSent : IllegalStateException("Worker not ready; nothing was sent")
 internal class RuntimeQueueBusy : IllegalStateException("Worker queue is full; action not replayed")
-internal class RuntimeReplyTimeout : IllegalStateException("Worker reply timed out; action not replayed")
+internal class RuntimeReplyTimeout(val requestId: String? = null) :
+    IllegalStateException("Worker reply timed out; action not replayed")
 internal class RuntimeResultUnknown(cause: Throwable? = null) :
     IllegalStateException("Worker may have accepted the action; result not confirmed", cause)
 

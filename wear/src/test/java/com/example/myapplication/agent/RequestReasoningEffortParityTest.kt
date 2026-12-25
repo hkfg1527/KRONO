@@ -113,7 +113,14 @@ class RequestReasoningEffortParityTest {
         )
         assertTrue(
             "子代理请求确实走这个装配函数（不是另写一份请求体）",
-            source.contains("val body = buildSubAgentRequestBody(preferences, history, tools)")
+            // The call now also passes the run-scoped parallel-tool policy. Keep
+            // this guard focused on the single request-body seam instead of an
+            // exact line layout, so adding a bounded named argument cannot make
+            // a valid wiring fail statically.
+            source.contains("val body = buildSubAgentRequestBody(") &&
+                source.substringAfter("val body = buildSubAgentRequestBody(")
+                    .substringBefore("\n                )")
+                    .contains("preferences")
         )
     }
 

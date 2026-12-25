@@ -140,6 +140,26 @@ class WearClockToolTest {
     }
 
     @Test
+    fun timerRejectsPartialOrOverflowingDurationsBeforeLaunch() {
+        stubClockApp("com.test.clock")
+        val launches = mutableListOf<Intent>()
+        val registry = registry().apply { onLaunchIntent = { intent -> launches += intent; null } }
+        fun timer(duration: String) = exec(registry, WearClockPolicy.TOOL_START_TIMER,
+            JSONObject().put("duration", duration))
+
+        for (invalid in listOf("1.5h", "1h30", "1天5分钟", "24h1s", "4611686018427387904m1s")) {
+            val result = timer(invalid)
+            assertTrue("错误时长 $invalid 不得启动倒计时，实际回执 ${result.output}", result.isError)
+            assertEquals("invalid_duration", JSONObject(result.output).getString("error_type"))
+            assertTrue("拒绝后不应发出系统请求", launches.isEmpty())
+        }
+
+        val valid = timer("23h59m60s")
+        assertFalse(valid.output, valid.isError)
+        assertEquals(86_400, launches.single().getIntExtra(AlarmClock.EXTRA_LENGTH, -1))
+    }
+
+    @Test
     fun launchFailureIsReportedWithItsOriginalText() {
         stubClockApp("com.test.clock")
         val registry = registry().apply { onLaunchIntent = { "SecurityException: denied" } }

@@ -3,6 +3,7 @@ package com.example.myapplication.agent
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.example.myapplication.agent.contract.ConversationBlock
+import com.example.myapplication.agent.runtime.HarnessStopReason
 import com.example.myapplication.readProjectFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -254,8 +255,9 @@ class AgentDispatcherBugFixesTest {
                 delay(150)
                 false
             }
+            var finished: AgentExecutionState? = null
             val job = async(Dispatchers.IO) {
-                dispatcher.executeUserPrompt("跑 id") { }
+                dispatcher.executeUserPrompt("跑 id") { if (it.isFinished) finished = it }
             }
             assertTrue(approvalEntered.await(3, TimeUnit.SECONDS))
             dispatcher.cancelCurrentExecution()
@@ -266,6 +268,10 @@ class AgentDispatcherBugFixesTest {
                 "审批挂起期间点停止应记为 cancelled 而不是用户拒绝，实际=${toolMsg?.content}",
                 toolMsg?.content?.contains("rejected") != true
             )
+            assertEquals(HarnessStopReason.CANCELLED, finished?.terminalEvent?.stopReason)
+            assertEquals(dispatcher.harnessEventLog.checkpoint().events.last(), finished?.terminalEvent)
+            assertEquals("cancelled", JSONObject(toolMsg!!.content!!).getString("status"))
+            assertTrue("cancelled calls must not appear successful after reload", toolMsg.toolError)
         } finally {
             runCatching { server.close() }
             serverThread.join(1_000)

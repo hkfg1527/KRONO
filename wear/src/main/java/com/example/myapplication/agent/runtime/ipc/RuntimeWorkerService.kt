@@ -12,6 +12,11 @@ import android.os.SystemClock
 import com.example.myapplication.agent.RuntimeDependencies
 import com.example.myapplication.agent.runtime.AgentRuntime
 import com.example.myapplication.agent.runtime.RuntimeHistoryPaging
+import com.example.myapplication.agent.runtime.ipc.receipt.IpcReceiptCodec
+import com.example.myapplication.agent.runtime.ipc.receipt.IpcReceiptClaimOutcome
+import com.example.myapplication.agent.runtime.ipc.receipt.IpcReceiptRecordOutcome
+import com.example.myapplication.agent.runtime.ipc.receipt.IpcReceiptEnvelope
+import com.example.myapplication.agent.runtime.ipc.receipt.PersistentIpcReceiptJournal
 import kotlinx.coroutines.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -45,11 +50,12 @@ class RuntimeWorkerService : Service() {
     private val deferredStarts = RuntimeDeferredStarts(2)
     private val dependencies by lazy { RuntimeDependencies.from(this) }
     @Volatile private var engine: AgentRuntime? = null
+    @Volatile private var ipcReceiptJournal: PersistentIpcReceiptJournal? = null
     private var owner: RuntimeOwnerLock? = null
     private var idle: Job? = null
     private var starting = 0
     private data class Command(
-        val uid: Int, val lease: IpcLease, val sequence: Long, val expiresAtMs: Long,
+        val uid: Int, val lease: IpcLease, val sequence: Long, val requestId: String, val expiresAtMs: Long,
         val operation: String, val arguments: Bundle, val payload: ParcelFileDescriptor?,
     )
     private val commandQueue = Channel<Command>(16, onUndeliveredElement = { runCatching { it.payload?.close() } })
@@ -62,7 +68,12 @@ class RuntimeWorkerService : Service() {
         contentResolver.registerContentObserver(RuntimeSettingsProvider.modeChangesUri(this), false, modeObserver)
         scope.launch {
             for (command in commandQueue) {
-                execute(command).deliverIn(scope, { deliver(command, it) }, ::scheduleIdle)
+                execute(command).deliverIn(
+                    scope,
+                    { deliverTerminal(command, it) },
+                    ::scheduleIdle,
+                    { deliverTerminal(command, recoveryRequired("pending_await_unknown")) },
+                )
             }
         }
     }
@@ -73,6 +84,10 @@ class RuntimeWorkerService : Service() {
         engine?.let { return@synchronized it }
         val acquired = RuntimeOwnerLock.acquire(filesDir) ?: return@synchronized null
         try {
+            // RuntimeOwnerLock is held before advancing the durable owner epoch.
+            // A replacement process therefore receives a fresh journal and can
+            // never replay a PENDING side effect from a dead owner.
+            ipcReceiptJournal = dependencies.openIpcReceiptJournalForOwner()
             dependencies.newRuntime(hostForeground = false).also { runtime ->
                 owner = acquired
                 engine = runtime
@@ -90,7 +105,13 @@ class RuntimeWorkerService : Service() {
                 }
             }
         } catch (e: Exception) {
-            acquired.close()
+            val journal = ipcReceiptJournal
+            ipcReceiptJournal = null
+            try {
+                if (journal != null) dependencies.releaseIpcReceiptJournalForOwner(journal)
+            } finally {
+                acquired.close()
+            }
             throw e
         }
     }
@@ -152,7 +173,31 @@ class RuntimeWorkerService : Service() {
             }
         }
 
-        override fun request(lease: Bundle, sequence: Long, expiresAtMs: Long, operation: String,
+        /** Read-only recovery for a timed-out request; it never enters commandQueue. */
+        override fun queryReceipt(lease: Bundle, sequence: Long, requestId: String): Bundle {
+            val uid = Binder.getCallingUid()
+            val handle = lease.lease()
+            if (!gate.authorized(uid, handle)) return recoveryRequired("unauthorized")
+            if (!DURABLE_IDENTIFIER.matches(requestId) || sequence <= 0L) {
+                return recoveryRequired("invalid_request_id")
+            }
+            val journal = ipcReceiptJournal ?: return recoveryRequired("journal_unavailable")
+            val query = runCatching {
+                journal.query(journal.ownerGeneration, sequence, requestId)
+            }.getOrElse { return recoveryRequired("journal_error") }
+                ?: return recoveryRequired("receipt_not_found")
+            return when (query.outcome) {
+                IpcReceiptClaimOutcome.PENDING -> Bundle().apply {
+                    putBoolean("pending", true)
+                    putString("requestId", requestId)
+                }
+                IpcReceiptClaimOutcome.TERMINAL -> query.receipt?.let { decodeReceipt(it.response) }
+                    ?: recoveryRequired("terminal_receipt_missing")
+                else -> recoveryRequired(query.outcome.name.lowercase())
+            }
+        }
+
+        override fun request(lease: Bundle, sequence: Long, requestId: String, expiresAtMs: Long, operation: String,
             arguments: Bundle, payload: ParcelFileDescriptor?) {
             val uid = Binder.getCallingUid()
             val handle = lease.lease()
@@ -164,13 +209,43 @@ class RuntimeWorkerService : Service() {
                 }
                 return
             }
-            val deadline = expiresAtMs.coerceAtMost(SystemClock.elapsedRealtime() + 90_000L)
-            if (!commandQueue.trySend(Command(uid, handle, sequence, deadline, operation, arguments, payload)).isSuccess) {
+            if (!DURABLE_IDENTIFIER.matches(requestId)) {
                 payload?.close()
-                runCatching {
-                    peers[handle.token]?.events?.onCommandResult(handle.token, sequence,
-                        Bundle().apply { putBoolean("queueBusy", true) })
+                runCatching { peers[handle.token]?.events?.onCommandResult(handle.token, sequence,
+                    recoveryRequired("invalid_request_id")) }
+                return
+            }
+            val deadline = expiresAtMs.coerceAtMost(SystemClock.elapsedRealtime() + 90_000L)
+            val journal = ipcReceiptJournal
+            if (journal == null) {
+                payload?.close()
+                runCatching { peers[handle.token]?.events?.onCommandResult(handle.token, sequence,
+                    recoveryRequired("journal_unavailable")) }
+                return
+            }
+            val claim = runCatching {
+                journal.claim(journal.ownerGeneration, sequence, requestId)
+            }.getOrNull()
+            when (claim?.outcome) {
+                IpcReceiptClaimOutcome.TERMINAL -> {
+                    payload?.close()
+                    val result = claim.receipt?.let { decodeReceipt(it.response) }
+                        ?: recoveryRequired("terminal_receipt_missing")
+                    runCatching { peers[handle.token]?.events?.onCommandResult(handle.token, sequence, result) }
+                    return
                 }
+                IpcReceiptClaimOutcome.CLAIMED -> Unit
+                else -> {
+                    payload?.close()
+                    runCatching { peers[handle.token]?.events?.onCommandResult(handle.token, sequence,
+                        recoveryRequired(claim?.outcome?.name?.lowercase() ?: "journal_error")) }
+                    return
+                }
+            }
+            val command = Command(uid, handle, sequence, requestId, deadline, operation, arguments, payload)
+            if (!commandQueue.trySend(command).isSuccess) {
+                payload?.close()
+                deliverTerminal(command, Bundle().apply { putBoolean("queueBusy", true) })
             }
         }
     }
@@ -183,8 +258,76 @@ class RuntimeWorkerService : Service() {
         }
     }
 
+    /** Persist the bounded terminal projection before exposing the callback. */
+    private fun deliverTerminal(command: Command, result: Bundle) {
+        val journal = ipcReceiptJournal
+        val projected = if (journal == null) recoveryRequired("journal_unavailable") else {
+            val bytes = runCatching { encodeReceipt(command, result) }.getOrNull()
+            if (bytes == null) recoveryRequired("receipt_projection_failed") else {
+                val recorded = runCatching {
+                    journal.recordTerminal(
+                        journal.ownerGeneration,
+                        command.sequence,
+                        command.requestId,
+                        receiptCode(result),
+                        bytes,
+                    )
+                }.getOrNull()
+                if (recorded == IpcReceiptRecordOutcome.RECORDED ||
+                    recorded == IpcReceiptRecordOutcome.ALREADY_RECORDED
+                ) result else recoveryRequired("receipt_not_persisted")
+            }
+        }
+        deliver(command, projected)
+    }
+
+    private fun encodeReceipt(command: Command, result: Bundle): ByteArray =
+        IpcReceiptCodec.encode(
+            IpcReceiptEnvelope(
+                responseCode = receiptCode(result),
+                requestId = command.requestId,
+                ok = result.booleanOrNull("ok"),
+                timedOut = result.booleanOrNull("timedOut"),
+                queueBusy = result.booleanOrNull("queueBusy"),
+                recoveryRequired = result.booleanOrNull("recoveryRequired"),
+                retryConnection = result.booleanOrNull("retryConnection"),
+                metadata = mapOf("operation" to command.operation.takeIf { DURABLE_IDENTIFIER.matches(it) }
+                    .orEmpty().ifBlank { "unknown" }),
+            ),
+        )
+
+    private fun decodeReceipt(bytes: ByteArray): Bundle = runCatching {
+        val receipt = IpcReceiptCodec.decode(bytes)
+        Bundle().apply {
+            receipt.ok?.let { putBoolean("ok", it) }
+            receipt.timedOut?.let { putBoolean("timedOut", it) }
+            receipt.queueBusy?.let { putBoolean("queueBusy", it) }
+            receipt.recoveryRequired?.let { putBoolean("recoveryRequired", it) }
+            receipt.retryConnection?.let { putBoolean("retryConnection", it) }
+            putString("receiptOutcome", receipt.responseCode)
+            receipt.metadata["operation"]?.let { putString("operation", it) }
+        }
+    }.getOrElse { recoveryRequired("receipt_decode_failed") }
+
+    private fun recoveryRequired(reason: String) = Bundle().apply {
+        putBoolean("recoveryRequired", true)
+        putString("recoveryReason", reason.take(64))
+    }
+
+    private fun Bundle.booleanOrNull(key: String): Boolean? =
+        if (containsKey(key)) getBoolean(key) else null
+
+    private fun receiptCode(result: Bundle): String = when {
+        result.getBoolean("recoveryRequired") -> "recovery_required"
+        result.getBoolean("retryConnection") -> "retry_connection"
+        result.getBoolean("timedOut") -> "timed_out"
+        result.getBoolean("queueBusy") -> "queue_busy"
+        result.getBoolean("ok") -> "ok"
+        else -> "not_ok"
+    }
+
     private fun execute(command: Command): RuntimeWorkerReply<Bundle> {
-        val (uid, handle, sequence, expiresAtMs, operation, arguments, payload) = command
+        val (uid, handle, sequence, requestId, expiresAtMs, operation, arguments, payload) = command
         return try {
             val response = gate.request(uid, handle, sequence) {
                 if (SystemClock.elapsedRealtime() >= expiresAtMs) {
@@ -431,11 +574,31 @@ class RuntimeWorkerService : Service() {
     }
 
     private fun finishOwner() {
-        val (runtime, lock) = synchronized(guard) {
+        val (runtime, lock, journal) = synchronized(guard) {
             stopping = true
-            (engine to owner).also { engine = null; owner = null }
+            Triple(engine, owner, ipcReceiptJournal).also {
+                engine = null
+                owner = null
+                ipcReceiptJournal = null
+            }
         }
-        if (lock == null) runtime?.shutdown() else lock.finishThenRelease { runtime?.shutdown() }
+        if (lock == null) {
+            try {
+                runtime?.shutdown()
+            } finally {
+                if (journal != null) dependencies.releaseIpcReceiptJournalForOwner(journal)
+            }
+        } else {
+            lock.finishThenRelease {
+                try {
+                    runtime?.shutdown()
+                } finally {
+                    // Clear the process cache while the exclusive owner lock is
+                    // still held, before another service instance can acquire it.
+                    if (journal != null) dependencies.releaseIpcReceiptJournalForOwner(journal)
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -451,5 +614,6 @@ class RuntimeWorkerService : Service() {
     companion object {
         private const val HOLD = "krono.action.RUNTIME_HOLD"
         private const val IDLE_MS = 35_000L
+        private val DURABLE_IDENTIFIER = Regex("^[A-Za-z0-9_.:-]{1,128}$")
     }
 }

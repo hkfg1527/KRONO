@@ -1,0 +1,25 @@
+<resources>
+    <string name="profile_admission_next_task_preview">下一任务预览</string>
+    <string name="profile_admission_scope_hint">这是下一次新任务的预览。正在运行的任务使用各自固定的快照。</string>
+    <string name="profile_admission_no_observation">暂无准入观测</string>
+    <string name="profile_admission_status">准入状态</string>
+    <string name="profile_admission_status_unknown">未知</string>
+    <string name="profile_admission_reason">原因</string>
+    <string name="profile_admission_model_budget">有效模型预算</string>
+    <string name="profile_admission_tool_budget">有效工具预算</string>
+    <string name="profile_admission_parallel_tools">并行工具数</string>
+    <string name="profile_admission_frontier_disabled">此预览未启用 FRONTIER 机制。</string>
+    <string name="profile_admission_ready">就绪</string>
+    <string name="profile_admission_serialized">串行化</string>
+    <string name="profile_admission_paused">已暂停</string>
+    <string name="profile_admission_blocked">已阻断</string>
+    <string name="profile_admission_reason_none">无</string>
+    <string name="profile_admission_reason_low_memory">内存偏低</string>
+    <string name="profile_admission_reason_insufficient_memory">内存不足</string>
+    <string name="profile_admission_reason_insufficient_storage">存储空间不足</string>
+    <string name="profile_admission_reason_thermal">温度保护</string>
+    <string name="profile_admission_reason_unknown">资源状态未知</string>
+    <string name="profile_admission_reason_not_charging">未充电</string>
+    <string name="profile_admission_reason_foreground_contention">前台任务争用</string>
+    <string name="profile_admission_reason_cancelled">已取消</string>
+</resources>

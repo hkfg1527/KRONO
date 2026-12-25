@@ -3,6 +3,7 @@ package com.example.myapplication.agent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.json.JSONObject
 
 class AgentLoopStepGuardTest {
 
@@ -50,7 +51,10 @@ class AgentLoopStepGuardTest {
                 )
             },
             executeTool = { ToolResult(it.id, it.name, "ok") },
-            availableTools = { emptyList() },
+            // The runner now fails closed when the model asks for a tool that was not
+            // exposed in this round. Expose the fixture tool so this test exercises the
+            // idle-spin clamp rather than the allowlist guard.
+            availableTools = { listOf(ToolDefinition("get_device_status", "fixture", JSONObject())) },
             idleSpinStopAfter = 1,
             subagentMaxDepth = 99
         )

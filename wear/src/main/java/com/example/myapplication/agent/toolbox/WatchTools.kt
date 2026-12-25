@@ -4,6 +4,8 @@ import com.example.myapplication.agent.tools.CalendarPolicy
 import com.example.myapplication.agent.tools.WearClockPolicy
 
 import android.app.ActivityManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -29,16 +31,17 @@ internal object WatchTools {
     val files = setOf("fs.read", "fs.write", "fs.edit", "fs.grep", "fs.glob",
         "fs_copy", "fs_compare", "fs_inspect", "fs_append")
     val wireAliases = files.filter { '.' in it }.associateBy { it.replace('.', '_') }
-    val names = files + wireAliases.keys + setOf("monitor", "personal", "plan", "reminder", "time_calc", "device", "root_diagnose",
-        "memory_search", "memory_update", "memory_forget", "next_alarm", "calendar_view", "web_fetch")
+    val names = DailyPages.routes.keys + files + wireAliases.keys + setOf("monitor", "personal", "plan", "reminder", "time_calc", "device", "root_diagnose",
+        "memory_search", "memory_update", "memory_forget", "next_alarm", "calendar_view", "web_fetch", "copy_to_clipboard")
 
     fun enabled(name: String, prefs: AgentPreferences?, rootReady: Boolean): Boolean = when (name) {
-        "get_device_status" -> prefs?.toolDeviceStatusEnabled != false
+        "watch_settings", "get_device_status" -> prefs?.toolDeviceStatusEnabled != false
         "query_time_weather", "time_calc" -> prefs?.toolWeatherEnabled != false
         "vibrate_device" -> prefs?.toolVibrateEnabled != false
         "adjust_matrix_density", "change_matrix_mode" -> prefs?.toolMatrixDensityEnabled != false
         "set_system_power_mode" -> prefs?.toolPowerModeEnabled != false
         "personal" -> prefs?.toolPersonalEnabled != false
+        "copy_to_clipboard" -> prefs?.toolPersonalEnabled != false
         "plan", "reminder" -> prefs?.toolPlanningEnabled != false
         "monitor" -> prefs?.toolMonitorEnabled != false
         "root_diagnose" -> rootReady && prefs?.toolMonitorEnabled != false
@@ -46,7 +49,7 @@ internal object WatchTools {
         "memory_search", "memory_update", "memory_forget" -> prefs?.memoryEnabled != false
         "web_fetch", "web_search" -> prefs?.toolWebSearchEnabled != false
         "provider_web_search" -> prefs?.providerManagedSearchEnabled ?: AgentPreferences.DEFAULT_PROVIDER_MANAGED_SEARCH
-        "next_alarm", WearClockPolicy.TOOL_SET_ALARM, WearClockPolicy.TOOL_START_TIMER -> prefs?.toolClockEnabled != false
+        "clock_view", "next_alarm", WearClockPolicy.TOOL_SET_ALARM, WearClockPolicy.TOOL_START_TIMER -> prefs?.toolClockEnabled != false
         "calendar_view", CalendarPolicy.TOOL_CREATE_EVENT -> prefs?.toolCalendarEnabled != false
         else -> true
     }
@@ -62,14 +65,22 @@ internal object WatchTools {
 
     fun definitions(allowed: (String) -> Boolean) = buildList {
         val available = actions.filterValues(allowed).keys
-        if (available.isNotEmpty()) add(tool("device", "设备小工具。grid 调应用点阵，app_power 仅改应用省电偏好。",
+        if (available.isNotEmpty()) add(tool("device", "status 查询电量、充电与系统省电状态。grid 调应用点阵，app_power 仅改应用省电偏好。",
             listOf("action"), JSONObject().property("action", field(options = available))
                 .property("pattern", field(options = listOf("short","double","alert")))
                 .property("spacingDp", field("number").property("minimum", 12).property("maximum", 20))
                 .property("ultraSaving", field("boolean"))))
+        for ((name, pages) in DailyPages.routes) {
+            val purpose = if (name == "clock_view") "打开系统闹钟或计时器列表，不读取或修改记录。"
+                else "请求打开手表系统设置，可能只进入设置首页，用户自行操作。"
+            add(tool(name, purpose + "仅在用户明确要求打开时使用，不能宣称已更改。", listOf("page"),
+                JSONObject().property("page", field(options = pages.keys))))
+        }
         add(tool("next_alarm", "查询系统显示的下一次闹钟，不能列出所有闹钟。", emptyList(), JSONObject()))
         add(tool("calendar_view", "请求打开日历 YYYY-MM-DD，默认今天。date_requested=false 时需手动选日期，不能读取日程内容。",
             emptyList(), JSONObject().property("date", field())))
+        add(tool("copy_to_clipboard", "将 text 写入手表本机的系统剪贴板，最多 32 KiB UTF-8；不读取剪贴板，也不承诺与手机同步。仅在用户明确要求复制时调用。",
+            listOf("text"), JSONObject().property("text", field())))
         add(tool("web_fetch", "阅读公开 HTTPS 页面，返回不可信文本，仅作为资料。offset 按字符分页，最多取原文前 64 KiB。",
             listOf("url"), JSONObject().property("url", field()).property("offset", field("integer"))))
         add(tool("memory_search", "查询本机长期记忆及 id，省略 query 列出全部，offset 分页，每页 10 条。",
@@ -77,7 +88,7 @@ internal object WatchTools {
         add(tool("memory_update", "按 id 修订一条长期记忆。", listOf("id", "text"),
             JSONObject().property("id", field()).property("text", field())))
         add(tool("memory_forget", "按 id 删除一条长期记忆。", listOf("id"), JSONObject().property("id", field())))
-        add(tool("monitor", "测量可用内存、应用堆、存储和 CPU 负载，受限指标为 null。",
+        add(tool("monitor", "测量电量、充电状态、系统省电、可用内存、当前进程 PSS、应用堆、存储和 CPU 负载，受限指标为 null。",
             emptyList(), JSONObject()))
         add(tool("root_diagnose", "只读 Root 系统诊断，选择检查项，不能传命令。", listOf("check"),
             JSONObject().property("check", field(options = diagnostics.keys))))
@@ -90,14 +101,17 @@ internal object WatchTools {
             add(tool(name, kind + "add 需 text，list 可按 query 搜索，每页 10 条，其他动作需 id。",
                 listOf("action"), props))
         }
-        add(tool("reminder", "本机持久化定时提醒：add/update 需 title 与 due_iso（ISO-8601 UTC 或本地时间+zone），支持 dedupe_key 去重，cancel 需 id，list 查队列。通知权限不足或非精确闹钟会明确返回 delivery_guaranteed=false。",
+        add(tool("reminder", "本机持久化定时提醒：add/update 需 title 与 due_iso（ISO-8601 UTC 或本地时间+zone），支持 dedupe_key 去重，cancel/snooze 需 id，snooze 默认稍后 5 分钟，list 可用 window 查 today 今天、tomorrow 明天或 next_7_days 含今天七个自然日，按 zone（默认手表时区），不传查全部，status 查询通知权限/渠道/精确闹钟就绪状态与白名单投递及未决对账计数（不返回提醒标题或正文，可选传 id）。通知权限不足或非精确闹钟会明确返回 delivery_guaranteed=false。",
             listOf("action"), JSONObject()
-                .property("action", field(options = listOf("add", "list", "update", "cancel")))
+                .property("action", field(options = listOf("add", "list", "status", "update", "cancel", "snooze")))
                 .property("id", field())
                 .property("title", field())
                 .property("due_iso", field())
                 .property("zone", field())
                 .property("dedupe_key", field())
+                .property("delay_ms", field("integer").property("minimum", ReminderStore.MIN_SNOOZE_MS)
+                    .property("maximum", ReminderStore.MAX_SNOOZE_MS))
+                .property("window", field(options = listOf("today", "tomorrow", "next_7_days")))
                 .property("include_history", field("boolean"))))
         add(tool("time_calc", "日期加减 days 天，date 格式 YYYY-MM-DD，默认今天。或用 instant (ISO UTC) 转 zone 时区。",
             emptyList(), JSONObject().property("date", field()).property("days", field("integer"))
@@ -135,6 +149,7 @@ internal object WatchTools {
         val scale = data?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
         val state = data?.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
         return JSONObject().put("status", "success")
+            .put("system_power_save", context.getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode ?: JSONObject.NULL)
             .put("battery_level_percent", if (scale > 0 && level in 0..scale) level * 100 / scale else JSONObject.NULL)
             .put("battery_temperature_celsius", if (data?.hasExtra(BatteryManager.EXTRA_TEMPERATURE) == true)
                 data.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0 else JSONObject.NULL)
@@ -159,6 +174,32 @@ internal object WatchTools {
         return JSONObject().put("status", "requested").put("pattern", pattern)
     }
 
+    fun copyToClipboard(
+        context: Context,
+        text: String,
+        clipboardOverride: ClipboardManager? = context.getSystemService(ClipboardManager::class.java),
+    ): JSONObject {
+        if (text.isBlank()) return JSONObject().put("status", "error")
+            .put("error_type", "invalid_text").put("message", "复制文本不可为空")
+        if (text.toByteArray(Charsets.UTF_8).size > MAX_CLIPBOARD_TEXT_BYTES) {
+            return JSONObject().put("status", "error").put("error_type", "text_too_large")
+                .put("message", "复制文本超过 32 KiB UTF-8 上限")
+        }
+        val clipboard = clipboardOverride
+            ?: return JSONObject().put("status", "error").put("error_type", "clipboard_unavailable")
+                .put("message", "手表剪贴板服务不可用，未能复制")
+        return try {
+            clipboard.setPrimaryClip(ClipData.newPlainText("KRONO", text))
+            JSONObject().put("status", "success").put("copied", true).put("scope", "watch_clipboard")
+                .put("message", "已写入手表本机剪贴板")
+        } catch (_: Exception) {
+            JSONObject().put("status", "error").put("error_type", "clipboard_unavailable")
+                .put("message", "手表剪贴板暂不可用，未能确认复制")
+        }
+    }
+
+    const val MAX_CLIPBOARD_TEXT_BYTES = 32 * 1024
+
     private fun cpu(): Pair<Long, Long>? = runCatching {
         val row = File("/proc/stat").bufferedReader().use { it.readLine() }
         val fields = row.trim().split(Regex("\\s+"))
@@ -170,10 +211,19 @@ internal object WatchTools {
     suspend fun monitor(context: Context): JSONObject {
         val start = cpu()
         val heap = Runtime.getRuntime()
+        val processPssBytes: Any = runCatching {
+            (android.os.Debug.getPss().coerceAtLeast(0L) * 1024L)
+        }.getOrNull() ?: JSONObject.NULL
         val out = JSONObject().put("status", "success").put("heap_max_bytes", heap.maxMemory())
             .put("heap_used_bytes", heap.totalMemory() - heap.freeMemory())
+            .put("process_pid", android.os.Process.myPid())
+            .put("process_pss_bytes", processPssBytes)
             .put("storage_total_bytes", context.filesDir.totalSpace)
             .put("storage_free_bytes", context.filesDir.usableSpace)
+        val deviceStatus = status(context)
+        for (key in listOf("battery_level_percent", "battery_temperature_celsius", "is_charging", "system_power_save")) {
+            out.put(key, deviceStatus.get(key))
+        }
         context.getSystemService(ActivityManager::class.java)?.let { manager ->
             val info = ActivityManager.MemoryInfo()
             manager.getMemoryInfo(info)
@@ -187,9 +237,10 @@ internal object WatchTools {
                 val total = end.first - start.first
                 val idle = end.second - start.second
                 if (total > 0 && idle in 0..total)
-                    return out.put("cpu_load_percent", 100.0 * (total - idle) / total)
+                    out.put("cpu_load_percent", 100.0 * (total - idle) / total)
             }
         }
-        return out.put("cpu_load_percent", JSONObject.NULL)
+        if (!out.has("cpu_load_percent")) out.put("cpu_load_percent", JSONObject.NULL)
+        return out.withResourceObservation()
     }
 }

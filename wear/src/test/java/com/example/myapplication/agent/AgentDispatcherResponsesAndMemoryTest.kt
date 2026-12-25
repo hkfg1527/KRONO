@@ -314,7 +314,11 @@ class AgentDispatcherResponsesAndMemoryTest {
             job.await()
             val names = (0 until tools.length()).map { tools.getJSONObject(it).getJSONObject("function").getString("name") }
             assertTrue(names.toString(), "fs_write" in names && "fs.write" !in names)
-            assertEquals(1, names.count { it == "device" || it == "get_device_status" })
+            val authorizedNames = dispatcher.getRegisteredTools().map { it.name }.toSet()
+            assertTrue(
+                "工具上下文裁剪只能发送当前授权集合中的 schema: $names",
+                names.all(authorizedNames::contains),
+            )
             assertEquals(listOf("fs_write"), requests)
             assertFalse(java.io.File(app.filesDir, "workspace/private.txt").exists())
             val entries = RuntimeDependencies.from(app).auditLogStore.readAll().getOrThrow()

@@ -118,7 +118,7 @@ fun TopClockBar(
 ) {
     // CurvedLayout 的 content 是 SubcomposeLayout 的非组合作用域，主题必须在外面读
     val arcStyle = MaterialTheme.typography.arcMedium
-    val runningColor = MaterialTheme.colorScheme.primary
+    val runningColor = Color(0xFF72C7FF)
     val maskBrush = remember {
         Brush.verticalGradient(
             *TopClockMask.Stops

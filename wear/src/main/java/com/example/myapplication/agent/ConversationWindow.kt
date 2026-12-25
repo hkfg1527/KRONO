@@ -18,6 +18,17 @@ package com.example.myapplication.agent
 internal object ConversationWindow {
 
     /**
+     * Bounded view used by nested agents. The main loop has a richer Folio projection, while
+     * nested agents must stay safe on small watches even when a tool keeps returning large
+     * payloads. These are request-side limits; the parent history remains the source record.
+     */
+    const val DEFAULT_SUBAGENT_MAX_MESSAGES = 64
+    const val DEFAULT_SUBAGENT_MAX_CHARS = 32 * 1024
+    private val PROTECTED_RECOVERY_MARKERS = listOf(
+        "UNKNOWN", "NOT_RUN", "tool_result_unknown", "recovery_required"
+    )
+
+    /**
      * 补齐回执的固定内容。
      *
      * 刻意用常量而不是 `JSONObject().apply { ... }.toString()`：纯 JVM 单测里 `org.json`
@@ -88,5 +99,127 @@ internal object ConversationWindow {
         while (fallback > 0 && messages[fallback].role == AgentRole.TOOL) fallback--
         if (messages[fallback].role != AgentRole.ASSISTANT) return emptyList()
         return messages.subList(fallback, messages.size).toList()
+    }
+
+    /**
+     * Keep the system prompt and original task, then select complete recent turns. Older
+     * turns are dropped as units so assistant/tool pairs cannot be split. A turn containing
+     * an UNKNOWN/NOT_RUN recovery receipt is retained even when it is outside the recent tail.
+     * [maxChars] is a compatibility name for a UTF-8 JSON byte cap over the child history
+     * messages as represented by [ChatMessage.toOpenAiMap]. It does not include the gateway
+     * envelope or tool schemas. Ordinary oversized turns are omitted as units. Recovery turns
+     * are never rewritten: if their complete call/receipt evidence cannot fit, fail closed.
+     * The source history is never mutated.
+     */
+    fun boundSubAgentHistory(
+        history: List<ChatMessage>,
+        maxMessages: Int = DEFAULT_SUBAGENT_MAX_MESSAGES,
+        maxChars: Int = DEFAULT_SUBAGENT_MAX_CHARS,
+    ): List<ChatMessage> {
+        if (history.isEmpty()) return emptyList()
+        require(maxMessages > 0) { "Child history message limit must be positive" }
+        require(maxChars > 0) { "Child history UTF-8 JSON byte budget must be positive" }
+        val sanitized = sanitizeForRequest(history)
+        if (sanitized.isEmpty()) return emptyList()
+
+        val prefix = buildList {
+            sanitized.firstOrNull { it.role == AgentRole.SYSTEM }?.let(::add)
+            sanitized.firstOrNull { it.role == AgentRole.USER }?.let { user ->
+                if (none { it === user }) add(user)
+            }
+        }
+        val prefixIndices = prefix.mapNotNull { item -> sanitized.indexOfFirst { it === item }.takeIf { it >= 0 } }.toSet()
+        val tail = sanitized.filterIndexed { index, _ -> index !in prefixIndices }
+        val units = mutableListOf<List<ChatMessage>>()
+        var i = 0
+        while (i < tail.size) {
+            val current = tail[i]
+            if (current.role == AgentRole.ASSISTANT && !current.toolCalls.isNullOrEmpty()) {
+                val unit = mutableListOf(current)
+                i++
+                while (i < tail.size && tail[i].role == AgentRole.TOOL) {
+                    unit += tail[i++]
+                }
+                units += unit
+            } else {
+                units += listOf(current)
+                i++
+            }
+        }
+        require(prefix.size <= maxMessages) {
+            "Required child system/task history exceeds the message limit"
+        }
+        require(historyJsonUtf8Bytes(prefix) <= maxChars) {
+            "Required child system/task history exceeds the UTF-8 JSON byte budget"
+        }
+
+        val capacity = maxMessages - prefix.size
+        val selected = linkedSetOf<Int>()
+        units.forEachIndexed { index, unit ->
+            if (unit.any { message ->
+                    message.role == AgentRole.TOOL &&
+                        PROTECTED_RECOVERY_MARKERS.any { marker ->
+                            message.content?.contains(marker, ignoreCase = true) == true
+                        }
+                }
+            ) selected += index
+        }
+        require(selected.sumOf { units[it].size } <= capacity) {
+            "Required UNKNOWN/NOT_RUN recovery history exceeds the message limit"
+        }
+        val selectedRecovery = selected.sorted().flatMap { units[it] }
+        require(historyJsonUtf8Bytes(prefix + selectedRecovery) <= maxChars) {
+            "Required UNKNOWN/NOT_RUN recovery history exceeds the UTF-8 JSON byte budget"
+        }
+
+        for (index in units.indices.reversed()) {
+            if (selected.sumOf { units[it].size } >= capacity) break
+            if (index in selected) continue
+            val candidate = selected + index
+            if (candidate.sumOf { units[it].size } > capacity) continue
+            val candidateHistory = prefix + candidate.sorted().flatMap { units[it] }
+            if (historyJsonUtf8Bytes(candidateHistory) <= maxChars) selected += index
+        }
+        val ordered = selected.sorted().flatMap { units[it] }
+        return prefix + ordered
+    }
+
+    /** UTF-8 size of the serialized message array shape used by ChatMessage outbound maps. */
+    private fun historyJsonUtf8Bytes(messages: List<ChatMessage>): Int =
+        jsonUtf8Bytes(messages.map { it.toOpenAiMap() })
+
+    /** Count JSON bytes without org.json, whose Android unit-test implementation is a stub. */
+    private fun jsonUtf8Bytes(value: Any?): Int = when (value) {
+        null -> 4 // null
+        is Boolean -> if (value) 4 else 5
+        is Number -> value.toString().toByteArray(Charsets.UTF_8).size
+        is String -> jsonStringUtf8Bytes(value)
+        is Map<*, *> -> {
+            if (value.isEmpty()) 2 else 2 + value.entries.sumOf { (key, item) ->
+                jsonStringUtf8Bytes(key.toString()) + 1 + jsonUtf8Bytes(item) + 1
+            } - 1
+        }
+        is Iterable<*> -> if (value.none()) 2 else 2 + value.sumOf { jsonUtf8Bytes(it) } +
+            (value.count() - 1)
+        else -> error("Unsupported child history JSON value: ${value::class.java.name}")
+    }
+
+    private fun jsonStringUtf8Bytes(value: String): Int {
+        var bytes = 2 // opening and closing quotes
+        var index = 0
+        while (index < value.length) {
+            val codePoint = value.codePointAt(index)
+            bytes += when (codePoint) {
+                '"'.code, '\\'.code, '\b'.code, '\u000C'.code, '\n'.code, '\r'.code, '\t'.code -> 2
+                in 0..0x1f -> 6 // \\u00XX
+                in 0xD800..0xDFFF -> 6 // Preserve malformed UTF-16 as a JSON unicode escape.
+                in 0..0x7f -> 1
+                in 0..0x7ff -> 2
+                in 0..0xffff -> 3
+                else -> 4
+            }
+            index += Character.charCount(codePoint)
+        }
+        return bytes
     }
 }

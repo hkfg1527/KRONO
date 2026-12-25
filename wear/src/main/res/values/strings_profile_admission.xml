@@ -1,0 +1,25 @@
+<resources>
+    <string name="profile_admission_next_task_preview">Next-task preview</string>
+    <string name="profile_admission_scope_hint">This is a preview for the next new task. A running task keeps its own pinned snapshot.</string>
+    <string name="profile_admission_no_observation">No admission observation</string>
+    <string name="profile_admission_status">Admission</string>
+    <string name="profile_admission_status_unknown">Unknown</string>
+    <string name="profile_admission_reason">Reason</string>
+    <string name="profile_admission_model_budget">Effective model budget</string>
+    <string name="profile_admission_tool_budget">Effective tool budget</string>
+    <string name="profile_admission_parallel_tools">Parallel tools</string>
+    <string name="profile_admission_frontier_disabled">FRONTIER mechanisms are disabled for this preview.</string>
+    <string name="profile_admission_ready">Ready</string>
+    <string name="profile_admission_serialized">Serialized</string>
+    <string name="profile_admission_paused">Paused</string>
+    <string name="profile_admission_blocked">Blocked</string>
+    <string name="profile_admission_reason_none">None</string>
+    <string name="profile_admission_reason_low_memory">Low memory</string>
+    <string name="profile_admission_reason_insufficient_memory">Insufficient memory</string>
+    <string name="profile_admission_reason_insufficient_storage">Insufficient storage</string>
+    <string name="profile_admission_reason_thermal">Thermal protection</string>
+    <string name="profile_admission_reason_unknown">Resource state unknown</string>
+    <string name="profile_admission_reason_not_charging">Not charging</string>
+    <string name="profile_admission_reason_foreground_contention">Foreground contention</string>
+    <string name="profile_admission_reason_cancelled">Cancelled</string>
+</resources>

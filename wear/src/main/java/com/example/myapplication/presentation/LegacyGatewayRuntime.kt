@@ -7,6 +7,8 @@ import com.example.myapplication.agent.ChatSession
 import com.example.myapplication.agent.contract.ConversationBlock
 import com.example.myapplication.agent.contract.RiskAssessment
 import com.example.myapplication.agent.runtime.AgentRuntime
+import com.example.myapplication.agent.runtime.AgentRunIdentity
+import com.example.myapplication.agent.runtime.InvocationObservation
 import com.example.myapplication.agent.runtime.RuntimeController
 import com.example.myapplication.agent.session.SessionStore
 import kotlinx.coroutines.CompletableDeferred
@@ -159,6 +161,17 @@ private class LegacyGatewayBridge(val gateway: AgentGateway, private val scope: 
 
         override suspend fun send(prompt: String, existingBlocks: List<ConversationBlock>,
             imageDataUrls: List<String>, onStateUpdate: (AgentExecutionState) -> Unit) {
+            sendInternal(null, prompt, existingBlocks, imageDataUrls, onStateUpdate) {}
+        }
+
+        private suspend fun sendInternal(
+            identity: AgentRunIdentity?,
+            prompt: String,
+            existingBlocks: List<ConversationBlock>,
+            imageDataUrls: List<String>,
+            onStateUpdate: (AgentExecutionState) -> Unit,
+            onInvocationObservation: (InvocationObservation) -> Unit,
+        ) {
             io.withLock {
                 if (detached) return
                 val terminal = CompletableDeferred<Unit>()
@@ -167,11 +180,14 @@ private class LegacyGatewayBridge(val gateway: AgentGateway, private val scope: 
                 gateway.onReasoningEffortIgnored = onReasoningEffortIgnored
                 try {
                     gateway.loadSession(history)
-                    gateway.send(prompt, existingBlocks, imageDataUrls) { state ->
-                        onStateUpdate(state)
-                        onSnapshot()
-                        if (state.isFinished) terminal.complete(Unit)
-                    }
+                    val callback: (AgentExecutionState) -> Unit = { state ->
+                            onStateUpdate(state)
+                            onSnapshot()
+                            if (state.isFinished) terminal.complete(Unit)
+                        }
+                    if (identity == null) gateway.send(prompt, existingBlocks, imageDataUrls, callback)
+                    else gateway.send(identity, prompt, existingBlocks, imageDataUrls, callback,
+                        onInvocationObservation)
                     // Older gateways may return before their stream's last callback.
                     // Keep the kernel round live until that callback (or cancellation).
                     terminal.await()
@@ -182,6 +198,30 @@ private class LegacyGatewayBridge(val gateway: AgentGateway, private val scope: 
                 }
             }
         }
+
+        /**
+         * AgentRuntime now calls the identity/observer overload. Kotlin interface
+         * delegation would otherwise dispatch those overloads directly to the
+         * shared legacy gateway, bypassing this Slot's terminal fence and mutex.
+         * Route both forms through the Slot-owned adapter so the runtime keeps the
+         * task live until the legacy callback publishes its terminal state.
+         */
+        override suspend fun send(
+            identity: AgentRunIdentity,
+            prompt: String,
+            existingBlocks: List<ConversationBlock>,
+            imageDataUrls: List<String>,
+            onStateUpdate: (AgentExecutionState) -> Unit,
+        ) = sendInternal(identity, prompt, existingBlocks, imageDataUrls, onStateUpdate) {}
+
+        override suspend fun send(
+            identity: AgentRunIdentity,
+            prompt: String,
+            existingBlocks: List<ConversationBlock>,
+            imageDataUrls: List<String>,
+            onStateUpdate: (AgentExecutionState) -> Unit,
+            onInvocationObservation: (InvocationObservation) -> Unit,
+        ) = sendInternal(identity, prompt, existingBlocks, imageDataUrls, onStateUpdate, onInvocationObservation)
 
         override suspend fun compactNow(): Boolean = io.withLock {
             gateway.loadSession(history)

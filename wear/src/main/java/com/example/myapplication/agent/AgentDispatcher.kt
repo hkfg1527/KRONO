@@ -1,5 +1,7 @@
 package com.example.myapplication.agent
 
+import com.example.myapplication.agent.toolbox.DailyPages
+
 import com.example.myapplication.presentation.ErrorMessage
 
 import android.content.Context
@@ -17,6 +19,21 @@ import com.example.myapplication.agent.broker.ProfileModelTransport
 import com.example.myapplication.agent.broker.TaskModelAccess
 import com.example.myapplication.agent.broker.TaskModelOptIn
 import com.example.myapplication.agent.workspace.TaskWorkspaceContext
+import com.example.myapplication.agent.context.dispatch.DispatchContextProjection
+import com.example.myapplication.agent.context.dispatch.FolioEvidenceScanLimitException
+import com.example.myapplication.agent.context.dispatch.FolioEvidenceSelector
+import com.example.myapplication.agent.runtime.HarnessEvent
+import com.example.myapplication.agent.runtime.HarnessEventKind
+import com.example.myapplication.agent.runtime.HarnessEventLog
+import com.example.myapplication.agent.runtime.HarnessStopReason
+import com.example.myapplication.agent.runtime.HarnessToolOutcome
+import com.example.myapplication.agent.runtime.InvocationObservation
+import com.example.myapplication.agent.runtime.DurableHarnessEventRecorder
+import com.example.myapplication.agent.runtime.AgentRunIdentity
+import com.example.myapplication.agent.runtime.DelegationIdentity
+import com.example.myapplication.agent.runtime.ToolInvocationContextElement
+import com.example.myapplication.agent.profile.ExecutionProfileContext
+import com.example.myapplication.agent.profile.ProfileSnapshot
 import com.example.myapplication.agent.broker.ModelUpstream
 import com.example.myapplication.agent.broker.ReviewStatus
 import com.example.myapplication.agent.broker.withReviewReport
@@ -76,8 +93,15 @@ class AgentDispatcher internal constructor(
     private val TAG = "AgentDispatcher"
     private val memory = RuntimeDependencies.from(context).memory
 
+    /** Narrow, metadata-only lifecycle ledger for the top-level API loop. */
+    internal val harnessEventLog = HarnessEventLog()
+    /** Parent invocation IDs whose direct child tool was durably closed before dispatch. */
+    private val preDispatchCancelledDelegations = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     private val historyLock = Any()
     private val sessionGeneration = AtomicLong(0L)
+    /** Monotonic content revision guarded by [historyLock], stable across read-only model turns. */
+    private var historyRevision: Long = 0L
 
     /**
      * 会话系统提示词的装配闸门：记忆集合变了才重装（见 [SessionSystemPrompt]）。
@@ -105,7 +129,12 @@ class AgentDispatcher internal constructor(
     private inline fun mutateTurnHistory(turnGeneration: Long, block: () -> Unit): Boolean =
         synchronized(historyLock) {
             if (sessionGeneration.get() != turnGeneration) return@synchronized false
+            val previousSize = conversationHistory.size
+            val previousTail = conversationHistory.lastOrNull()
             block()
+            if (conversationHistory.size != previousSize || conversationHistory.lastOrNull() !== previousTail) {
+                historyRevision++
+            }
             true
         }
 
@@ -151,20 +180,82 @@ class AgentDispatcher internal constructor(
         synchronized(modelLifecycleLock) { activeModelAccess.getAndSet(null) }
 
     private class TaskBudgetElement(
-        val budget: TaskBudget, val shareMainModelCalls: Boolean
+        val budget: TaskBudget,
+        val shareMainModelCalls: Boolean,
+        // Main turns have a separate absolute deadline. Child admission keeps
+        // its existing first-child-start timing and reads TaskBudget.deadlineMs.
+        val shareMainModelTime: Boolean = false,
     ) : AbstractCoroutineContextElement(Key) {
         companion object Key : CoroutineContext.Key<TaskBudgetElement>
     }
 
-    private fun newTaskBudget(maxModelCalls: Int = preferences.modelCallBudget) = TaskBudget(
-        tools = TaskBudgetCounter(preferences.maxAgentSteps),
-        subModelCalls = ModelCallBudget(maxModelCalls, preferences.modelRepeatLimit),
+    private class RunIdentityElement(val identity: AgentRunIdentity) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<RunIdentityElement>
+    }
+
+    /** Durable Harness sink for nested-agent tool calls, scoped to one task. */
+    private fun interface HarnessToolRecorder {
+        fun record(
+            kind: HarnessEventKind,
+            toolName: String,
+            outcome: HarnessToolOutcome?,
+            invocationId: String,
+            delegation: DelegationIdentity?,
+        )
+
+        operator fun invoke(
+            kind: HarnessEventKind,
+            toolName: String,
+            outcome: HarnessToolOutcome?,
+            invocationId: String,
+        ) = record(kind, toolName, outcome, invocationId, null)
+
+        operator fun invoke(
+            kind: HarnessEventKind,
+            toolName: String,
+            outcome: HarnessToolOutcome?,
+            invocationId: String,
+            delegation: DelegationIdentity?,
+        ) = record(kind, toolName, outcome, invocationId, delegation)
+    }
+
+    private class HarnessToolRecorderElement(
+        val record: HarnessToolRecorder,
+    ) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<HarnessToolRecorderElement>
+    }
+
+    private fun newTaskBudget(
+        maxModelCalls: Int = preferences.modelCallBudget,
+        profileSnapshot: ProfileSnapshot? = null,
+    ) = TaskBudget(
+        tools = TaskBudgetCounter(
+            minOf(preferences.maxAgentSteps, profileSnapshot?.maxToolAttempts ?: preferences.maxAgentSteps),
+            minLimit = 0,
+        ),
+        subModelCalls = ModelCallBudget(
+            minOf(maxModelCalls, profileSnapshot?.maxModelAttempts ?: maxModelCalls),
+            preferences.modelRepeatLimit,
+            minLimit = 0,
+        ),
         modelRunTimeoutSeconds = preferences.modelRunTimeoutSeconds,
         clockMs = android.os.SystemClock::elapsedRealtime
     )
 
     private suspend fun sharedMainModelBudget(): TaskBudget? =
         coroutineContext[TaskBudgetElement]?.takeIf { it.shareMainModelCalls }?.budget
+
+    private suspend fun parallelToolCallsAllowed(): Boolean =
+        preferences.parallelToolCalls &&
+            (coroutineContext[ExecutionProfileContext]?.snapshot?.maxParallelTools
+                ?: ProfileSnapshot.MAX_TOOL_CONCURRENCY) > 1
+
+    private suspend fun mainModelRemainingMs(): Int =
+        coroutineContext[TaskBudgetElement]
+            ?.takeIf { it.shareMainModelTime }
+            ?.budget
+            ?.requireMainModelTime()
+            ?: Int.MAX_VALUE
 
     private fun configuredModelAccess(optIn: TaskModelOptIn, budget: TaskBudget,
         onDispatched: () -> Unit = {},
@@ -196,13 +287,33 @@ class AgentDispatcher internal constructor(
         )
     }
 
-    private fun newSubAgentRunner(taskBudget: TaskBudget): SubAgentRunner {
+    private suspend fun newSubAgentRunner(
+        taskBudget: TaskBudget,
+        runIdentity: AgentRunIdentity,
+        parentInvocationId: String? = null,
+    ): SubAgentRunner {
         taskBudget.remainingModelMs() // arm the shared absolute clock at child admission
         val availableTools = { toolRegistry.getToolDefinitions() }
+        val recordToolHarness = coroutineContext[HarnessToolRecorderElement]?.record
+        val delegationIdentity = parentInvocationId?.let {
+            DelegationIdentity.create(runIdentity.runId, it)
+        }
+        var subAgentTurnOrdinal = 0
+        var subAgentCallOrdinal = 0
         return SubAgentRunner(
-            requestTurn = { history, tools -> requestSubAgentTurn(history, tools, taskBudget) },
+            requestTurn = { history, tools ->
+                subAgentTurnOrdinal += 1
+                subAgentCallOrdinal = 0
+                requestSubAgentTurn(history, tools, taskBudget)
+            },
             clock = taskBudget.clockMs,
-            executeTool = { call -> executeSubAgentTool(call, taskBudget) },
+            executeTool = { call ->
+                val callOrdinal = subAgentCallOrdinal++
+                executeSubAgentTool(
+                    call, taskBudget, runIdentity, subAgentTurnOrdinal, callOrdinal,
+                    recordToolHarness, delegationIdentity,
+                )
+            },
             availableTools = { toolRegistry.activeDefinitions(baseDefinitions = availableTools()) },
             isCancelled = { isCancelled },
             idleSpinStopAfter = preferences.subagentIdleSpinLimit,
@@ -237,17 +348,24 @@ class AgentDispatcher internal constructor(
         // 记忆仓储同一个实例交给工具层：remember_fact 写的就是下面系统头读到的那份
         toolRegistry.bindMemory(memory)
         // run_subagent 的执行体要用网络层 + 工具执行层，只有调度器具备：把嵌套循环接到工具层上
-        toolRegistry.bindSubAgentRunner { task, focus, parentDepth ->
+        val bindSubAgent: suspend (String, String?, Int, String?) -> JSONObject = { task, focus, parentDepth, parentInvocationId ->
             // 直接从注册表发起的独立任务也要限制工具与模型请求。
-            val taskBudget = coroutineContext[TaskBudgetElement]?.budget ?: newTaskBudget()
+            val profileSnapshot = coroutineContext[ExecutionProfileContext]?.snapshot
+            val taskBudget = coroutineContext[TaskBudgetElement]?.budget
+                ?: newTaskBudget(profileSnapshot = profileSnapshot)
             val systemPrompt = buildSubAgentSystemPrompt()
-            newSubAgentRunner(taskBudget).run(
+            newSubAgentRunner(
+                taskBudget,
+                coroutineContext[RunIdentityElement]?.identity ?: AgentRunIdentity.create(ownerEpoch = 0L),
+                parentInvocationId,
+            ).run(
                 parentDepth = parentDepth,
                 systemPrompt = systemPrompt,
                 task = task,
                 focus = focus
             ).toJson()
         }
+        toolRegistry.bindSubAgentRunnerWithIdentity(bindSubAgent)
         initSystemMessage()
     }
 
@@ -318,6 +436,7 @@ class AgentDispatcher internal constructor(
             sessionGeneration.incrementAndGet()
             conversationHistory.clear()
             sessionPrompt.sync(conversationHistory, force = true)
+            historyRevision++
         }
     }
 
@@ -329,7 +448,11 @@ class AgentDispatcher internal constructor(
      * [SessionSystemPrompt.sync] 直接返回 false，不做任何字符串拼装。
      */
     private fun syncSystemMessageWithMemory() {
-        if (withHistoryLock { sessionPrompt.sync(conversationHistory) }) {
+        if (withHistoryLock {
+                sessionPrompt.sync(conversationHistory).also { changed ->
+                    if (changed) historyRevision++
+                }
+            }) {
             Log.i(TAG, "长期记忆已变化，重建系统提示词")
         }
     }
@@ -359,6 +482,7 @@ class AgentDispatcher internal constructor(
                 conversationHistory.addAll(history)
                 sessionPrompt.invalidate()
             }
+            historyRevision++
         }
     }
 
@@ -374,21 +498,90 @@ class AgentDispatcher internal constructor(
         prompt = prompt,
         existingBlocks = existingBlocks,
         imageDataUrls = emptyList(),
+        onStateUpdate = onStateUpdate,
+    )
+
+    /** Compatibility overload retained for callers that pass image data positionally. */
+    suspend fun executeUserPrompt(
+        prompt: String,
+        existingBlocks: List<ConversationBlock> = emptyList(),
+        imageDataUrls: List<String>,
+        onStateUpdate: (AgentExecutionState) -> Unit,
+    ) = executeUserPrompt(
+        prompt = prompt,
+        existingBlocks = existingBlocks,
+        imageDataUrls = imageDataUrls,
+        runIdentity = null,
         onStateUpdate = onStateUpdate
+    )
+
+    /** Identity-aware overload for runs that do not include image attachments. */
+    suspend fun executeUserPrompt(
+        prompt: String,
+        existingBlocks: List<ConversationBlock> = emptyList(),
+        runIdentity: AgentRunIdentity,
+        onStateUpdate: (AgentExecutionState) -> Unit,
+    ) = executeUserPrompt(
+        prompt = prompt,
+        existingBlocks = existingBlocks,
+        imageDataUrls = emptyList(),
+        runIdentity = runIdentity,
+        onStateUpdate = onStateUpdate,
+        invocationObserver = {},
+    )
+
+    /** Observer-aware identity overload; kept separate so old trailing-lambda calls remain source compatible. */
+    suspend fun executeUserPrompt(
+        prompt: String,
+        existingBlocks: List<ConversationBlock> = emptyList(),
+        runIdentity: AgentRunIdentity,
+        onStateUpdate: (AgentExecutionState) -> Unit,
+        invocationObserver: (InvocationObservation) -> Unit,
+    ) = executeUserPrompt(
+        prompt = prompt,
+        existingBlocks = existingBlocks,
+        imageDataUrls = emptyList(),
+        runIdentity = runIdentity,
+        onStateUpdate = onStateUpdate,
+        invocationObserver = invocationObserver,
     )
 
     suspend fun executeUserPrompt(
         prompt: String,
         existingBlocks: List<ConversationBlock> = emptyList(),
-        imageDataUrls: List<String> = emptyList(),
-        onStateUpdate: (AgentExecutionState) -> Unit
+        imageDataUrls: List<String>,
+        runIdentity: AgentRunIdentity?,
+        onStateUpdate: (AgentExecutionState) -> Unit,
+        invocationObserver: (InvocationObservation) -> Unit = {},
     ) = withContext(Dispatchers.IO) {
         isCancelled = false
+        val identity = runIdentity ?: AgentRunIdentity.create(ownerEpoch = 0L)
+        val harnessTaskId = identity.requestId
+        // HarnessEventLog keeps a process-local cursor across runs. Start a recorder at the
+        // current ring cursor so its contiguous-source contract remains valid while the durable
+        // store scopes identities by runId.
+        val harnessEventRecorder = RuntimeDependencies.from(context)
+            .createHarnessEventRecorder(harnessEventLog.checkpoint().nextCursor)
+        var terminalEvent: HarnessEvent? = null
+        fun harness(kind: HarnessEventKind, reason: HarnessStopReason? = null, code: String? = null) {
+            // Tool names and model-derived labels are untrusted. Keep the event ledger
+            // metadata-only and satisfy its bounded detail-code contract without ever
+            // allowing arbitrary model text to abort the execution loop.
+            val safeCode = code?.takeIf { HARNESS_DETAIL_CODE.matches(it) } ?: code?.let { "invalid_code" }
+            val event = harnessEventLog.append(harnessTaskId, kind, reason, safeCode,
+                runId = identity.runId, ownerEpoch = identity.ownerEpoch)
+            harnessEventRecorder.record(event)
+            if (kind == HarnessEventKind.TASK_STOPPED || kind == HarnessEventKind.TASK_FAILED) {
+                terminalEvent = event
+            }
+        }
+        harness(HarnessEventKind.TASK_STARTED)
         val attachedCount = imageDataUrls.size
         val initialBlocks = existingBlocks.toMutableList().apply {
             add(
                 ConversationBlock.Text(
-                    id = UUID.randomUUID().toString(),
+                    // The durable user turn and its terminal checkpoint share one opaque ID.
+                    id = harnessTaskId,
                     content = prompt,
                     isUser = true,
                     imageCount = attachedCount
@@ -421,16 +614,35 @@ class AgentDispatcher internal constructor(
                 errorMessage = attachmentError,
                 conversationBlocks = initialBlocks + errorBlock
             )
-            onStateUpdate(state)
+            harness(HarnessEventKind.TASK_FAILED, HarnessStopReason.ERROR, "invalid_image_attachment")
+            onStateUpdate(state.copy(terminalEvent = terminalEvent))
             return@withContext
         }
 
         val optIn = coroutineContext[TaskModelOptIn]
         if (optIn != null) {
-            when {
-                optIn.loopback -> onStateUpdate(controlledTaskResult(state, CONTROLLED_TASK_UNAVAILABLE, failed = true))
-                optIn.localReview != null -> executeOwnerReview(prompt, optIn, state, onStateUpdate)
-                else -> executeControlledTask(optIn, state, onStateUpdate)
+            val controlledUpdate: (AgentExecutionState) -> Unit = { update ->
+                if (update.isFinished && terminalEvent == null) {
+                    val failed = update.errorMessage != null
+                    harness(
+                        if (failed) HarnessEventKind.TASK_FAILED else HarnessEventKind.TASK_STOPPED,
+                        if (failed) HarnessStopReason.ERROR else HarnessStopReason.COMPLETED,
+                        if (failed) "controlled_task_failed" else "controlled_task_completed",
+                    )
+                }
+                onStateUpdate(if (update.isFinished) update.copy(terminalEvent = terminalEvent) else update)
+            }
+            try {
+                when {
+                    optIn.loopback -> controlledUpdate(
+                        controlledTaskResult(state, CONTROLLED_TASK_UNAVAILABLE, failed = true),
+                    )
+                    optIn.localReview != null -> executeOwnerReview(prompt, optIn, state, controlledUpdate)
+                    else -> executeControlledTask(optIn, state, controlledUpdate)
+                }
+            } catch (cancelled: CancellationException) {
+                harness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.CANCELLED, "cancelled")
+                throw cancelled
             }
             return@withContext
         }
@@ -445,7 +657,8 @@ class AgentDispatcher internal constructor(
                 errorMessage = "未配置 API Key",
                 conversationBlocks = initialBlocks + errorBlock
             )
-            onStateUpdate(state)
+            harness(HarnessEventKind.TASK_FAILED, HarnessStopReason.ERROR, "missing_api_key")
+            onStateUpdate(state.copy(terminalEvent = terminalEvent))
             return@withContext
         }
 
@@ -459,6 +672,7 @@ class AgentDispatcher internal constructor(
                 imageCount = attachedCount
             )
             conversationHistory.add(msg)
+            historyRevision++
             Triple(gen, idx, msg)
         }
 
@@ -467,15 +681,65 @@ class AgentDispatcher internal constructor(
         // 切模型 / 忘掉清单则在第一次请求之前生效，于是本任务的第一个请求就用新模型。
         gestureRuntime.applyDrained(GestureRequestQueue.drain())
 
-        val taskBudget = newTaskBudget()
-        withContext(TaskBudgetElement(taskBudget, shareMainModelCalls = false)) {
+        val profileSnapshot = coroutineContext[ExecutionProfileContext]?.snapshot
+        val taskBudget = newTaskBudget(profileSnapshot = profileSnapshot)
+        // 主模型、重试、风险旁白和子代理必须共用同一个物理调用额度；否则
+        // modelCallBudget 只限制子代理，普通多轮主循环仍可无限开新连接。
+        val recordDurableToolHarness = HarnessToolRecorder { kind, toolName, outcome, invocationId, delegation ->
+                val safeCode = toolName.takeIf { HARNESS_DETAIL_CODE.matches(it) } ?: "invalid_code"
+                val event = harnessEventLog.append(
+                    taskId = harnessTaskId,
+                    kind = kind,
+                    detailCode = safeCode,
+                    toolOutcome = outcome,
+                    invocationId = invocationId,
+                    runId = identity.runId,
+                    ownerEpoch = identity.ownerEpoch,
+                    delegationId = delegation?.delegationId,
+                    parentInvocationId = delegation?.parentInvocationId,
+                )
+                val storedHarnessEvent = harnessEventRecorder.record(event)
+                val receiptCursor = if (kind == HarnessEventKind.TOOL_RESULT_RECORDED) {
+                    RuntimeDependencies.from(context).auditLogStore
+                        .findToolInvocation(identity.runId, invocationId)
+                        .getOrNull()
+                        ?.receipt
+                        ?.receiptCursor
+                } else null
+                invocationObserver(
+                    InvocationObservation(
+                        runId = identity.runId,
+                        requestId = identity.requestId,
+                        ownerEpoch = identity.ownerEpoch,
+                        invocationId = invocationId,
+                        toolName = toolName,
+                        phase = if (kind == HarnessEventKind.TOOL_REQUESTED) {
+                            InvocationObservation.Phase.REQUESTED
+                        } else {
+                            InvocationObservation.Phase.RESULT_RECORDED
+                        },
+                        outcome = outcome,
+                        harnessStoreCursor = storedHarnessEvent.cursor,
+                        receiptCursor = receiptCursor,
+                    ),
+                )
+            }
+        withContext(
+            TaskBudgetElement(taskBudget, shareMainModelCalls = true, shareMainModelTime = true) +
+                RunIdentityElement(identity) + HarnessToolRecorderElement(recordDurableToolHarness)
+        ) {
             executeInterleavedApiLoop(
                 initialState = state,
                 turnGeneration = turnGeneration,
                 userTurnIndex = userTurnIndex,
                 pendingUserMessage = pendingUserMessage,
                 taskBudget = taskBudget,
-                onStateUpdate = onStateUpdate
+                runIdentity = identity,
+                recordHarness = ::harness,
+                recordToolHarness = recordDurableToolHarness,
+                onStateUpdate = { update ->
+                    onStateUpdate(if (update.isFinished) update.copy(terminalEvent = terminalEvent) else update)
+                }
             )
         }
     }
@@ -495,7 +759,7 @@ class AgentDispatcher internal constructor(
             onStateUpdate(controlledTaskResult(state, CONTROLLED_TASK_UNAVAILABLE, failed = true))
             return
         }
-        val budget = newTaskBudget()
+        val budget = newTaskBudget(profileSnapshot = coroutineContext[ExecutionProfileContext]?.snapshot)
         var access: TaskModelAccess? = null
         val finished = try {
             val created = configuredModelAccess(optIn, budget)
@@ -547,7 +811,11 @@ class AgentDispatcher internal constructor(
     ) {
         val review = checkNotNull(optIn.localReview)
         val progress = checkNotNull(optIn.reviewProgress)
-        val budget = newTaskBudget(minOf(preferences.modelCallBudget, review.maxCalls))
+        val profileSnapshot = coroutineContext[ExecutionProfileContext]?.snapshot
+        val budget = newTaskBudget(
+            minOf(preferences.modelCallBudget, review.maxCalls),
+            profileSnapshot = profileSnapshot,
+        )
         var access: TaskModelAccess? = null
         fun emit(block: ConversationBlock.Text, failed: Boolean = false) {
             val done = !block.isStreaming
@@ -611,6 +879,9 @@ class AgentDispatcher internal constructor(
         userTurnIndex: Int,
         pendingUserMessage: ChatMessage,
         taskBudget: TaskBudget,
+        runIdentity: AgentRunIdentity,
+        recordHarness: (HarnessEventKind, HarnessStopReason?, String?) -> Unit,
+        recordToolHarness: HarnessToolRecorder,
         onStateUpdate: (AgentExecutionState) -> Unit
     ) {
         var currentState = initialState
@@ -622,8 +893,14 @@ class AgentDispatcher internal constructor(
             if (summary == null) onStateUpdate(receiptState)
             else onStateUpdate(receiptState.copy(
                 errorMessage = state.errorMessage ?: "有工具未完成或结果未确认",
-                conversationBlocks = state.conversationBlocks +
-                    ConversationBlock.Text("tool-receipts:$turnGeneration", summary),
+                // Keep the durable receipt summary adjacent to the tool turn,
+                // while preserving the terminal assistant explanation as the
+                // last conversational block. Appending the summary after a
+                // stop explanation made the UI and callers mistake the status
+                // card for the final answer.
+                conversationBlocks = listOf(
+                    ConversationBlock.Text("tool-receipts:$turnGeneration", summary)
+                ) + state.conversationBlocks,
             ))
         }
         // 轮数由步数预算硬熔断闸门与取消 / 无工具 / 异常 / 空转检测共同收敛
@@ -632,11 +909,32 @@ class AgentDispatcher internal constructor(
         var energyHintInjected = false
         var spinNudgeSignature: String? = null
         val spinDetector = IdleSpinDetector(preferences.idleSpinStopAfter)
+        fun recordNotRunInvocations(calls: List<ToolCall>, firstCallOrdinal: Int = 0) {
+            calls.forEachIndexed { index, pendingCall ->
+                val invocationId = durableInvocationId(
+                    runIdentity,
+                    turn,
+                    firstCallOrdinal + index,
+                    pendingCall,
+                )
+                recordToolHarness(HarnessEventKind.TOOL_REQUESTED, pendingCall.name, null, invocationId)
+                recordToolHarness(
+                    HarnessEventKind.TOOL_RESULT_RECORDED,
+                    pendingCall.name,
+                    HarnessToolOutcome.NOT_RUN,
+                    invocationId,
+                )
+                receipts.record(pendingCall.name, ToolTurnReceipts.Outcome.NOT_RUN)
+            }
+        }
 
         while (!isCancelled && sessionGeneration.get() == turnGeneration) {
-            val maxSteps = StepBudgetGate.clampMaxSteps(preferences.maxAgentSteps)
-            if (StepBudgetGate.check(turn, maxSteps) == StepBudgetDecision.HALT) {
-                val haltText = StepBudgetGate.haltMessage(turn, maxSteps)
+            val profileToolLimit = coroutineContext[ExecutionProfileContext]?.snapshot?.maxToolAttempts
+            val configuredMaxSteps = minOf(preferences.maxAgentSteps, profileToolLimit ?: preferences.maxAgentSteps)
+            val maxSteps = configuredMaxSteps.coerceAtLeast(0)
+            if (maxSteps == 0 || StepBudgetGate.check(turn, maxSteps) == StepBudgetDecision.HALT) {
+                recordHarness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.BUDGET_EXHAUSTED, StepBudgetGate.ERROR_TOOL_BUDGET_EXCEEDED)
+                val haltText = if (maxSteps == 0) "已达到最大步数限制 (0/0)" else StepBudgetGate.haltMessage(turn, maxSteps)
                 Log.w(TAG, haltText)
                 blocks.add(ConversationBlock.Text(id = UUID.randomUUID().toString(), content = haltText))
                 mutateTurnHistory(turnGeneration) {
@@ -654,11 +952,14 @@ class AgentDispatcher internal constructor(
 
             turn += 1
 
+            recordHarness(HarnessEventKind.MODEL_TURN_STARTED, null, "turn_$turn")
+
             currentState = currentState.copy(isThinking = true)
             publish(currentState)
 
             val turnResult = streamChatCompletions(
                 blocks = blocks,
+                runIdentity = runIdentity,
                 currentStateProvider = { currentState },
                 onStateUpdate = { newState ->
                     currentState = newState
@@ -683,6 +984,7 @@ class AgentDispatcher internal constructor(
 
                 val ex = turnResult.exceptionOrNull()
                 if (isCancelled || ex is CancellationException) {
+                    recordHarness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.CANCELLED, "model_cancelled")
                     currentState = currentState.copy(
                         isThinking = false,
                         isExecutingTool = false,
@@ -692,6 +994,7 @@ class AgentDispatcher internal constructor(
                     return
                 }
                 val err = ex?.message ?: "网络通信异常"
+                recordHarness(HarnessEventKind.TASK_FAILED, HarnessStopReason.ERROR, "model_request_failed")
                 Log.e(TAG, "API 调用失败 (第 $turn 轮): $err")
                 // 只说人话：err 里是 provider 的原始 JSON，绝不进气泡（映射规则见 ErrorMessage）
                 val errorBlock = ConversationBlock.Text(
@@ -742,6 +1045,8 @@ class AgentDispatcher internal constructor(
                 }
 
                 if (spin == IdleSpinDecision.STOP) {
+                    recordNotRunInvocations(currentCalls)
+                    recordHarness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.DUPLICATE_SPIN, "duplicate_spin")
                     Log.w(
                         TAG,
                         "空转收口：同一份调用连续重复 " + preferences.idleSpinStopAfter + " 次"
@@ -770,14 +1075,17 @@ class AgentDispatcher internal constructor(
                 // 遍历执行工具
                 var budgetExhausted = false
                 var budgetHaltText: String? = null
-                for (call in currentCalls) {
+                for ((callIndex, call) in currentCalls.withIndex()) {
                     // 手势 / 侧键绑定的整批动作在这里落地：drain 是取走语义，同一批每个动作只执行一次，
                     // 于是长按停止不会连带把下一个任务在开头就打断；切模型 / 忘掉清单也在这里真正执行，
                     // 否则按键只是把动作投进一个没人消费的队列（假开关）。先执行其余动作、再判终止，
                     // 理由见 GestureRuntime.applyDrained。
                     val gestures = gestureRuntime.applyDrained(GestureRequestQueue.drain())
                     if (isCancelled || gestures.stopTurn || sessionGeneration.get() != turnGeneration) {
-                        handleCancelledTools(currentCalls, turnGeneration)
+                        val pendingCalls = currentCalls.drop(callIndex)
+                        recordNotRunInvocations(pendingCalls, firstCallOrdinal = callIndex)
+                        recordHarness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.CANCELLED, "tool_cancelled")
+                        handleCancelledTools(pendingCalls, turnGeneration)
                         currentState = currentState.copy(
                             isThinking = false,
                             isExecutingTool = false,
@@ -787,16 +1095,23 @@ class AgentDispatcher internal constructor(
                         return
                     }
 
+                    val invocationId = durableInvocationId(runIdentity, turn, callIndex, call)
+                    recordToolHarness(HarnessEventKind.TOOL_REQUESTED, call.name, null, invocationId)
                     val duplicate = taskBudget.toolDispatch.claim(call,
                         ambiguousId = call.id in normalizedCalls.conflictingIds,
                         syntheticId = modelTurn.syntheticToolIds)
                     if (duplicate != null) {
+                        recordHarness(HarnessEventKind.TOOL_REQUESTED, null, "duplicate_call")
+                        recordToolHarness(
+                            HarnessEventKind.TOOL_RESULT_RECORDED,
+                            call.name,
+                            HarnessToolOutcome.DECLINED,
+                            invocationId,
+                        )
                         receipts.record(call.name, ToolTurnReceipts.Outcome.DECLINED)
                         toolRegistry.recordDenial(call)
                         mutateTurnHistory(turnGeneration) {
-                            conversationHistory.add(ChatMessage(role = AgentRole.TOOL,
-                                content = ToolDispatchLedger.refusal(duplicate), toolCallId = call.id,
-                                name = call.name, toolError = true))
+                            conversationHistory.add(call.notExecuted(ToolDispatchLedger.refusal(duplicate)))
                         }
                         continue
                     }
@@ -817,6 +1132,12 @@ class AgentDispatcher internal constructor(
                     // A. 致命黑名单硬拦截：只对普通工具生效。
                     // 特权 shell 工具的危险命令一律走审批页——命令原文要给人看见并当场决定，不能被静默拦死。
                     if (!forcedApproval && risk.isHardBlocked) {
+                        recordToolHarness(
+                            HarnessEventKind.TOOL_RESULT_RECORDED,
+                            call.name,
+                            HarnessToolOutcome.DECLINED,
+                            invocationId,
+                        )
                         receipts.record(call.name, ToolTurnReceipts.Outcome.DECLINED)
                         toolRegistry.recordDenial(call)
                         val blockedMsg = "致命指令已被安全护栏拦截：${risk.riskSummary}"
@@ -829,9 +1150,7 @@ class AgentDispatcher internal constructor(
                         )
                         blocks.add(toolBlock)
                         mutateTurnHistory(turnGeneration) {
-                            conversationHistory.add(
-                                ChatMessage(role = AgentRole.TOOL, content = blockedMsg, toolCallId = call.id, name = call.name)
-                            )
+                            conversationHistory.add(call.notExecuted(blockedMsg))
                         }
                         currentState = currentState.copy(conversationBlocks = blocks.toList())
                         publish(currentState)
@@ -847,6 +1166,12 @@ class AgentDispatcher internal constructor(
                         SandboxGate.blockMessage(preferences.sandboxLevel, ShellPolicy.dangerOf(command))
                     }
                     if (sandboxBlock != null) {
+                        recordToolHarness(
+                            HarnessEventKind.TOOL_RESULT_RECORDED,
+                            call.name,
+                            HarnessToolOutcome.DECLINED,
+                            invocationId,
+                        )
                         receipts.record(call.name, ToolTurnReceipts.Outcome.DECLINED)
                         toolRegistry.recordDenial(call)
                         val blockBlock = ConversationBlock.ToolCall(
@@ -858,9 +1183,7 @@ class AgentDispatcher internal constructor(
                         )
                         blocks.add(blockBlock)
                         mutateTurnHistory(turnGeneration) {
-                            conversationHistory.add(
-                                ChatMessage(role = AgentRole.TOOL, content = sandboxBlock, toolCallId = call.id, name = call.name)
-                            )
+                            conversationHistory.add(call.notExecuted(sandboxBlock))
                         }
                         currentState = currentState.copy(conversationBlocks = blocks.toList())
                         publish(currentState)
@@ -869,7 +1192,18 @@ class AgentDispatcher internal constructor(
 
                     val preparedPolicy = toolRegistry.preparedToolPolicy(call)
                     val toolRule = ToolPermissionRule.valueOf(preparedPolicy.rule)
+                    // A durable intent must exist before an approval surface is shown. The
+                    // permit is consumed exactly once by the identity-aware execution path;
+                    // it binds this call to the current run/request/owner epoch and prevents a
+                    // process restart or duplicate model turn from replaying the side effect.
+                    var durablePermit: PreparedToolInvocationPermit? = null
                     if (toolRule == ToolPermissionRule.DENY) {
+                        recordToolHarness(
+                            HarnessEventKind.TOOL_RESULT_RECORDED,
+                            call.name,
+                            HarnessToolOutcome.DECLINED,
+                            invocationId,
+                        )
                         receipts.record(call.name, ToolTurnReceipts.Outcome.DECLINED)
                         toolRegistry.recordDenial(call)
                         val denyMsg = "工具 [${call.name}] 已被权限规则拒绝"
@@ -882,9 +1216,7 @@ class AgentDispatcher internal constructor(
                         )
                         blocks.add(denyBlock)
                         mutateTurnHistory(turnGeneration) {
-                            conversationHistory.add(
-                                ChatMessage(role = AgentRole.TOOL, content = denyMsg, toolCallId = call.id, name = call.name)
-                            )
+                            conversationHistory.add(call.notExecuted(denyMsg))
                         }
                         currentState = currentState.copy(conversationBlocks = blocks.toList())
                         publish(currentState)
@@ -892,6 +1224,13 @@ class AgentDispatcher internal constructor(
                     }
 
                     if (budgetExhausted || taskBudget.tools.isExhausted) {
+                        recordHarness(HarnessEventKind.TOOL_REQUESTED, null, StepBudgetGate.ERROR_TOOL_BUDGET_EXCEEDED)
+                        recordToolHarness(
+                            HarnessEventKind.TOOL_RESULT_RECORDED,
+                            call.name,
+                            HarnessToolOutcome.NOT_RUN,
+                            invocationId,
+                        )
                         receipts.record(call.name, ToolTurnReceipts.Outcome.NOT_RUN)
                         val haltMsg = StepBudgetGate.haltMessage(taskBudget.tools.used, taskBudget.tools.limit)
                         budgetExhausted = true
@@ -906,9 +1245,7 @@ class AgentDispatcher internal constructor(
                         )
                         blocks.add(budgetBlock)
                         mutateTurnHistory(turnGeneration) {
-                            conversationHistory.add(
-                                ChatMessage(role = AgentRole.TOOL, content = budgetJson, toolCallId = call.id, name = call.name)
-                            )
+                            conversationHistory.add(call.notExecuted(budgetJson))
                         }
                         currentState = currentState.copy(conversationBlocks = blocks.toList())
                         publish(currentState)
@@ -1005,19 +1342,143 @@ class AgentDispatcher internal constructor(
                     }
 
                     if (gate == ApprovalGate.Decision.REQUIRE_APPROVAL) {
+                        val preparation = toolRegistry.prepareToolInvocation(
+                            call = call,
+                            prepared = preparedPolicy,
+                            runIdentity = runIdentity,
+                            invocationId = invocationId,
+                            approvalRef = invocationId,
+                        )
+                        if (preparation is ToolInvocationPreparation.Ready) {
+                            durablePermit = preparation.permit
+                        } else {
+                            val failure = when (preparation) {
+                                ToolInvocationPreparation.Unresolved -> "tool_result_unknown"
+                                ToolInvocationPreparation.JournalUnavailable -> "tool_execution_journal_unavailable"
+                                ToolInvocationPreparation.Conflict -> "tool_invocation_conflict"
+                                is ToolInvocationPreparation.PreviouslyRecorded ->
+                                    if (preparation.state.receipt?.outcome == ToolInvocationOutcome.UNKNOWN) {
+                                        // An earlier UNKNOWN terminal receipt is still recovery
+                                        // evidence. Preserve it instead of relabeling the call as
+                                        // a clean NOT_RUN duplicate.
+                                        "tool_result_unknown"
+                                    } else {
+                                        "tool_invocation_already_recorded"
+                                    }
+                                is ToolInvocationPreparation.Rejected -> preparation.errorType
+                                else -> "tool_execution_journal_unavailable"
+                            }
+                            recordToolHarness(
+                                HarnessEventKind.TOOL_RESULT_RECORDED,
+                                call.name,
+                                if (failure == "tool_result_unknown") HarnessToolOutcome.UNKNOWN else HarnessToolOutcome.NOT_RUN,
+                                invocationId,
+                            )
+                            receipts.record(
+                                call.name,
+                                if (failure == "tool_result_unknown") ToolTurnReceipts.Outcome.UNKNOWN
+                                else ToolTurnReceipts.Outcome.NOT_RUN,
+                            )
+                            mutateTurnHistory(turnGeneration) {
+                                conversationHistory.add(call.notExecuted(
+                                    JSONObject().put("status", "error").put("error_type", failure)
+                                        .put("message", "持久执行意图未准备完成，工具没有执行。").toString()
+                                ))
+                            }
+                            continue
+                        }
                         // 触发审批态与红瀑光相变
+                        val approvalRisk = approvalDetails(call, evaluatedRisk)
                         currentState = currentState.copy(
                             approvalVisualState = ApprovalVisualState.PENDING_CASCADE,
-                            pendingRiskAssessment = evaluatedRisk
+                            pendingRiskAssessment = approvalRisk
                         )
                         publish(currentState)
                         // 审批回调缺失时**一律拒绝**：曾经默认放行（?: true），而 ChatViewModel
                         // 在 onCleared 里会把它置空 —— 于是 ViewModel 被回收的瞬间，
                         // 正在排队的审批点直接自动通过，含破坏性命令。安全闸门的默认值必须是"关"。
-                        val allowed = onRequireConfirmation?.invoke(call.name, actionDesc,
-                            approvalDetails(call, evaluatedRisk)) ?: false
+                        val allowed = try {
+                            onRequireConfirmation?.invoke(call.name, actionDesc, approvalRisk) ?: false
+                        } catch (cancelled: CancellationException) {
+                            // Cancellation can arrive while the approval surface is awaiting a
+                            // decision. Close the currently requested invocation before letting
+                            // structured cancellation escape; otherwise the audit ledger has a
+                            // TOOL_REQUESTED without a terminal receipt.
+                            val durableClosed = durablePermit?.let {
+                                toolRegistry.completePreparedToolInvocation(
+                                    it,
+                                    ToolInvocationOutcome.NOT_RUN,
+                                    "approval-cancelled",
+                                )
+                            } ?: true
+                            val cancellationOutcome = if (durableClosed) {
+                                HarnessToolOutcome.NOT_RUN
+                            } else {
+                                HarnessToolOutcome.UNKNOWN
+                            }
+                            val cancellationReceiptOutcome = if (durableClosed) {
+                                ToolTurnReceipts.Outcome.NOT_RUN
+                            } else {
+                                ToolTurnReceipts.Outcome.UNKNOWN
+                            }
+                            recordToolHarness(
+                                HarnessEventKind.TOOL_RESULT_RECORDED,
+                                call.name,
+                                cancellationOutcome,
+                                invocationId,
+                            )
+                            receipts.record(call.name, cancellationReceiptOutcome)
+                            if (!durableClosed) {
+                                recordHarness(
+                                    HarnessEventKind.TASK_FAILED,
+                                    HarnessStopReason.RECOVERY_REQUIRED,
+                                    "tool_receipt_write_failed",
+                                )
+                            }
+                            val pendingCalls = currentCalls.drop(callIndex + 1)
+                            recordNotRunInvocations(pendingCalls, firstCallOrdinal = callIndex + 1)
+                            handleCancelledTools(currentCalls.drop(callIndex), turnGeneration)
+                            recordHarness(
+                                HarnessEventKind.TASK_STOPPED,
+                                HarnessStopReason.CANCELLED,
+                                "approval_cancelled",
+                            )
+                            throw cancelled
+                        }
                         if (isCancelled || sessionGeneration.get() != turnGeneration) {
-                            handleCancelledTools(currentCalls, turnGeneration)
+                            // The approval surface may return after Stop or a new session has
+                            // invalidated this turn.  The intent was already durable, so close it
+                            // before leaving; otherwise recovery sees an unresolved invocation
+                            // even though no dispatch crossed the executor boundary.  If the
+                            // terminal write fails, expose UNKNOWN so the caller cannot mistake
+                            // this for a confirmed NOT_RUN outcome.
+                            val durableClosed = durablePermit?.let {
+                                toolRegistry.completePreparedToolInvocation(
+                                    it,
+                                    ToolInvocationOutcome.NOT_RUN,
+                                    "approval-cancelled-before-dispatch",
+                                )
+                            } ?: true
+                            val cancellationOutcome = if (durableClosed) {
+                                HarnessToolOutcome.NOT_RUN
+                            } else {
+                                HarnessToolOutcome.UNKNOWN
+                            }
+                            val cancellationReceiptOutcome = if (durableClosed) {
+                                ToolTurnReceipts.Outcome.NOT_RUN
+                            } else {
+                                ToolTurnReceipts.Outcome.UNKNOWN
+                            }
+                            recordToolHarness(
+                                HarnessEventKind.TOOL_RESULT_RECORDED,
+                                call.name,
+                                cancellationOutcome,
+                                invocationId,
+                            )
+                            receipts.record(call.name, cancellationReceiptOutcome)
+                            recordNotRunInvocations(currentCalls.drop(callIndex + 1), firstCallOrdinal = callIndex + 1)
+                            recordHarness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.CANCELLED, "approval_cancelled")
+                            handleCancelledTools(currentCalls.drop(callIndex), turnGeneration)
                             currentState = currentState.copy(
                                 approvalVisualState = ApprovalVisualState.NONE,
                                 pendingRiskAssessment = null,
@@ -1038,27 +1499,87 @@ class AgentDispatcher internal constructor(
                             publish(currentState)
                         } else {
                             // 拒绝退潮：轻量退场后立即落地拒绝气泡
-                            currentState = currentState.copy(
-                                approvalVisualState = ApprovalVisualState.REJECTED_EBB,
-                                pendingRiskAssessment = null
+                            // Persist the rejection receipt before the visual ebb animation.
+                            // A real coroutine cancellation during the delay must not erase the
+                            // already-decided DENY outcome.
+                            val durableClosed = durablePermit?.let {
+                                toolRegistry.completePreparedToolInvocation(
+                                    it,
+                                    ToolInvocationOutcome.DECLINED,
+                                    "user-declined",
+                                )
+                            } ?: true
+                            val rejectionOutcome = if (durableClosed) {
+                                HarnessToolOutcome.DECLINED
+                            } else {
+                                HarnessToolOutcome.UNKNOWN
+                            }
+                            val rejectionReceiptOutcome = if (durableClosed) {
+                                ToolTurnReceipts.Outcome.DECLINED
+                            } else {
+                                ToolTurnReceipts.Outcome.UNKNOWN
+                            }
+                            recordToolHarness(
+                                HarnessEventKind.TOOL_RESULT_RECORDED,
+                                call.name,
+                                rejectionOutcome,
+                                invocationId,
                             )
-                            publish(currentState)
-                            delay(60)
-                            currentState = currentState.copy(approvalVisualState = ApprovalVisualState.NONE)
-                            publish(currentState)
-
-                            receipts.record(call.name, ToolTurnReceipts.Outcome.DECLINED)
+                            receipts.record(call.name, rejectionReceiptOutcome)
+                            if (!durableClosed) {
+                                recordHarness(
+                                    HarnessEventKind.TASK_FAILED,
+                                    HarnessStopReason.RECOVERY_REQUIRED,
+                                    "tool_receipt_write_failed",
+                                )
+                                val recoveryJson = JSONObject().apply {
+                                    put("status", "error")
+                                    put("error_type", "tool_result_unknown")
+                                    put("message", "拒绝结果未能持久化，需恢复核对。")
+                                }.toString()
+                                mutateTurnHistory(turnGeneration) {
+                                    conversationHistory.add(call.notExecuted(recoveryJson))
+                                }
+                                currentState = currentState.copy(
+                                    approvalVisualState = ApprovalVisualState.NONE,
+                                    pendingRiskAssessment = null,
+                                    isThinking = false,
+                                    isExecutingTool = false,
+                                    isFinished = true,
+                                    errorMessage = "tool_result_unknown",
+                                )
+                                publish(currentState)
+                                return
+                            }
                             toolRegistry.recordDenial(call)
                             val rejectJson = JSONObject().apply {
                                 put("status", "rejected")
                                 put("message", "主人已在手腕端拒绝执行此操作")
                             }.toString()
-
                             mutateTurnHistory(turnGeneration) {
-                                conversationHistory.add(
-                                    ChatMessage(role = AgentRole.TOOL, content = rejectJson, toolCallId = call.id, name = call.name)
-                                )
+                                conversationHistory.add(call.notExecuted(rejectJson))
                             }
+
+                            currentState = currentState.copy(
+                                approvalVisualState = ApprovalVisualState.REJECTED_EBB,
+                                pendingRiskAssessment = null
+                            )
+                            publish(currentState)
+                            try {
+                                delay(60)
+                            } catch (cancelled: CancellationException) {
+                                val pendingCalls = currentCalls.drop(callIndex + 1)
+                                recordNotRunInvocations(pendingCalls, firstCallOrdinal = callIndex + 1)
+                                handleCancelledTools(pendingCalls, turnGeneration)
+                                recordHarness(
+                                    HarnessEventKind.TASK_STOPPED,
+                                    HarnessStopReason.CANCELLED,
+                                    "approval_rejected_cancelled",
+                                )
+                                throw cancelled
+                            }
+                            currentState = currentState.copy(approvalVisualState = ApprovalVisualState.NONE)
+                            publish(currentState)
                             val toolBlock = ConversationBlock.ToolCall(
                                 id = UUID.randomUUID().toString(),
                                 toolName = call.name,
@@ -1075,7 +1596,37 @@ class AgentDispatcher internal constructor(
 
                     // C. 真实执行工具并生成【工具小胶囊】（执行前原子扣减父子共享额度）
                     if (!taskBudget.tools.tryConsume()) {
-                        receipts.record(call.name, ToolTurnReceipts.Outcome.NOT_RUN)
+                        val durableClosed = durablePermit?.let {
+                            toolRegistry.completePreparedToolInvocation(
+                                it,
+                                ToolInvocationOutcome.NOT_RUN,
+                                "tool-budget-exhausted",
+                            )
+                        } ?: true
+                        val budgetOutcome = if (durableClosed) {
+                            HarnessToolOutcome.NOT_RUN
+                        } else {
+                            HarnessToolOutcome.UNKNOWN
+                        }
+                        val budgetReceiptOutcome = if (durableClosed) {
+                            ToolTurnReceipts.Outcome.NOT_RUN
+                        } else {
+                            ToolTurnReceipts.Outcome.UNKNOWN
+                        }
+                        receipts.record(call.name, budgetReceiptOutcome)
+                        recordToolHarness(
+                            HarnessEventKind.TOOL_RESULT_RECORDED,
+                            call.name,
+                            budgetOutcome,
+                            invocationId,
+                        )
+                        if (!durableClosed) {
+                            recordHarness(
+                                HarnessEventKind.TASK_FAILED,
+                                HarnessStopReason.RECOVERY_REQUIRED,
+                                "tool_receipt_write_failed",
+                            )
+                        }
                         val haltMsg = StepBudgetGate.haltMessage(taskBudget.tools.used, taskBudget.tools.limit)
                         budgetExhausted = true
                         budgetHaltText = haltMsg
@@ -1089,9 +1640,7 @@ class AgentDispatcher internal constructor(
                         )
                         blocks.add(budgetBlock)
                         mutateTurnHistory(turnGeneration) {
-                            conversationHistory.add(
-                                ChatMessage(role = AgentRole.TOOL, content = budgetJson, toolCallId = call.id, name = call.name)
-                            )
+                            conversationHistory.add(call.notExecuted(budgetJson))
                         }
                         currentState = currentState.copy(
                             approvalVisualState = ApprovalVisualState.NONE,
@@ -1117,13 +1666,65 @@ class AgentDispatcher internal constructor(
                     publish(currentState)
 
                     val result = try {
-                        toolRegistry.executePreparedTool(call, preparedPolicy)
+                        withContext(ToolInvocationContextElement(invocationId)) {
+                            durablePermit?.let { permit ->
+                                toolRegistry.executePreparedTool(call, preparedPolicy, permit)
+                            } ?: toolRegistry.executePreparedTool(
+                                call,
+                                preparedPolicy,
+                                runIdentity,
+                                invocationId,
+                                approvalRef = invocationId,
+                            )
+                        }
                     } catch (cancelled: CancellationException) {
+                        // The child marks only a cancellation after its durable intent was
+                        // closed before dispatch. Do not infer this from an older NOT_RUN
+                        // event in the shared run log: a dispatched sibling may be UNKNOWN.
+                        if (preDispatchCancelledDelegations.remove(invocationId)) {
+                            recordToolHarness(
+                                HarnessEventKind.TOOL_RESULT_RECORDED,
+                                call.name,
+                                HarnessToolOutcome.NOT_RUN,
+                                invocationId,
+                            )
+                            receipts.record(call.name, ToolTurnReceipts.Outcome.NOT_RUN)
+                            val pendingCalls = currentCalls.drop(callIndex + 1)
+                            recordNotRunInvocations(pendingCalls, firstCallOrdinal = callIndex + 1)
+                            handleCancelledTools(pendingCalls, turnGeneration)
+                            recordHarness(
+                                HarnessEventKind.TASK_STOPPED,
+                                HarnessStopReason.CANCELLED,
+                                "subagent_tool_cancelled_before_dispatch",
+                            )
+                            currentState = currentState.copy(
+                                isThinking = false,
+                                isExecutingTool = false,
+                                isFinished = true,
+                            )
+                            publish(currentState)
+                            return
+                        }
+                        recordToolHarness(
+                            HarnessEventKind.TOOL_RESULT_RECORDED,
+                            call.name,
+                            HarnessToolOutcome.UNKNOWN,
+                            invocationId,
+                        )
+                        receipts.record(call.name, ToolTurnReceipts.Outcome.UNKNOWN)
                         mutateTurnHistory(turnGeneration) {
                             conversationHistory.add(ChatMessage(AgentRole.TOOL,
                                 content = "{\"status\":\"error\",\"error_type\":\"tool_result_unknown\"}",
                                 toolCallId = call.id, name = call.name, toolError = true))
                         }
+                        val pendingCalls = currentCalls.drop(callIndex + 1)
+                        recordNotRunInvocations(pendingCalls, firstCallOrdinal = callIndex + 1)
+                        handleCancelledTools(pendingCalls, turnGeneration)
+                        recordHarness(
+                            HarnessEventKind.TASK_FAILED,
+                            HarnessStopReason.RECOVERY_REQUIRED,
+                            "tool_result_unknown",
+                        )
                         throw cancelled
                     } catch (e: Exception) {
                         Log.e(TAG, "工具执行异常: " + e.javaClass.simpleName)
@@ -1140,6 +1741,18 @@ class AgentDispatcher internal constructor(
                     }
 
                     val receipt = receipts.receipt(result)
+                    recordToolHarness(
+                        HarnessEventKind.TOOL_RESULT_RECORDED,
+                        call.name,
+                        when (receipt) {
+                            ToolTurnReceipts.Outcome.REPORTED_OK -> HarnessToolOutcome.REPORTED_OK
+                            ToolTurnReceipts.Outcome.FAILED -> HarnessToolOutcome.FAILED
+                            ToolTurnReceipts.Outcome.DECLINED -> HarnessToolOutcome.DECLINED
+                            ToolTurnReceipts.Outcome.UNKNOWN -> HarnessToolOutcome.UNKNOWN
+                            ToolTurnReceipts.Outcome.NOT_RUN -> HarnessToolOutcome.NOT_RUN
+                        },
+                        invocationId,
+                    )
                     // 清洗并提取精炼摘要
                     val summaryText = extractToolSummary(toolRegistry.policyName(call), result.output)
                     val completedBlockIdx = blocks.indexOfFirst { it.id == toolBlockId }
@@ -1174,8 +1787,12 @@ class AgentDispatcher internal constructor(
                     publish(currentState)
                     if (receipt == ToolTurnReceipts.Outcome.UNKNOWN) {
                         val remainder = currentCalls.dropWhile { it.id != call.id }.drop(1)
-                        remainder.forEach { receipts.record(it.name, ToolTurnReceipts.Outcome.NOT_RUN) }
-                        handleCancelledTools(remainder, turnGeneration)
+                        // Keep skipped calls tied to the same durable run/turn/call identity as
+                        // every other dispatcher path. A random UUID here breaks replay/audit
+                        // correlation precisely when UNKNOWN requires recovery.
+                        recordNotRunInvocations(remainder, firstCallOrdinal = callIndex + 1)
+                        handleNotRunTools(remainder, turnGeneration)
+                        recordHarness(HarnessEventKind.TASK_FAILED, HarnessStopReason.RECOVERY_REQUIRED, "tool_result_unknown")
                         publish(currentState.copy(isThinking = false, isExecutingTool = false, isFinished = true))
                         return
                     }
@@ -1188,6 +1805,7 @@ class AgentDispatcher internal constructor(
                 }
 
                 if (budgetExhausted) {
+                    recordHarness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.BUDGET_EXHAUSTED, StepBudgetGate.ERROR_TOOL_BUDGET_EXCEEDED)
                     val haltText = budgetHaltText ?: StepBudgetGate.haltMessage(
                         taskBudget.tools.used,
                         taskBudget.tools.limit
@@ -1239,6 +1857,7 @@ class AgentDispatcher internal constructor(
                 // 进入下一轮，将工具结果喂给模型二次反思与自主决策
                 delay(150)
             } else {
+                recordHarness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.COMPLETED, "completed")
                 // 模型自主判定任务结束，无后续工具
                 Log.d(TAG, "第 $turn 轮：Agent 自主判定长任务完成收口")
                 mutateTurnHistory(turnGeneration) {
@@ -1267,6 +1886,11 @@ class AgentDispatcher internal constructor(
             isThinking = false,
             isExecutingTool = false,
             isFinished = true
+        )
+        recordHarness(
+            HarnessEventKind.TASK_STOPPED,
+            if (isCancelled) HarnessStopReason.CANCELLED else HarnessStopReason.RECOVERY_REQUIRED,
+            if (isCancelled) "cancelled" else "loop_ended"
         )
         publish(currentState)
     }
@@ -1328,6 +1952,7 @@ class AgentDispatcher internal constructor(
             "web_fetch" -> "读取网页 " + runCatching { java.net.URI(args.optString("url")).host }.getOrNull().orEmpty()
             "memory_forget" -> "删除长期记忆 " + target("id")
             "memory_update" -> "修订长期记忆 " + target("id")
+            "copy_to_clipboard" -> "将文字复制到手表剪贴板"
             "personal", "plan" -> {
                 val area = if (name == "plan") "任务计划" else "个人清单"
                 val action = when (args.optString("action")) {
@@ -1339,15 +1964,19 @@ class AgentDispatcher internal constructor(
                 }
                 "$area · $action " + target("list") + " " + target("id").ifBlank { target("text").take(32) }
             }
+            in DailyPages.routes -> "请求打开 " + (DailyPages.target(name, args.optString("page"))?.label ?: "未知页面")
             "calendar_view" -> "打开日历 " + target("date")
             "reminder" -> {
                 val action = when (args.optString("action")) {
                     "add" -> "创建"
                     "update" -> "修改"
                     "cancel" -> "取消"
+                    "snooze" -> "稍后提醒"
                     else -> "查询"
                 }
-                "定时提醒 · $action " + target("title").ifBlank { target("id").take(24) }
+                val id = target("id").take(24)
+                val label = if (args.optString("action") == "snooze") id else target("title").ifBlank { id }
+                "定时提醒 · $action $label"
             }
             ShellPolicy.TOOL_RUN_SHELL -> when (args.optString("action", "exec").trim()) {
                 "list" -> "查看后台命令任务列表"
@@ -1360,6 +1989,8 @@ class AgentDispatcher internal constructor(
         val impact = when (name) {
             "web_fetch" -> "将向网站发送请求，网页内容可能不可靠"
             "memory_forget", "memory_update" -> "更改将影响后续对话，原内容可能无法恢复"
+            "copy_to_clipboard" -> "会覆盖手表剪贴板中的现有内容"
+            in DailyPages.routes -> "将切换到系统界面，后续操作由你确认"
             "calendar_view" -> "将切换到手表日历"
             "personal", "plan" -> "操作仅针对手表上的本地记录"
             "reminder" -> "将变更本机持久化提醒与系统定时通知"
@@ -1413,6 +2044,11 @@ class AgentDispatcher internal constructor(
         }
     }
 
+    /** History restores ToolResult.isError from this flag, independently of the provider text. */
+    private fun ToolCall.notExecuted(receipt: String) = ChatMessage(
+        role = AgentRole.TOOL, content = receipt, toolCallId = id, name = name, toolError = true
+    )
+
     /**
      * 取消时给**还没有回执**的工具调用补一条 cancelled。
      *
@@ -1433,9 +2069,25 @@ class AgentDispatcher internal constructor(
                     put("status", "cancelled")
                     put("message", "任务已被主人终止")
                 }.toString()
-                conversationHistory.add(
-                    ChatMessage(role = AgentRole.TOOL, content = cancelJson, toolCallId = call.id, name = call.name)
-                )
+                conversationHistory.add(call.notExecuted(cancelJson))
+            }
+        }
+    }
+
+    private fun handleNotRunTools(pendingCalls: List<ToolCall>, turnGeneration: Long = sessionGeneration.get()) {
+        mutateTurnHistory(turnGeneration) {
+            val currentAssistant = conversationHistory.indexOfLast { it.role == AgentRole.ASSISTANT && !it.toolCalls.isNullOrEmpty() }
+            val alreadyReplied = conversationHistory.asSequence().drop(currentAssistant + 1)
+                .filter { it.role == AgentRole.TOOL }
+                .mapNotNull { it.toolCallId }
+                .toHashSet()
+            for (call in pendingCalls) {
+                if (!alreadyReplied.add(call.id)) continue
+                val notRunJson = JSONObject().apply {
+                    put("status", "not_run")
+                    put("message", "因前序工具结果未确认，本批剩余工具未执行")
+                }.toString()
+                conversationHistory.add(call.notExecuted(notRunJson))
             }
         }
     }
@@ -1540,8 +2192,11 @@ class AgentDispatcher internal constructor(
         // 补缺失回执 + 丢孤儿回执：具体规则见 ConversationWindow（那边有纯逻辑单测）
         withHistoryLock {
             val sanitized = ConversationWindow.sanitizeForRequest(conversationHistory)
-            conversationHistory.clear()
-            conversationHistory.addAll(sanitized)
+            if (sanitized != conversationHistory) {
+                conversationHistory.clear()
+                conversationHistory.addAll(sanitized)
+                historyRevision++
+            }
         }
     }
 
@@ -1618,10 +2273,11 @@ class AgentDispatcher internal constructor(
                     temperature = 0.0,
                     maxOutputTokens = 200
                 ),
-                forceStream = false
+                forceStream = false,
+                allowParallelToolCalls = parallelToolCallsAllowed(),
             )
             val payload = mapToJsonObject(spec.body).toString()
-            val remaining = shared?.requireModelTime() ?: Int.MAX_VALUE
+            val remaining = mainModelRemainingMs()
             val payloadBytes = if (shared != null) payload.toByteArray(Charsets.UTF_8) else null
             if (shared != null && payloadBytes != null) {
                 shared.subModelCalls.consume(shared.subModelCalls.fingerprint(spec.endpoint, payloadBytes))
@@ -1641,12 +2297,11 @@ class AgentDispatcher internal constructor(
             registerConnection(conn)
             coroutineContext.ensureActive()
             if (isCancelled) return@withContext null
-            shared?.requireModelTime()
+            mainModelRemainingMs()
             coroutineContext[TaskBudgetElement]?.budget?.dispatches?.mark(ModelDispatchRoute.RISK_NARRATION, false)
             OutputStreamWriter(conn.outputStream, "UTF-8").use { it.write(payload) }
             if (conn.responseCode !in 200..299) return@withContext null
             val body = conn.inputStream.bufferedReader().use { it.readText() }
-            shared?.requireModelTime()
             val events = parseProtocolWholeBodyEvents(body, effective.protocol)
             events.filterIsInstance<StreamDelta.Content>()
                 .joinToString("") { it.text }
@@ -1664,6 +2319,7 @@ class AgentDispatcher internal constructor(
 
     private suspend fun streamChatCompletions(
         blocks: MutableList<ConversationBlock>,
+        runIdentity: AgentRunIdentity,
         currentStateProvider: () -> AgentExecutionState,
         onStateUpdate: (AgentExecutionState) -> Unit
     ): Result<ModelTurnResult> = withContext(Dispatchers.IO) {
@@ -1683,33 +2339,84 @@ class AgentDispatcher internal constructor(
             // 推理努力只在推理模型上发出去，且受 defaultThinkingEnabled 总闸约束；
             // 供应商不认这个字段时置空后重试一次（取值唯一来源见 requestReasoningEffort）
             var reasoningEffortValue: String? = requestReasoningEffort(preferences)
-            val historySnapshot = withHistoryLock { conversationHistory.toList() }
+            val hotMessageLimit = (preferences.maxContextTurns * 2).coerceIn(0, 512)
+            val (historyRevisionSnapshot, historySnapshot) = withHistoryLock {
+                val systemMessageCount = conversationHistory.takeWhile { it.role == AgentRole.SYSTEM }.size
+                FolioEvidenceSelector.requireBoundedHistory(
+                    messageCount = conversationHistory.size,
+                    leadingSystemMessages = systemMessageCount,
+                    hotMessageLimit = hotMessageLimit,
+                )
+                historyRevision to conversationHistory.toList()
+            }
+            val taskText = historySnapshot.lastOrNull { it.role == AgentRole.USER }?.content.orEmpty()
+            val contextProjection = DispatchContextProjection.build(
+                sessionId = runIdentity.requestId,
+                runId = runIdentity.runId,
+                historyRevision = historyRevisionSnapshot,
+                authoritativeHistory = historySnapshot,
+                taskText = taskText,
+                activeTools = activeTools,
+                hotMessageLimit = hotMessageLimit,
+                pageSize = 8,
+            )
+            val selectedEvidence = contextProjection.selectEvidenceHandleIds(taskText)
+            // Resolving older evidence is a bounded local read; it does not dispatch a model turn.
+            val materializedHistory = contextProjection.materializeOutboundHistory(selectedEvidence)
+            val hasOmittedEvidence = contextProjection.contextView.evidenceHandles.any { it.id !in selectedEvidence }
+            val outboundHistory = if (!hasOmittedEvidence) {
+                materializedHistory
+            } else {
+                val gapNote = if (selectedEvidence.isEmpty()) {
+                    "[Context view note / 上下文视图说明：本轮仅包含当前热窗口，旧历史未检索进入本次请求；中间省略的历史不表示没有发生。UNKNOWN、NOT_RUN、待确认回执不得视为成功。]"
+                } else {
+                    "[Context view note / 上下文视图说明：本轮包含当前热窗口及部分检索出的旧证据；中间省略的历史不表示没有发生。UNKNOWN、NOT_RUN、待确认回执不得视为成功。]"
+                }
+                val systemIndex = materializedHistory.indexOfFirst { it.role == AgentRole.SYSTEM }
+                if (systemIndex >= 0) {
+                    materializedHistory.toMutableList().apply {
+                        val system = this[systemIndex]
+                        this[systemIndex] = system.copy(
+                            content = listOfNotNull(system.content?.takeIf(String::isNotBlank), gapNote)
+                                .joinToString("\n\n")
+                        )
+                    }
+                } else {
+                    listOf(ChatMessage(AgentRole.SYSTEM, gapNote)) + materializedHistory
+                }
+            }
+            val selectedTools = contextProjection.outboundToolDefinitions
             val apiKeys = candidateApiKeys(preferences)
             var apiKeyIndex = 0
             val proxyUrl = activeProxyUrl(preferences)
+            val allowParallelToolCalls = parallelToolCallsAllowed()
 
             fun currentApiKey(): String = apiKeys.getOrNull(apiKeyIndex) ?: preferences.apiKey.trim()
 
             fun buildSpec(): ProtocolRequestSpec = buildProtocolRequestSpec(
                 preferences = preferences,
-                history = historySnapshot,
-                toolDefinitions = activeTools,
+                history = outboundHistory,
+                toolDefinitions = selectedTools,
                 reasoningEffort = reasoningEffortValue,
                 supportsToolCall = effective.capabilities.supportsToolCall,
                 protocol = effective.protocol,
                 imageDetail = preferences.imageDetail,
                 effectiveSettings = effective,
-                apiKeyOverride = currentApiKey()
+                apiKeyOverride = currentApiKey(),
+                preprojectedContext = true,
+                allowParallelToolCalls = allowParallelToolCalls,
             )
 
             fun buildRequestBody(): JSONObject = if (effective.protocol == ApiProtocol.OPENAI_CHAT) {
                 buildMainRequestBody(
                     preferences = preferences,
-                    history = historySnapshot,
-                    toolDefinitions = activeTools,
+                    history = outboundHistory,
+                    toolDefinitions = selectedTools,
                     reasoningEffort = reasoningEffortValue,
                     supportsToolCall = effective.capabilities.supportsToolCall,
-                    effectiveSettings = effective
+                    effectiveSettings = effective,
+                    preprojectedContext = true,
+                    allowParallelToolCalls = allowParallelToolCalls,
                 )
             } else {
                 mapToJsonObject(buildSpec().body)
@@ -1760,7 +2467,7 @@ class AgentDispatcher internal constructor(
                 coroutineContext.ensureActive()
                 val spec = buildSpec()
                 val payload = buildRequestBody().toString()
-                val remaining = shared?.requireModelTime() ?: Int.MAX_VALUE
+                val remaining = mainModelRemainingMs()
                 val payloadBytes = if (shared != null) payload.toByteArray(Charsets.UTF_8) else null
                 if (shared != null && payloadBytes != null) {
                     shared.subModelCalls.consume(shared.subModelCalls.fingerprint(spec.endpoint, payloadBytes))
@@ -1770,7 +2477,6 @@ class AgentDispatcher internal constructor(
                 // 取消要能打断阻塞读：把在途连接挂到可被 cancelCurrentExecution() 找到的地方
                 activeConnection = activeConn
                 if (isCancelled) return@withContext Result.failure(CancellationException("cancelled"))
-                shared?.requireModelTime()
                 val responseCode = try {
                     coroutineContext[TaskBudgetElement]?.budget?.dispatches?.mark(ModelDispatchRoute.MAIN,
                         dispatchedAttempts++ > 0)
@@ -1780,7 +2486,7 @@ class AgentDispatcher internal constructor(
                 } catch (e: IOException) {
                     // 取消引起的 disconnect 不是网络故障，既不重试也不算失败
                     if (isCancelled) return@withContext Result.failure(CancellationException("cancelled"))
-                    shared?.requireModelTime()
+                    mainModelRemainingMs()
                     if (retriesLeft > 0) {
                         val attempt = preferences.requestRetries - retriesLeft
                         retriesLeft--
@@ -1989,7 +2695,6 @@ class AgentDispatcher internal constructor(
                             else if (currentStateProvider().isThinking && thoughtFrames.hasPending(accumulator.reasoningLength)) publishReasoning(true)
                         }
                         line = reader.readLine() ?: break
-                        shared?.requireModelTime()
                         if (isCancelled) break
                         val rawLine = line ?: continue
                         val currentLine = rawLine.trim()
@@ -2039,7 +2744,6 @@ class AgentDispatcher internal constructor(
                 var tooLarge = false
                 try {
                     while (reader.readLine().also { l = it } != null) {
-                        shared?.requireModelTime()
                         if (isCancelled) break
                         val current = l ?: continue
                         if (sb.length + current.length > MAX_RESPONSE_CHARS) {
@@ -2127,7 +2831,6 @@ class AgentDispatcher internal constructor(
                 return@withContext Result.failure(CancellationException("cancelled"))
             }
 
-            shared?.requireModelTime()
             finalizeStreamingVisuals()
 
             val finalToolCalls = accumulator.toolCalls()
@@ -2142,7 +2845,8 @@ class AgentDispatcher internal constructor(
                 syntheticToolIds = effective.protocol == ApiProtocol.GEMINI_NATIVE,
             ))
         } catch (e: Exception) {
-            Result.failure(if (shared == null || e is ModelCallRejected || e is CancellationException) e
+            Result.failure(if (shared == null || e is ModelCallRejected || e is CancellationException ||
+                e is FolioEvidenceScanLimitException) e
                 else IOException("模型请求失败"))
         } finally {
             conn?.disconnect()
@@ -2159,7 +2863,28 @@ class AgentDispatcher internal constructor(
      * 唯一省略的是主循环里的 AI 风险说明（applyNarration，一次外呼）：少了它只会让审批更保守，
      * 不会出现"主循环要批、子代理却静默执行"的情况。
      */
-    private suspend fun executeSubAgentTool(call: ToolCall, taskBudget: TaskBudget): ToolResult {
+    private suspend fun executeSubAgentTool(
+        call: ToolCall,
+        taskBudget: TaskBudget,
+        runIdentity: AgentRunIdentity,
+        turnOrdinal: Int,
+        callOrdinal: Int,
+        harnessRecorder: HarnessToolRecorder? = null,
+        delegationIdentity: DelegationIdentity? = null,
+    ): ToolResult {
+        val invocationId = durableInvocationId(runIdentity, turnOrdinal, callOrdinal, call)
+        fun recordToolHarness(
+            kind: HarnessEventKind,
+            toolName: String,
+            outcome: HarnessToolOutcome?,
+            id: String,
+        ) {
+            harnessRecorder?.record(kind, toolName, outcome, id, delegationIdentity)
+        }
+        fun recordTerminal(outcome: HarnessToolOutcome) {
+            recordToolHarness(HarnessEventKind.TOOL_RESULT_RECORDED, call.name, outcome, invocationId)
+        }
+        recordToolHarness(HarnessEventKind.TOOL_REQUESTED, call.name, null, invocationId)
         val risk = guardrail.assessTool(toolRegistry.policyName(call), call.arguments, preferences.securityMode)
         val forcedApproval = toolRegistry.requiresApprovalAlways(call.name)
         val shellCommand = toolRegistry.shellCommandOf(call)
@@ -2173,7 +2898,9 @@ class AgentDispatcher internal constructor(
         // 致命黑名单硬拦截：与主循环同一条判定，特权工具的原文仍然走审批页
         if (!forcedApproval && risk.isHardBlocked) {
             toolRegistry.recordDenial(call)
-            return rejectedToolResult(call, "致命指令已被安全护栏拦截：" + risk.riskSummary)
+            return rejectedToolResult(call, "致命指令已被安全护栏拦截：" + risk.riskSummary).also {
+                recordTerminal(HarnessToolOutcome.DECLINED)
+            }
         }
 
         // 沙箱等级先于审批：与主循环同一处判定（等级不允许 → 直接挡下，不进审批页）。
@@ -2183,14 +2910,16 @@ class AgentDispatcher internal constructor(
         }
         if (sandboxBlock != null) {
             toolRegistry.recordDenial(call)
-            return rejectedToolResult(call, sandboxBlock)
+            return rejectedToolResult(call, sandboxBlock).also { recordTerminal(HarnessToolOutcome.DECLINED) }
         }
 
         val preparedPolicy = toolRegistry.preparedToolPolicy(call)
         val toolRule = ToolPermissionRule.valueOf(preparedPolicy.rule)
         if (toolRule == ToolPermissionRule.DENY) {
             toolRegistry.recordDenial(call)
-            return rejectedToolResult(call, "工具 [${call.name}] 已被权限规则拒绝")
+            return rejectedToolResult(call, "工具 [${call.name}] 已被权限规则拒绝").also {
+                recordTerminal(HarnessToolOutcome.DECLINED)
+            }
         }
 
         val gate = when {
@@ -2204,28 +2933,144 @@ class AgentDispatcher internal constructor(
             else -> ApprovalGate.decide(risk, preferences.securityMode, preferences.toolApprovalPolicy)
         }
 
+        var durablePermit: PreparedToolInvocationPermit? = null
         if (gate == ApprovalGate.Decision.REQUIRE_APPROVAL) {
             val evaluatedRisk = if (forcedApproval) forcedApprovalRisk(call.name) else risk
-            // 同主循环：回调缺失 = 没人能批准 = 拒绝，不能默认放行
-            val allowed = onRequireConfirmation?.invoke(call.name, actionDesc,
-                approvalDetails(call, evaluatedRisk)) ?: false
+            when (val preparation = toolRegistry.prepareToolInvocation(
+                call, preparedPolicy, runIdentity, invocationId, approvalRef = invocationId,
+            )) {
+                is ToolInvocationPreparation.Ready -> durablePermit = preparation.permit
+                // An existing durable intent without a terminal receipt is an unresolved
+                // side-effect boundary. It must stay UNKNOWN so the parent loop enters
+                // recovery; reporting a clean NOT_RUN would hide a possibly executed tool.
+                ToolInvocationPreparation.Unresolved -> return unknownToolResult(
+                    call,
+                    "子代理调用已有未决执行意图，需恢复核对后才能继续。",
+                ).also { recordTerminal(HarnessToolOutcome.UNKNOWN) }
+                else -> return rejectedToolResult(call, "工具执行账本不可用，子代理调用未执行").also {
+                    recordTerminal(HarnessToolOutcome.NOT_RUN)
+                }
+            }
+            // 同主循环：回调缺失 = 没人能批准 = 拒绝，不能默认放行。
+            // The callback can suspend across a UI lifecycle change.  Close the
+            // durable intent before cancellation escapes; otherwise recovery
+            // sees an in-flight invocation that the child loop will never run.
+            val allowed = try {
+                onRequireConfirmation?.invoke(call.name, actionDesc,
+                    approvalDetails(call, evaluatedRisk)) ?: false
+            } catch (cancelled: CancellationException) {
+                // Cancellation may already mark this coroutine inactive before the
+                // completion helper reaches its own journal write context. Keep the
+                // pre-dispatch closure explicitly non-cancellable so the durable
+                // intent cannot remain as an orphan INTENT row.
+                delegationIdentity?.parentInvocationId?.let(preDispatchCancelledDelegations::add)
+                val durableClosed = durablePermit?.let {
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        toolRegistry.completePreparedToolInvocation(
+                            it,
+                            ToolInvocationOutcome.NOT_RUN,
+                            "subagent-approval-cancelled",
+                        )
+                    }
+                } ?: true
+                if (!durableClosed) {
+                    Log.e(TAG, "子代理审批取消回执未持久化：tool=${call.name}")
+                    recordTerminal(HarnessToolOutcome.UNKNOWN)
+                    throw cancelled
+                }
+                recordTerminal(HarnessToolOutcome.NOT_RUN)
+                throw cancelled
+            }
             if (!allowed) {
+                val durableClosed = durablePermit?.let {
+                    toolRegistry.completePreparedToolInvocation(
+                        it,
+                        ToolInvocationOutcome.DECLINED,
+                        "user-declined",
+                    )
+                } ?: true
+                if (!durableClosed) {
+                    // A failed terminal write is UNKNOWN, never a confirmed
+                    // denial.  The parent loop must surface recovery instead of
+                    // letting the child report a clean DECLINED result.
+                    Log.e(TAG, "子代理拒绝回执未持久化：tool=${call.name}")
+                    return unknownToolResult(call, "拒绝结果未能持久化，需恢复核对。").also {
+                        recordTerminal(HarnessToolOutcome.UNKNOWN)
+                    }
+                }
                 toolRegistry.recordDenial(call)
                 Log.i(TAG, "子代理工具被拒绝：tool=" + call.name)
-                return rejectedToolResult(call, "主人已在手腕端拒绝执行此操作")
+                return rejectedToolResult(call, "主人已在手腕端拒绝执行此操作").also {
+                    recordTerminal(HarnessToolOutcome.DECLINED)
+                }
             }
         }
 
         // 审批可能耗尽剩余时间。实际执行前再次核对，避免过期同意触发副作用。
-        coroutineContext.ensureActive()
-        if (isCancelled) throw CancellationException("cancelled")
         try {
+            coroutineContext.ensureActive()
+            if (isCancelled) throw CancellationException("cancelled")
             taskBudget.requireModelTime()
+        } catch (cancelled: CancellationException) {
+            delegationIdentity?.parentInvocationId?.let(preDispatchCancelledDelegations::add)
+            val durableClosed = durablePermit?.let {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    toolRegistry.completePreparedToolInvocation(
+                        it,
+                        ToolInvocationOutcome.NOT_RUN,
+                        "subagent-cancelled-before-dispatch",
+                    )
+                }
+            } ?: true
+            if (!durableClosed) {
+                Log.e(TAG, "子代理取消前回执未持久化：tool=${call.name}")
+                recordTerminal(HarnessToolOutcome.UNKNOWN)
+                throw cancelled
+            }
+            recordTerminal(HarnessToolOutcome.NOT_RUN)
+            throw cancelled
         } catch (expired: ModelCallRejected) {
+            val durableClosed = durablePermit?.let {
+                toolRegistry.completePreparedToolInvocation(
+                    it,
+                    ToolInvocationOutcome.NOT_RUN,
+                    "subagent-model-time-exhausted",
+                )
+            } ?: true
+            if (!durableClosed) {
+                Log.e(TAG, "子代理超时回执未持久化：tool=${call.name}")
+            }
+            recordTerminal(if (durableClosed) HarnessToolOutcome.NOT_RUN else HarnessToolOutcome.UNKNOWN)
             toolRegistry.recordDenial(call)
             throw expired
         }
-        return toolRegistry.executePreparedTool(call, preparedPolicy)
+        return try {
+            withContext(ToolInvocationContextElement(invocationId)) {
+                (durablePermit?.let { toolRegistry.executePreparedTool(call, preparedPolicy, it) }
+                    ?: toolRegistry.executePreparedTool(
+                        call, preparedPolicy, runIdentity, invocationId, approvalRef = invocationId,
+                    ))
+            }.also { result ->
+                    val status = runCatching { JSONObject(result.output).optString("status") }.getOrNull()
+                    recordTerminal(
+                        when {
+                            status == "unknown" -> HarnessToolOutcome.UNKNOWN
+                            result.isError || status == "failed" || status == "error" -> HarnessToolOutcome.FAILED
+                            status == "rejected" -> HarnessToolOutcome.DECLINED
+                            else -> HarnessToolOutcome.REPORTED_OK
+                        }
+                    )
+                }
+        } catch (cancelled: CancellationException) {
+            // ToolRegistry records its durable invocation receipt before rethrowing
+            // cancellation.  Keep the Harness sidecar in the same terminal state;
+            // otherwise a TOOL_REQUESTED row would remain without a child terminal
+            // event and recovery could not distinguish an interrupted call from an
+            // in-flight one.  UNKNOWN is deliberate: cancellation may have crossed
+            // the effect admission boundary, so NOT_RUN would be unsafe.
+            recordTerminal(HarnessToolOutcome.UNKNOWN)
+            throw cancelled
+        }
     }
 
     private fun toolBudgetRefusalJson(message: String): String {
@@ -2240,6 +3085,21 @@ class AgentDispatcher internal constructor(
             ?: (StepBudgetGate.ERROR_TOOL_BUDGET_EXCEEDED + ": " + message)
     }
 
+    /** Stable, privacy-minimal identity for one logical tool call in a run. */
+    private fun durableInvocationId(
+        runIdentity: AgentRunIdentity,
+        turnOrdinal: Int,
+        callOrdinal: Int,
+        call: ToolCall,
+    ): String = DurableInvocationIdentity.create(
+        runId = runIdentity.runId,
+        turnOrdinal = turnOrdinal,
+        callOrdinal = callOrdinal,
+        providerCallId = call.id.takeIf { PROVIDER_CALL_ID.matches(it) },
+        toolName = call.name,
+        argumentDigest = AuditLogStore.digestArguments(call.arguments),
+    )
+
     /** 子代理工具被拦下时回给它的结构化回执：让子代理知道这条路走不通，而不是当成功继续编。 */
     private fun rejectedToolResult(call: ToolCall, message: String): ToolResult = ToolResult(
         toolCallId = call.id,
@@ -2247,6 +3107,19 @@ class AgentDispatcher internal constructor(
         output = JSONObject().apply {
             put("status", "rejected")
             put("message", message)
+        }.toString(),
+        isError = true
+    )
+
+    /** Durable terminal write failed: never let the child turn this into a clean denial. */
+    private fun unknownToolResult(call: ToolCall, message: String): ToolResult = ToolResult(
+        toolCallId = call.id,
+        toolName = call.name,
+        output = JSONObject().apply {
+            put("status", "unknown")
+            put("error_type", "tool_result_unknown")
+            put("message", message)
+            put("verified", false)
         }.toString(),
         isError = true
     )
@@ -2291,13 +3164,18 @@ class AgentDispatcher internal constructor(
                         "Authorization" to "Bearer " + preferences.apiKey.trim()
                     )
                 )
-                val body = buildSubAgentRequestBody(preferences, history, tools)
+                val body = buildSubAgentRequestBody(
+                    preferences,
+                    history,
+                    tools,
+                    allowParallelToolCalls = parallelToolCallsAllowed(),
+                )
                 body.apply {
                     put("model", effective.modelId)
                     put("temperature", effective.temperature)
                     put("max_tokens", effective.maxOutputTokens)
                     put("top_p", effective.topP)
-                    if (!preferences.parallelToolCalls && has("tools")) {
+                    if (!parallelToolCallsAllowed() && has("tools")) {
                         put("parallel_tool_calls", false)
                     }
                     if (!effective.capabilities.supportsToolCall) {
@@ -2317,7 +3195,11 @@ class AgentDispatcher internal constructor(
                     protocol = effective.protocol,
                     imageDetail = preferences.imageDetail,
                     effectiveSettings = effective,
-                    forceStream = false
+                    forceStream = false,
+                    // SubAgentRunner already supplied the bounded, request-scoped
+                    // projection.  Preserve selected older evidence and recovery
+                    // receipts instead of applying a second tail trim here.
+                    preprojectedContext = true,
                 )
                 endpoint = spec.endpoint
                 requestHeaders = spec.headers + ("Accept" to "application/json")
@@ -2461,6 +3343,8 @@ class AgentDispatcher internal constructor(
     }
 
     companion object {
+        private val HARNESS_DETAIL_CODE = Regex("^[A-Za-z0-9_.:-]{1,64}$")
+        private val PROVIDER_CALL_ID = Regex("^[A-Za-z0-9_.:-]{1,256}$")
         // 上下文摘要上限 4 秒；审批风险说明收紧到 1.8 秒避免弹出延迟过久
         private const val NARRATION_TIMEOUT_MS = 4000L
         private const val RISK_NARRATION_TIMEOUT_MS = 1800L
@@ -2692,7 +3576,10 @@ internal fun buildMainRequestBody(
     toolDefinitions: List<ToolDefinition>,
     reasoningEffort: String?,
     supportsToolCall: Boolean = true,
-    effectiveSettings: EffectiveModelSettings? = null
+    effectiveSettings: EffectiveModelSettings? = null,
+    /** Input has already been projected and bounded by the dispatcher context adapter. */
+    preprojectedContext: Boolean = false,
+    allowParallelToolCalls: Boolean = preferences.parallelToolCalls,
 ): JSONObject = JSONObject().apply {
     val modelName = effectiveSettings?.modelId ?: requestModelName(preferences)
     put("model", modelName)
@@ -2721,10 +3608,11 @@ internal fun buildMainRequestBody(
     val systemMsg = history.firstOrNull { it.role == AgentRole.SYSTEM }
     // 按条数裁剪最容易切在"assistant 发起 → tool 返回"中间：切完必须以 assistant/user 开头，
     // 否则第一条是孤儿回执，上游整单 400（表现是整段对话卡在"网络通信异常"）。
-    val dialogMsgs = ConversationWindow.trimRecentTurns(
-        history.filter { it.role != AgentRole.SYSTEM },
-        turnsLimit * 2
-    ).let { ImageAttachmentProcessor.stripOlderHistoryImages(it, preferences.visionEnabled) }
+    val sourceDialog = history.filter { it.role != AgentRole.SYSTEM }
+    // A Folio projection may intentionally reinsert selected older evidence. Do not apply a
+    // second tail trim here, or the selected evidence would be dropped again before serialization.
+    val dialogMsgs = (if (preprojectedContext) sourceDialog else ConversationWindow.trimRecentTurns(sourceDialog, turnsLimit * 2))
+        .let { ImageAttachmentProcessor.stripOlderHistoryImages(it, preferences.visionEnabled) }
     if (systemMsg != null) msgs.put(systemMsg.toJson(preferences.imageDetail))
     dialogMsgs.forEach { msgs.put(it.forPayload(preferences.toolResultMaxChars).toJson(preferences.imageDetail)) }
     put("messages", msgs)
@@ -2739,7 +3627,7 @@ internal fun buildMainRequestBody(
         filteredTools.forEach { tools.put(it.toJson()) }
         put("tools", tools)
         put("tool_choice", "auto")
-        if (!preferences.parallelToolCalls) {
+        if (!allowParallelToolCalls) {
             put("parallel_tool_calls", false)
         }
     }
@@ -2865,7 +3753,10 @@ internal fun buildProtocolRequestSpec(
     imageDetail: String = "auto",
     effectiveSettings: EffectiveModelSettings? = null,
     forceStream: Boolean? = null,
-    apiKeyOverride: String? = null
+    apiKeyOverride: String? = null,
+    /** Input has already been projected and bounded by the dispatcher context adapter. */
+    preprojectedContext: Boolean = false,
+    allowParallelToolCalls: Boolean = preferences.parallelToolCalls,
 ): ProtocolRequestSpec {
     val streamFlag = forceStream ?: preferences.streamMode
     val resolvedApiKey = apiKeyOverride?.trim()?.ifEmpty { null } ?: preferences.apiKey.trim()
@@ -2877,10 +3768,10 @@ internal fun buildProtocolRequestSpec(
 
     val turnsLimit = preferences.maxContextTurns
     val systemMsg = history.firstOrNull { it.role == AgentRole.SYSTEM }
-    val dialogMsgs = ConversationWindow.trimRecentTurns(
-        history.filter { it.role != AgentRole.SYSTEM },
-        turnsLimit * 2
-    ).let { ImageAttachmentProcessor.stripOlderHistoryImages(it, preferences.visionEnabled) }
+    val sourceDialog = history.filter { it.role != AgentRole.SYSTEM }
+    // Keep selected evidence in the actual request after Folio has made its bounded projection.
+    val dialogMsgs = (if (preprojectedContext) sourceDialog else ConversationWindow.trimRecentTurns(sourceDialog, turnsLimit * 2))
+        .let { ImageAttachmentProcessor.stripOlderHistoryImages(it, preferences.visionEnabled) }
         .map { it.forPayload(preferences.toolResultMaxChars) }
 
     val effectiveTools = if (
@@ -3182,7 +4073,7 @@ internal fun buildProtocolRequestSpec(
                     )
                 }
                 body["tool_choice"] = "auto"
-                if (!preferences.parallelToolCalls) {
+                if (!allowParallelToolCalls) {
                     body["parallel_tool_calls"] = false
                 }
             }
@@ -3219,7 +4110,7 @@ internal fun buildProtocolRequestSpec(
             if (effectiveTools.isNotEmpty()) {
                 body["tools"] = effectiveTools.map { it.toOpenAiMap() }
                 body["tool_choice"] = "auto"
-                if (!preferences.parallelToolCalls) {
+                if (!allowParallelToolCalls) {
                     body["parallel_tool_calls"] = false
                 }
             }
@@ -3269,7 +4160,8 @@ private fun valueToJson(value: Any?): Any = when (value) {
 internal fun buildSubAgentRequestBody(
     preferences: AgentPreferences,
     history: List<ChatMessage>,
-    toolDefinitions: List<ToolDefinition>
+    toolDefinitions: List<ToolDefinition>,
+    allowParallelToolCalls: Boolean = preferences.parallelToolCalls,
 ): JSONObject = JSONObject().apply {
     put("model", requestModelName(preferences))
     put("temperature", preferences.temperature)
@@ -3287,6 +4179,7 @@ internal fun buildSubAgentRequestBody(
     if (toolDefinitions.isNotEmpty()) {
         put("tools", JSONArray().apply { toolDefinitions.forEach { put(it.toJson()) } })
         put("tool_choice", "auto")
+        if (!allowParallelToolCalls) put("parallel_tool_calls", false)
     }
 }
 

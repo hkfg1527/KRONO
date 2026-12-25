@@ -3,6 +3,7 @@ package com.example.myapplication.presentation.ui.settings
 import com.example.myapplication.agent.ReasoningEffort
 import com.example.myapplication.agent.ReplyStyle
 import com.example.myapplication.agent.TtsQueueMode
+import com.example.myapplication.agent.profile.ExecutionProfile
 import com.example.myapplication.appearance.SettingsStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,6 +27,18 @@ class SettingsSpecTest {
             val names = buildSettingsSections(values(style = style)).allItems().map { it.key.name }
             assertEquals(expected, names.intersect(expected))
         }
+    }
+
+    @Test
+    fun executionProfileIsOneSharedChoiceWithAllManualProfiles() {
+        val item = item(SettingsKey.EXECUTION_PROFILE)
+        val choice = item.control as SettingControl.Choice
+        assertEquals(ExecutionProfile.BALANCED.storageId, choice.current)
+        assertEquals(
+            ExecutionProfile.entries.map { it.storageId },
+            choice.options.map { it.value },
+        )
+        assertTrue(item.enabled)
     }
 
     private fun values(
@@ -124,7 +137,7 @@ class SettingsSpecTest {
             SettingsKey.OWNER_ARTIFACTS, SettingsKey.CURRENT_CAPABILITIES, SettingsKey.LOCAL_TASK_DETAILS,
             SettingsKey.LEGACY_HISTORY_MIGRATION,
             SettingsKey.SECURITY_MODE, SettingsKey.APPROVAL_POLICY, SettingsKey.SANDBOX_LEVEL,
-            SettingsKey.TOOL_PERSONAL, SettingsKey.TOOL_PLANNING, SettingsKey.TOOL_WORKSPACE, SettingsKey.TOOL_MONITOR,
+            SettingsKey.TOOL_PERSONAL, SettingsKey.TOOL_PLANNING, SettingsKey.REMINDERS_MANAGE, SettingsKey.TOOL_WORKSPACE, SettingsKey.TOOL_MONITOR,
             SettingsKey.TOOL_DEVICE_STATUS, SettingsKey.TOOL_VIBRATE, SettingsKey.TOOL_WEATHER,
             SettingsKey.TOOL_WEB_SEARCH, SettingsKey.TOOL_CLOCK, SettingsKey.TOOL_CALENDAR,
             SettingsKey.TOOL_MATRIX_DENSITY, SettingsKey.TOOL_POWER_MODE,
@@ -143,7 +156,7 @@ class SettingsSpecTest {
             SettingsKey.GESTURE_LONG_PRESS, SettingsKey.GESTURE_DOUBLE_TAP,
             SettingsKey.SIDE_KEY_SHORT, SettingsKey.SIDE_KEY_LONG, SettingsKey.ONBOARDING_REPLAY,
             SettingsKey.MEMORY_ENABLED, SettingsKey.MEMORY_MANAGE, SettingsKey.ACTIVE_PROMPT_PRESET, SettingsKey.SYSTEM_PROMPT,
-            SettingsKey.RUNTIME_MODE, SettingsKey.ROOT_CHANNEL, SettingsKey.PYTHON_EXTENSION,
+            SettingsKey.EXECUTION_PROFILE, SettingsKey.RUNTIME_MODE, SettingsKey.ROOT_CHANNEL, SettingsKey.PYTHON_EXTENSION,
             SettingsKey.CLI_EXTENSION, SettingsKey.BACKGROUND_TASKS, SettingsKey.MAX_CONCURRENT_TASKS,
             SettingsKey.MODEL_CALL_BUDGET, SettingsKey.MODEL_REPEAT_LIMIT, SettingsKey.MODEL_RUN_TIMEOUT_SECONDS,
             SettingsKey.PROACTIVE_PROFILE, SettingsKey.ABOUT,
@@ -420,7 +433,8 @@ class SettingsSpecTest {
         assertEquals(SettingsSectionId.APPEARANCE, sections.sectionOfKey(SettingsKey.BAR_HIDE_SECONDS)?.id)
         assertEquals(SettingsSectionId.RUNTIME, sections.sectionOfKey(SettingsKey.RUNTIME_MODE)?.id)
         assertEquals(SettingsSectionId.RUNTIME, sections.sectionOfKey(SettingsKey.ABOUT)?.id)
-        assertEquals(117, sections.allItems().size)
+        assertEquals(SettingsSectionId.TOOLS, sections.sectionOfKey(SettingsKey.REMINDERS_MANAGE)?.id)
+        assertEquals(119, sections.allItems().size)
     }
 
     @Test

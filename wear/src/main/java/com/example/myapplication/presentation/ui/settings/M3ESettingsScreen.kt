@@ -332,6 +332,17 @@ fun M3ESettingsScreen(
                                 )
                             }
 
+                            SettingsKey.EXECUTION_PROFILE -> ExecutionProfileChoicePage(
+                                item = item,
+                                control = control,
+                                onPick = { picked ->
+                                    store.applyChoice(item.key, picked)
+                                    refresh()
+                                    back()
+                                },
+                                onBack = back,
+                            )
+
                             else -> M3EChoicePage(
                                 item = item,
                                 control = control,
@@ -409,6 +420,7 @@ fun M3ESettingsScreen(
                             ACTION_OWNER_ARTIFACTS -> OwnerArtifactsPage(onBack = back)
                             ACTION_CURRENT_CAPABILITIES -> CurrentCapabilitiesPage(onBack = back)
                             ACTION_LOCAL_TASK_DETAILS -> LocalTaskDetailsPage(onBack = back)
+                            ACTION_REMINDERS -> RemindersPage(onBack = back)
 
                             ACTION_DIAG_EXPORT -> M3EDiagExportPage(
                                 item = item,
@@ -558,6 +570,7 @@ private fun M3ESectionsPage(
                 val (badgeBg, badgeTint, accentRing) = resolveMonetColors(visual.tonalRole)
                 val titleText = stringResource(section.titleRes)
                 val subtitleText = sectionSubtitle(section.id, values)
+                val showCount = !type.stackedValue && density.fontScale < 1.15f
                 val countText = remember(section) { consolidatedM3eItems(section).size.toString() }
                 val countBadge: @Composable () -> Unit = {
                     Box(
@@ -599,7 +612,7 @@ private fun M3ESectionsPage(
                         badgeBg = badgeBg,
                         badgeTint = badgeTint,
                         subtitle = subtitleText,
-                        countText = if (type.stackedValue) "" else countText,
+                        countText = if (showCount) countText else "",
                         titleStartOffsetPx = titleStartOffsetPx,
                         cardCornerRadiusPx = cardCornerRadiusPx,
                         visualScale = sectionScaleMetrics[section.id]?.first ?: 1f,
@@ -623,7 +636,7 @@ private fun M3ESectionsPage(
                                 tint = badgeTint,
                             )
                         },
-                        trailing = if (type.stackedValue) null else countBadge,
+                        trailing = if (showCount) countBadge else null,
                         onClick = {
                             val origin = pillController.liveOriginProvider?.invoke(section.id) ?: snapshotOrigin
                             onOpen(section.id, origin)

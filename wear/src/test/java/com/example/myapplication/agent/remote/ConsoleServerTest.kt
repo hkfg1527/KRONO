@@ -15,7 +15,10 @@ class ConsoleServerTest {
 
     private val token = "0123456789abcdef0123456789abcdef"
 
-    private fun api(actions: (String) -> String = { "done" }): ConsoleApi = ConsoleApi(
+    private fun api(
+        actions: (String) -> String = { "done" },
+        tasks: ConsoleTaskPort? = null,
+    ): ConsoleApi = ConsoleApi(
         settings = object : ConsoleSettingsPort {
             override fun snapshot(): Map<String, Any?> = linkedMapOf<String, Any?>("modelName" to "deepseek-chat")
             override fun write(key: String, value: Any): ConsoleWriteResult = ConsoleWriteResult.OK
@@ -26,6 +29,7 @@ class ConsoleServerTest {
         token = { token },
         serverPort = { -1 },
         uptime = { 0L },
+        tasks = tasks,
     )
 
     /** 固定段内找空闲端口：避开系统临时端口段，避免与测试自身连接的 TIME_WAIT 端口相撞。 */
@@ -229,6 +233,71 @@ class ConsoleServerTest {
             assertEquals(404, unknown.first)
             assertTrue(unknown.second.contains("not_found"))
         } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun sseStreamServesChunkedFirstFrameCapsAtFourAndReleasesOnStop() {
+        val port = freePort()
+        val taskPort = object : ConsoleTaskPort {
+            @Volatile var status = "RUNNING"
+            override fun list(): List<ConsoleTaskSummary> = listOf(
+                ConsoleTaskSummary("s1", status, 1, 0, 1L, true)
+            )
+        }
+        val server = ConsoleServer(api(tasks = taskPort), preferredPort = port)
+        val sockets = ArrayList<Socket>()
+        try {
+            server.start()
+            repeat(ConsoleServer.MAX_SSE_CLIENTS) {
+                val socket = Socket().apply {
+                    connect(InetSocketAddress("127.0.0.1", port), 2000)
+                    soTimeout = 3000
+                }
+                sockets += socket
+                socket.getOutputStream().apply {
+                    write(
+                        ("GET /api/tasks/stream HTTP/1.1\r\n" +
+                            "Host: 127.0.0.1:$port\r\n" +
+                            "X-Console-Token: $token\r\n\r\n").toByteArray()
+                    )
+                    flush()
+                }
+                val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
+                val statusLine = reader.readLine().orEmpty()
+                assertTrue("预期 200 OK，实际：$statusLine", statusLine.contains("200"))
+                val headerLines = ArrayList<String>()
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                    headerLines += line.lowercase()
+                }
+                assertTrue("须含 text/event-stream：$headerLines", headerLines.any { it.contains("text/event-stream") })
+                assertTrue("须含 chunked：$headerLines", headerLines.any { it.contains("transfer-encoding") && it.contains("chunked") })
+                assertTrue("须含 X-Accel-Buffering: no：$headerLines", headerLines.any { it.contains("x-accel-buffering: no") })
+                val chunkBuf = StringBuilder()
+                repeat(4) {
+                    val line = reader.readLine() ?: return@repeat
+                    chunkBuf.append(line).append('\n')
+                }
+                val frame = chunkBuf.toString()
+                assertTrue("首帧必须含 event: tasks：$frame", frame.contains("event: tasks"))
+                assertTrue("首帧必须含任务 ID：$frame", frame.contains("\"id\":\"s1\""))
+            }
+
+            val overflow = http("/api/tasks/stream?t=" + token, port)
+            assertEquals("超过 4 路 SSE 必须返回 429", 429, overflow.first)
+            assertTrue(overflow.second.contains("too_many_streams"))
+
+            val stopStart = System.currentTimeMillis()
+            server.stop()
+            val stopElapsed = System.currentTimeMillis() - stopStart
+            assertTrue("stop() 不应被活跃 SSE 流阻塞，耗时 ${stopElapsed}ms", stopElapsed < 2000L)
+            assertEquals(-1, server.port)
+            assertFalse(server.isRunning)
+        } finally {
+            sockets.forEach { runCatching { it.close() } }
             server.stop()
         }
     }

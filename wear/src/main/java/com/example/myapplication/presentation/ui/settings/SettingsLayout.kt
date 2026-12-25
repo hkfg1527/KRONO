@@ -28,6 +28,8 @@ import com.example.myapplication.presentation.ui.scroll.rememberListCrownWeight
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.wear.compose.material3.LocalContentColor
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -94,6 +96,11 @@ object SettingsLayout {
 
     /** 大胶囊行内容内边距：舒适饱满，还原官方设置大胶囊观感。 */
     val RowContentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+
+    // Card aligns its content at the top. Give the inner Row the unused height.
+    internal fun contentHeight(type: SettingsType, overrideHeight: Dp? = null): Dp =
+        ((overrideHeight ?: maxOf(type.rowMinHeight, RowMinHeight)) -
+            RowContentPadding.calculateTopPadding() - RowContentPadding.calculateBottomPadding()).coerceAtLeast(0.dp)
 }
 
 /**
@@ -243,11 +250,14 @@ fun SettingsEdgeBackButton(onBack: () -> Unit, size: EdgeButtonSize = EdgeButton
         colors = ButtonDefaults.buttonColors(),
         modifier = Modifier.semantics { contentDescription = label },
     ) {
-        Text(
-            text = "‹",
-            style = MaterialTheme.typography.titleLarge,
-            textAlign = TextAlign.Center,
-        )
+        val ink = LocalContentColor.current
+        androidx.compose.foundation.Canvas(Modifier.size(20.dp)) {
+            val cap = androidx.compose.ui.graphics.StrokeCap.Round
+            val elbow = androidx.compose.ui.geometry.Offset(this.size.width * 0.34f, center.y)
+            val x = this.size.width * 0.66f
+            drawLine(ink, elbow, androidx.compose.ui.geometry.Offset(x, this.size.height * 0.18f), 2.dp.toPx(), cap)
+            drawLine(ink, elbow, androidx.compose.ui.geometry.Offset(x, this.size.height * 0.82f), 2.dp.toPx(), cap)
+        }
     }
 }
 
@@ -326,7 +336,7 @@ fun SettingsNavRow(
     stackValue: Boolean = false,
 ) {
     val type = rememberSettingsType()
-    val valueBelow = type.stackedValue || stackValue
+    val valueBelow = type.stackedValue || stackValue || (value.length > 6 && LocalDensity.current.fontScale >= 1.15f)
     val resolvedContainer = containerColor ?: MaterialTheme.colorScheme.surfaceContainer
     val resolvedTitleStyle = titleStyle.copy(
         fontSize = type.title,
@@ -346,7 +356,7 @@ fun SettingsNavRow(
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val valueMaxWidth = maxWidth * 0.45f
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.contentHeight(type, minHeightOverride)),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -497,7 +507,7 @@ fun SettingsOptionRow(
             onClick()
         },
         enabled = enabled,
-        shape = RoundedCornerShape(percent = 50),
+        shape = if (selected) RoundedCornerShape(18.dp) else RoundedCornerShape(percent = 50),
         colors = colors,
         contentPadding = SettingsLayout.RowContentPadding,
         modifier = modifier
@@ -506,7 +516,7 @@ fun SettingsOptionRow(
             .heightIn(min = maxOf(type.rowMinHeight, SettingsLayout.RowMinHeight)),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.contentHeight(type)),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -515,7 +525,7 @@ fun SettingsOptionRow(
             }
             Text(
                 text = text,
-                style = MaterialTheme.typography.bodyMedium.copy(
+                style = MaterialTheme.typography.labelMedium.copy(
                     fontSize = type.title,
                     lineHeight = type.titleLineHeight,
                 ),
@@ -534,7 +544,7 @@ fun SettingsOptionRow(
             }
             if (selected) {
                 Box(
-                    modifier = Modifier.size(18.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
+                    modifier = Modifier.size(20.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     val ink = MaterialTheme.colorScheme.onPrimary
@@ -570,6 +580,7 @@ fun SettingsInfoRow(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val type = rememberSettingsType()
+    val stacked = type.stackedValue || value.length > 10 || LocalDensity.current.fontScale >= 1.15f
     Card(
         shape = androidx.compose.foundation.shape.RoundedCornerShape(percent = 50),
         colors = CardDefaults.cardColors(
@@ -583,7 +594,7 @@ fun SettingsInfoRow(
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val valueMaxWidth = maxWidth * 0.45f
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.contentHeight(type, minHeightOverride)),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -610,10 +621,15 @@ fun SettingsInfoRow(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    if (stacked && trailing == null && value.isNotEmpty()) {
+                        Text(value, style = materialValueText(type),
+                            color = valueColor ?: MaterialTheme.colorScheme.primary,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                 }
                 if (trailing != null) {
                     trailing()
-                } else if (value.isNotEmpty()) {
+                } else if (!stacked && value.isNotEmpty()) {
                     Text(
                         text = value,
                         style = materialValueText(type),

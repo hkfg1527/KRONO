@@ -171,7 +171,8 @@ class SubAgentRunnerTest {
                     SubAgentTurn(content = "late")
                 }
             },
-            timeoutMs = 150L
+            timeoutMs = 150L,
+            availableTools = { listOf(registryTool("t1"), registryTool("t2")) }
         )
 
         val report = subject.run(0, "sys", "task", null)

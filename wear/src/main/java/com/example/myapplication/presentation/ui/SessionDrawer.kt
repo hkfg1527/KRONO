@@ -729,7 +729,7 @@ fun SessionDrawer(
                                                     when (row) {
                                                         DrawerRootRow.Models -> SettingsNavRow(
                                                             title = stringResource(R.string.ui_drawer_section_models),
-                                                            value = if (screenMetrics.rootEntryShowsSubtitle) activeModelLabel.ifBlank {
+                                                            value = if (screenMetrics.rootEntryShowsSubtitle && density.fontScale < 1.15f) activeModelLabel.ifBlank {
                                                                 stringResource(R.string.ui_drawer_no_models)
                                                             } else "",
                                                             onClick = {

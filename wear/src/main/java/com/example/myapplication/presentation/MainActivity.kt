@@ -489,7 +489,9 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         val apiKey = intent?.getStringExtra("api_key")
         if (!apiKey.isNullOrBlank()) {
-            preferences.apiKey = apiKey
+            // External intents may carry untrusted extras. API keys are accepted only through
+            // the in-app settings flow and are never persisted from another package.
+            intent.removeExtra("api_key")
         }
         // 安全等级不接受外部 intent 注入：本 Activity 是 exported 的 LAUNCHER，
         // 任何应用都能发 -e security_mode EXPERT，而 EXPERT 等于危险操作自动放行，

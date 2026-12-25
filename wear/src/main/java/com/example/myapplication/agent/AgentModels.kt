@@ -2,6 +2,7 @@ package com.example.myapplication.agent
 
 import com.example.myapplication.agent.contract.ConversationBlock
 import com.example.myapplication.agent.contract.RiskAssessment
+import com.example.myapplication.agent.runtime.HarnessEvent
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -262,6 +263,8 @@ data class AgentExecutionState(
     val isFinished: Boolean = false,
     val errorMessage: String? = null,
     val modelAttempts: ModelAttemptReceipt? = null,
+    /** Local to the runtime owner. Never reconstructed from a model response or IPC. */
+    internal val terminalEvent: HarnessEvent? = null,
 )
 
 enum class TaskStatus { IDLE, RUNNING, WAITING_APPROVAL, COMPLETED, FAILED, CANCELLED, INTERRUPTED }
