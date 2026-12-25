@@ -8,6 +8,12 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.myapplication.R
 import com.example.myapplication.agent.AgentExecutionState
 import com.example.myapplication.agent.ChatSession
+import com.example.myapplication.agent.AuditLogStore
+import com.example.myapplication.agent.ToolInvocationIntent
+import com.example.myapplication.agent.ToolInvocationOutcome
+import com.example.myapplication.agent.ToolInvocationReceipt
+import com.example.myapplication.agent.runtime.AgentRunIdentity
+import java.io.File
 import com.example.myapplication.agent.TaskStatus
 import com.example.myapplication.agent.ToolCall
 import com.example.myapplication.agent.ToolResult
@@ -32,6 +38,34 @@ class LocalTaskDetailsPageTest {
     @get:Rule val compose = createComposeRule()
 
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
+
+    @Test
+    @Config(sdk = [35])
+    fun savedRunShowsOnlyItsOwnReceiptsAndKeepsUnfinishedCallsUnknown() {
+        val audit = AuditLogStore(File(context.cacheDir, "details/audit.jsonl"))
+        val run = AgentRunIdentity.create(7)
+        val other = AgentRunIdentity.create(7)
+        fun add(owner: AgentRunIdentity, id: String, outcome: ToolInvocationOutcome?) {
+            val intent = ToolInvocationIntent(owner.runId, owner.requestId, owner.ownerEpoch, id, "fs.read", "a".repeat(64))
+            audit.beginToolInvocation(intent).getOrThrow()
+            if (outcome != null) audit.recordToolInvocationReceipt(
+                ToolInvocationReceipt(intent, outcome, "b".repeat(64))
+            ).getOrThrow()
+        }
+        add(run, "one", ToolInvocationOutcome.REPORTED_OK)
+        add(other, "one", ToolInvocationOutcome.FAILED)
+        add(run, "two", null)
+        add(run, "three", ToolInvocationOutcome.NOT_RUN)
+        val checkpoint = TaskCheckpoint("session", TaskCheckpointStatus.RECOVERY_REQUIRED,
+            requestId = run.requestId, updatedAtMs = 123, runId = run.runId, ownerEpoch = 7)
+        val result = savedRunReceipts("session", checkpoint, audit)
+        assertEquals(listOf(ToolInvocationOutcome.NOT_RUN, null, ToolInvocationOutcome.REPORTED_OK),
+            result.rows.map { it.outcome })
+        assertTrue(savedRunReceipts("other", checkpoint, audit).rows.isEmpty())
+        assertTrue(savedRunReceipts("session", checkpoint.copy(ownerEpoch = 8), audit).rows.isEmpty())
+        assertTrue(savedRunReceipts("session", checkpoint.copy(requestId = other.requestId), audit).rows.isEmpty())
+        assertTrue(savedRunReceipts("session", checkpoint.copy(status = TaskCheckpointStatus.WAITING_APPROVAL), audit).rows.isEmpty())
+    }
 
     @Test
     @Config(sdk = [35], qualifiers = "zh-rCN-w192dp-h192dp-round-mdpi")

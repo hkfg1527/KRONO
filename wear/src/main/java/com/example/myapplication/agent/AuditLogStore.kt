@@ -2,6 +2,7 @@ package com.example.myapplication.agent
 
 import com.example.myapplication.agent.capability.ScopedToolCapability
 import com.example.myapplication.agent.privilege.PrivilegeBackend
+import com.example.myapplication.agent.runtime.AgentRunIdentity
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -191,6 +192,29 @@ class AuditLogStore(private val file: File) : AuditLogSink, ToolInvocationJourna
     override fun findToolInvocation(runId: String, invocationId: String): Result<ToolInvocationState?> = runCatching {
         require(IDENTIFIER.matches(runId) && IDENTIFIER.matches(invocationId)) { "调用身份无效" }
         withExecutionJournal { journal -> stateFor(readJournal(journal), runId, invocationId) }
+    }
+
+    internal data class RunReport(val toolName: String, val outcome: ToolInvocationOutcome?)
+
+    /** Read one snapshot without creating a missing journal or returning IDs and digests. */
+    internal fun runReports(identity: AgentRunIdentity): List<RunReport> {
+        val source = executionJournalFile
+        if (!source.exists()) return emptyList()
+        val rows = synchronized(processLock(source)) {
+            RandomAccessFile(source, "r").use { journal ->
+                journal.channel.lock(0L, Long.MAX_VALUE, true).use { readJournal(journal) }
+            }
+        }
+        return rows.asSequence()
+            .filter { it.intent.runId == identity.runId }
+            .groupBy { it.intent.invocationId }
+            .mapNotNull { (invocation, group) ->
+                val state = stateFor(group, identity.runId, invocation) ?: return@mapNotNull null
+                if (state.intent.requestId != identity.requestId || state.intent.ownerEpoch != identity.ownerEpoch) {
+                    return@mapNotNull null
+                }
+                RunReport(state.intent.toolName, state.receipt?.outcome)
+            }.asReversed()
     }
 
     private inline fun <T> withExecutionJournal(block: (RandomAccessFile) -> T): T {

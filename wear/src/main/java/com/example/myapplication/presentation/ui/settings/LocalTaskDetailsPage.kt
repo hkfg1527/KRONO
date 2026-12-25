@@ -161,6 +161,20 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
                 .getOrElse { CheckpointSummary(failed = true) }
         }
     }
+    var showReceipts by remember(sessionId, isCurrent) { mutableStateOf(false) }
+    var receipts by remember(sessionId, showReceipts, task?.terminalOrder, resourceRefreshTick) {
+        mutableStateOf<SavedRunReceipts?>(null)
+    }
+    LaunchedEffect(showReceipts, sessionId, task?.terminalOrder, resourceRefreshTick) {
+        if (showReceipts && isCurrent) {
+            receipts = withContext(Dispatchers.IO) {
+                runCatching {
+                    val saved = dependencies.taskCheckpoints.load(sessionId)
+                    savedRunReceipts(sessionId, saved, dependencies.auditLogStore)
+                }.getOrElse { SavedRunReceipts(failed = true) }
+            }
+        }
+    }
     var resourceSummary by remember(dependencies) { mutableStateOf<DeviceResourceSummary?>(null) }
     var refreshingResources by remember { mutableStateOf(false) }
     LaunchedEffect(dependencies, resourceRefreshTick) {
@@ -209,6 +223,43 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
                 Button(modifier = Modifier.fillMaxWidth(), onClick = {
                     nativeOwner.stopFromLocalDetails(sessionId, snapshot.tasks[sessionId]?.terminalOrder ?: 0L)
                 }) { Text(stringResource(R.string.settings_task_stop)) }
+            }
+        }
+        if (projection.isCurrentSession) {
+            item(key = "saved-receipts-toggle") {
+                OutlinedButton(
+                    onClick = { showReceipts = !showReceipts },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = {
+                        Text(
+                            stringResource(if (showReceipts) R.string.run_receipts_hide else R.string.run_receipts_show),
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Center,
+                        )
+                    },
+                )
+            }
+            if (showReceipts) {
+                val saved = receipts
+                item(key = "saved-receipts-status") {
+                    val message = when {
+                        saved == null -> stringResource(R.string.run_receipts_loading)
+                        saved.failed -> stringResource(R.string.run_receipts_error)
+                        saved.rows.isEmpty() -> stringResource(R.string.run_receipts_empty)
+                        else -> stringResource(
+                            R.string.run_receipts_scope,
+                            java.text.DateFormat.getDateTimeInstance(
+                                java.text.DateFormat.SHORT, java.text.DateFormat.SHORT,
+                            ).format(java.util.Date(requireNotNull(saved.checkpointTime))),
+                        )
+                    }
+                    LocalTaskInfoCard(message)
+                }
+                if (saved != null) {
+                    items(count = saved.rows.size, key = { "saved-receipt-$it" }) { index ->
+                        SavedReceiptCard(saved.rows[index], saved.rows.size - index)
+                    }
+                }
             }
         }
         item {

@@ -26,7 +26,7 @@
     <string name="settings_task_tool_counts">Active tools %1$d · observed results %2$d</string>
     <string name="settings_task_evidence_current_only">This comes from the visible session history only.</string>
     <string name="settings_task_evidence_runtime_only">This is a current runtime observation, not a durable verification.</string>
-    <string name="settings_task_evidence_not_durable">No durable receipt or verifier cursor is exposed on this page.</string>
+    <string name="settings_task_evidence_not_durable">This status alone does not verify the result.</string>
     <string name="settings_task_approval_read_only">Approval is handled in the original task surface; this page is read-only.</string>
     <string name="settings_task_projection_limited">Some history is limited or recovering; the page does not fill missing events.</string>
     <string name="settings_task_error_present">The runtime reported an error. Details are kept out of this summary.</string>
@@ -50,4 +50,14 @@
     <string name="settings_task_resources_off">Off</string>
     <string name="settings_task_resources_refresh">Refresh snapshot</string>
     <string name="settings_task_resources_refreshing">Refreshing…</string>
+    <string name="run_receipts_show">View saved receipts</string>
+    <string name="run_receipts_hide">Hide saved receipts</string>
+    <string name="run_receipts_loading">Reading saved receipts…</string>
+    <string name="run_receipts_error">Cannot read the journal. Close and reopen to retry.</string>
+    <string name="run_receipts_empty">No matching tool records for the latest checkpoint in this chat.</string>
+    <string name="run_receipts_scope">Latest checkpoint in this chat · %1$s. Newest calls first. Reports have not been independently verified.</string>
+    <string name="run_receipt_item">%1$d · %2$s</string>
+    <string name="run_receipt_other">Other tool</string>
+    <string name="run_receipt_pending">No final receipt. Check the result before retrying.</string>
+    <string name="run_receipt_confirmation">Needs confirmation. Check the original app.</string>
 </resources>
