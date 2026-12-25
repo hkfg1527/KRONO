@@ -31,4 +31,23 @@
     <string name="settings_task_projection_limited">Some history is limited or recovering; the page does not fill missing events.</string>
     <string name="settings_task_error_present">The runtime reported an error. Details are kept out of this summary.</string>
     <string name="settings_task_checking_history">Checking the visible session history…</string>
+    <string name="settings_task_checkpoints_title">Durable checkpoints</string>
+    <string name="settings_task_checkpoints_loading">Reading checkpoints…</string>
+    <string name="settings_task_checkpoints_failed">Failed to read checkpoints.</string>
+    <string name="settings_task_checkpoints_total">Checkpoints · %1$d</string>
+    <string name="settings_task_checkpoints_counts">Recovery %1$d · Waiting %2$d · Interrupted %3$d</string>
+    <string name="settings_task_resources_title">Device &amp; resources</string>
+    <string name="settings_task_resources_loading">Reading device snapshot…</string>
+    <string name="settings_task_resources_failed">Failed to read device snapshot.</string>
+    <string name="settings_task_resources_unknown_value">—</string>
+    <string name="settings_task_resources_ram">Free RAM %1$s / %2$s MiB</string>
+    <string name="settings_task_resources_ram_low">Free RAM %1$s / %2$s MiB (low)</string>
+    <string name="settings_task_resources_storage">Free storage %1$s / %2$s MiB</string>
+    <string name="settings_task_resources_battery">Battery · %1$s</string>
+    <string name="settings_task_resources_charging">charging</string>
+    <string name="settings_task_resources_power_save">Power save · %1$s</string>
+    <string name="settings_task_resources_on">On</string>
+    <string name="settings_task_resources_off">Off</string>
+    <string name="settings_task_resources_refresh">Refresh snapshot</string>
+    <string name="settings_task_resources_refreshing">Refreshing…</string>
 </resources>

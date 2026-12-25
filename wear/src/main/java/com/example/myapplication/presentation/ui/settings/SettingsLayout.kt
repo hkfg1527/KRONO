@@ -34,6 +34,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -51,6 +52,7 @@ import androidx.wear.compose.material3.Card
 import androidx.wear.compose.material3.CardDefaults
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
+import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.ScrollIndicator
@@ -250,14 +252,12 @@ fun SettingsEdgeBackButton(onBack: () -> Unit, size: EdgeButtonSize = EdgeButton
         colors = ButtonDefaults.buttonColors(),
         modifier = Modifier.semantics { contentDescription = label },
     ) {
-        val ink = LocalContentColor.current
-        androidx.compose.foundation.Canvas(Modifier.size(20.dp)) {
-            val cap = androidx.compose.ui.graphics.StrokeCap.Round
-            val elbow = androidx.compose.ui.geometry.Offset(this.size.width * 0.34f, center.y)
-            val x = this.size.width * 0.66f
-            drawLine(ink, elbow, androidx.compose.ui.geometry.Offset(x, this.size.height * 0.18f), 2.dp.toPx(), cap)
-            drawLine(ink, elbow, androidx.compose.ui.geometry.Offset(x, this.size.height * 0.82f), 2.dp.toPx(), cap)
-        }
+        Icon(
+            painter = painterResource(R.drawable.ic_arrow_back_24),
+            contentDescription = null,
+            tint = LocalContentColor.current,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
@@ -547,13 +547,12 @@ fun SettingsOptionRow(
                     modifier = Modifier.size(20.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val ink = MaterialTheme.colorScheme.onPrimary
-                    androidx.compose.foundation.Canvas(Modifier.size(12.dp)) {
-                        val elbow = androidx.compose.ui.geometry.Offset(size.width * 0.4f, size.height * 0.76f)
-                        val cap = androidx.compose.ui.graphics.StrokeCap.Round
-                        drawLine(ink, androidx.compose.ui.geometry.Offset(0.1f * size.width, 0.48f * size.height), elbow, 2.dp.toPx(), cap)
-                        drawLine(ink, elbow, androidx.compose.ui.geometry.Offset(0.9f * size.width, 0.24f * size.height), 2.dp.toPx(), cap)
-                    }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_check_24),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(14.dp),
+                    )
                 }
             }
         }

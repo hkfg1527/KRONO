@@ -22,6 +22,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -299,61 +300,48 @@ fun SpringColoredToolPill(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        // 44dp 触控热区包住 26dp 视觉胶囊：一眼是"一粒小标签"，不是"一张卡片"
-        Box(
+        val summaryLabel = when {
+            isExecuting -> stringResource(R.string.ui_tool_running)
+            unconfirmed(toolCall.resultSummary) -> stringResource(R.string.ui_receipt_unknown)
+            else -> primarySummary(toolCall.resultSummary).orEmpty()
+        }
+        val action = stringResource(if (isExpanded) R.string.ui_tool_hide else R.string.ui_tool_show)
+        Row(
             modifier = Modifier
-                .heightIn(min = Wear.Size.Touch)
-                .clickable { onToggle() }
+                .clip(CircleShape)
+                .background(pillBackground)
+                .border(1.dp, pillBorder, CircleShape)
+                .clickable(role = Role.Button, onClickLabel = action, onClick = onToggle)
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 16.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Wear.Space.Sm)
         ) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .height(Wear.Size.BadgeHeight + 6.dp)
-                    .clip(shape)
-                    .background(pillBackground)
-                    .border(1.dp, pillBorder, shape)
-                    .padding(horizontal = Wear.Space.Sm),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Wear.Space.Xs)
-            ) {
-                // 图标位：6dp 纯色几何圆点 (tagColor)，执行中呼吸
-                Canvas(modifier = Modifier.size(6.dp)) {
-                    drawCircle(color = tagColor, radius = size.minDimension / 2f * dotScale)
-                }
-
-                // 胶囊标题写明"调用哪个工具"：工具名与设置页里的工具项同一个名字
+            Canvas(modifier = Modifier.size(6.dp)) {
+                drawCircle(color = tagColor, radius = size.minDimension / 2f * dotScale)
+            }
+            Column(Modifier.weight(1f, fill = false)) {
                 BasicText(
                     text = meta.displayNameRes?.let { stringResource(it) } ?: meta.toolName,
-                    modifier = Modifier.weight(1f, fill = false),
-                    style = Wear.TextCaption.copy(color = Wear.Palette.TextPrimary),
+                    style = Wear.TextBody.copy(color = Wear.Palette.TextPrimary),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-
-                // 状态说明 (running/success/failed 只点缀在文字颜色上)
-                // 摘要只留第一段，宽度不足时缩略摘要而不是工具名，完整信息在展开态
-                val summaryLabel = if (isExecuting) {
-                    stringResource(R.string.ui_tool_running)
-                } else {
-                    if (unconfirmed(toolCall.resultSummary)) stringResource(R.string.ui_receipt_unknown)
-                    else primarySummary(toolCall.resultSummary).orEmpty()
+                if (summaryLabel.isNotBlank()) {
+                    BasicText(
+                        text = "· $summaryLabel",
+                        style = Wear.TextCaption.copy(color = statusColor),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                BasicText(
-                    text = "· $summaryLabel",
-                    modifier = Modifier.weight(1f),
-                    style = Wear.TextCaption.copy(color = statusColor),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                // 弹性箭头指示
-                BasicText(
-                    text = "›",
-                    modifier = Modifier.graphicsLayer { rotationZ = arrowRotation },
-                    style = Wear.TextCaption.copy(color = tagColor),
-                    maxLines = 1
-                )
             }
+            BasicText(
+                text = "›",
+                modifier = Modifier.graphicsLayer { rotationZ = arrowRotation },
+                style = Wear.TextBody.copy(color = tagColor),
+                maxLines = 1
+            )
         }
 
         // 弹性展开详情卡片
@@ -402,7 +390,7 @@ fun SpringColoredToolPill(
                         )
                         BasicText(
                             text = stringResource(R.string.ui_tool_result, toolCall.resultSummary),
-                            style = Wear.TextMono.copy(color = statusColor),
+                            style = Wear.TextBody.copy(color = Wear.Palette.TextPrimary),
                             overflow = TextOverflow.Ellipsis
                         )
                     }

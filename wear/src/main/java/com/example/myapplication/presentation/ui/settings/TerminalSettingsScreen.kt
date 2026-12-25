@@ -46,6 +46,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,7 +102,7 @@ fun TerminalSettingsScreen(
     val lineDp = TerminalGrid.LineHeightDp.dp
     val marginPx = TerminalGrid.marginPx(densityScale)
 
-    val valuesState = remember { mutableStateOf(store.snapshot()) }
+    val valuesState = remember { mutableStateOf(store.uiSnapshot()) }
     val cursorState = remember { mutableIntStateOf(0) }
     val remainderState = remember { mutableFloatStateOf(0f) }
     val editingState = remember { mutableStateOf<SettingsKey?>(null) }
@@ -107,7 +110,7 @@ fun TerminalSettingsScreen(
     val fetchingModelsState = remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val requestBackgroundTaskChange = rememberBackgroundTaskToggle(store) {
-        valuesState.value = store.snapshot()
+        valuesState.value = store.uiSnapshot()
     }
 
     val values = valuesState.value
@@ -119,6 +122,12 @@ fun TerminalSettingsScreen(
     }
     // 进入只读详情时卸载列表，避免表冠同时驱动被覆盖的行。
     val overlay = overlayState.value
+    LaunchedEffect(store, overlay) {
+        if (overlay == null) {
+            store.refreshActionLabels()
+            valuesState.value = store.uiSnapshot()
+        }
+    }
     if (overlay == SettingsKey.LOCAL_TASK_DETAILS) {
         val close = { overlayState.value = null }
         BackHandler(onBack = close)
@@ -151,7 +160,7 @@ fun TerminalSettingsScreen(
     }
     if (overlay == SettingsKey.ABOUT) {
         val close = {
-            valuesState.value = store.snapshot()
+            valuesState.value = store.uiSnapshot()
             overlayState.value = null
         }
         BackHandler(onBack = close)
@@ -299,7 +308,7 @@ fun TerminalSettingsScreen(
                         scope.launch {
                             val outcome = store.fetchRemoteModels()
                             fetchingModelsState.value = false
-                            valuesState.value = store.snapshot()
+                            valuesState.value = store.uiSnapshot()
                             if (outcome is ModelFetchOutcome.Success) {
                                 context.vibrateConfirm()
                             } else {
@@ -313,7 +322,7 @@ fun TerminalSettingsScreen(
                         scope.launch {
                             runCatching { store.runNetworkDiagnostics() }
                             fetchingModelsState.value = false
-                            valuesState.value = store.snapshot()
+                            valuesState.value = store.uiSnapshot()
                             context.vibrateConfirm()
                         }
                     }
@@ -324,7 +333,7 @@ fun TerminalSettingsScreen(
                     context.vibrateConfirm()
                 }
             }
-            valuesState.value = store.snapshot()
+            valuesState.value = store.uiSnapshot()
         }
 
         fun nudge(index: Int, steps: Int) {
@@ -335,7 +344,7 @@ fun TerminalSettingsScreen(
                 item.key,
                 stepNumber(control.value, steps, control.min, control.max, control.step),
             )
-            valuesState.value = store.snapshot()
+            valuesState.value = store.uiSnapshot()
             context.vibrateTick()
         }
 
@@ -458,9 +467,10 @@ fun TerminalSettingsScreen(
             TerminalTextEditor(
                 titleRes = editItem.titleRes,
                 key = editKey,
+                secret = (editItem.control as? SettingControl.Text)?.secret == true,
                 store = store,
                 onDone = {
-                    valuesState.value = store.snapshot()
+                    valuesState.value = store.uiSnapshot()
                     editingState.value = null
                 },
                 onCancel = { editingState.value = null },
@@ -479,7 +489,7 @@ fun TerminalSettingsScreen(
                     tuning = tuning,
                     values = values,
                     store = store,
-                    onChanged = { valuesState.value = store.snapshot() },
+                    onChanged = { valuesState.value = store.uiSnapshot() },
                     onClose = { overlayState.value = null },
                 )
             } else {
@@ -488,7 +498,7 @@ fun TerminalSettingsScreen(
         }
         SettingsKey.MEMORY_MANAGE -> TerminalMemoryOverlay(
             store = store,
-            onChanged = { valuesState.value = store.snapshot() },
+            onChanged = { valuesState.value = store.uiSnapshot() },
             onClose = { overlayState.value = null },
         )
         else -> Unit
@@ -653,7 +663,7 @@ private fun terminalValueText(item: SettingItem, selected: Boolean): String = wh
         if (selected) "$summary ▸" else summary
     }
     is SettingControl.Action -> {
-        val label = control.statusLabel.ifBlank { stringResource(R.string.settings_action_run) }
+        val label = actionValueText(control)
         if (selected) "$label ▸" else label
     }
     is SettingControl.MemoryList -> {
@@ -670,7 +680,7 @@ private fun terminalValueText(item: SettingItem, selected: Boolean): String = wh
  * **密钥原文永不回填** —— 它根本不在快照里。
  */
 private fun currentTextFor(key: SettingsKey, store: SettingsStore): String {
-    val values = store.snapshot()
+    val values = store.uiSnapshot()
     return when (key) {
         SettingsKey.BASE_URL -> values.baseUrl
         SettingsKey.MODEL_ALIAS -> values.modelAliases[values.modelName.lowercase()].orEmpty()
@@ -694,6 +704,7 @@ private fun currentTextFor(key: SettingsKey, store: SettingsStore): String {
 private fun TerminalTextEditor(
     @androidx.annotation.StringRes titleRes: Int,
     key: SettingsKey,
+    secret: Boolean,
     store: SettingsStore,
     onDone: () -> Unit,
     onCancel: () -> Unit,
@@ -761,7 +772,11 @@ private fun TerminalTextEditor(
                         textStyle = style,
                         cursorBrush = SolidColor(TerminalPalette.Foreground),
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = ImeAction.Done,
+                            keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
+                        ),
                         keyboardActions = KeyboardActions(onDone = { save() }),
                         modifier = Modifier
                             .fillMaxWidth()

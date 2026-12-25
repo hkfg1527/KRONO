@@ -3,13 +3,17 @@ package com.example.myapplication.presentation.ui.settings
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.example.myapplication.presentation.SettingsUi
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import com.example.myapplication.R
+import com.example.myapplication.agent.profile.BodyWearState
+import com.example.myapplication.agent.profile.DeviceGuardState
 import com.example.myapplication.agent.profile.ExecutionProfile
 import com.example.myapplication.agent.profile.ProfileAdmission
 import com.example.myapplication.agent.profile.ProfileAdmissionMode
 import com.example.myapplication.agent.profile.ProfileAdmissionReason
 import com.example.myapplication.agent.profile.ProfileSnapshot
+import com.example.myapplication.agent.profile.ThermalPressure
 import com.example.myapplication.presentation.ui.theme.WearMaterialTheme
 import org.junit.Rule
 import org.junit.Test
@@ -157,6 +161,38 @@ class ProfileAdmissionDetailsTest {
         compose.onNodeWithText("Balanced", useUnmergedTree = true).performClick()
         assertEquals("Balanced", picked)
     }
+
+    @Test
+    fun deviceGuardCardShowsInactiveUnknownWhenMonitorNotRunning() {
+        compose.setContent {
+            WearMaterialTheme {
+                DeviceGuardCard(guardState = null)
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Off-body & thermal guard", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Monitor not running / Unknown", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Allowed", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun deviceGuardCardReflectsOnBodyAndThermalPauseStates() {
+        compose.setContent {
+            WearMaterialTheme {
+                DeviceGuardCard(
+                    guardState = DeviceGuardState(
+                        wearState = BodyWearState.OFF_BODY,
+                        thermalPressure = ThermalPressure.SEVERE,
+                        timestampMs = 1_000L,
+                    ),
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Off wrist", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Severe", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Paused (thermal)", useUnmergedTree = true).assertExists()
+    }
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -184,5 +220,8 @@ class ProfileAdmissionDetailsChineseTest {
         compose.waitForIdle()
         compose.onNodeWithText("下一任务预览", useUnmergedTree = true).assertExists()
         compose.onNodeWithText("暂无准入观测", useUnmergedTree = true).assertExists()
+        SettingsUi.scrollTo(compose, "离腕与热保护状态")
+        compose.onNodeWithText("离腕与热保护状态", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("监控未启动 / 未知", useUnmergedTree = true).assertExists()
     }
 }

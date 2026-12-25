@@ -22,4 +22,21 @@
     <string name="profile_admission_reason_not_charging">Not charging</string>
     <string name="profile_admission_reason_foreground_contention">Foreground contention</string>
     <string name="profile_admission_reason_cancelled">Cancelled</string>
+    <string name="profile_guard_title">Off-body &amp; thermal guard</string>
+    <string name="profile_guard_monitor_inactive">Monitor not running / Unknown</string>
+    <string name="profile_guard_wear_label">Wrist state</string>
+    <string name="profile_guard_wear_on_body">On wrist</string>
+    <string name="profile_guard_wear_off_body">Off wrist</string>
+    <string name="profile_guard_wear_unknown">Unknown</string>
+    <string name="profile_guard_thermal_label">Thermal state</string>
+    <string name="profile_guard_thermal_normal">Normal</string>
+    <string name="profile_guard_thermal_moderate">Moderate</string>
+    <string name="profile_guard_thermal_severe">Severe</string>
+    <string name="profile_guard_thermal_critical">Critical</string>
+    <string name="profile_guard_thermal_unknown">Unknown</string>
+    <string name="profile_guard_policy_label">High-power guard</string>
+    <string name="profile_guard_policy_allow">Allowed</string>
+    <string name="profile_guard_policy_deny_on_body">Remove watch first</string>
+    <string name="profile_guard_policy_manual_confirm">Manual confirm required</string>
+    <string name="profile_guard_policy_pause_thermal">Paused (thermal)</string>
 </resources>

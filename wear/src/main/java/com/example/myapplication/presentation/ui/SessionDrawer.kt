@@ -3,9 +3,9 @@ package com.example.myapplication.presentation.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -18,12 +18,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,33 +45,49 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import androidx.wear.compose.material3.Button
+import androidx.wear.compose.material3.Card
+import androidx.wear.compose.material3.CardDefaults
+import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.IconButton
+import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.OutlinedButton
+import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.TextButton
+import com.example.myapplication.presentation.ui.brand.BrandId
 import com.example.myapplication.presentation.ui.scroll.SilkyMotion
 import com.example.myapplication.presentation.ui.scroll.SilkyMotions
-import androidx.wear.compose.material3.MaterialTheme
-import androidx.wear.compose.material3.Text
 import com.example.myapplication.R
 import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.ApiProtocol
+import com.example.myapplication.agent.ModelConfig
 import com.example.myapplication.agent.ModelConfigCodec
 import com.example.myapplication.agent.ChatSession
 import com.example.myapplication.agent.TaskStatus
@@ -97,6 +117,7 @@ import com.example.myapplication.presentation.ui.settings.motionSpec
 import com.example.myapplication.presentation.ui.settings.selectedChoiceIndex
 import com.example.myapplication.presentation.ui.settings.vibrateTick
 import com.example.myapplication.presentation.ui.theme.Wear
+import com.example.myapplication.presentation.ui.theme.dangerButtonColors
 import com.example.myapplication.presentation.ui.theme.dangerContainerColor
 import com.example.myapplication.presentation.ui.theme.dangerContentColor
 import com.example.myapplication.presentation.ui.metrics.rememberScreenMetrics
@@ -226,8 +247,12 @@ fun SessionDrawer(
         }
         val hasModels = !ModelLabels.isEmpty(availableModels)
         val rawConfigs = preferences?.modelConfigsJson
-        val aliases = remember(rawConfigs) {
-            ModelConfigCodec.decode(rawConfigs).configs.filter { it.displayName.isNotBlank() && it.displayName != it.id }
+        val modelConfigsById = remember(rawConfigs) {
+            ModelConfigCodec.decode(rawConfigs).configs.associateBy { it.id.lowercase() }
+        }
+        val aliases = remember(modelConfigsById) {
+            modelConfigsById.values
+                .filter { it.displayName.isNotBlank() && it.displayName != it.id }
                 .associate { it.id.lowercase() to it.displayName }
         }
         val activeModelLabel = remember(currentModelName, availableModels, aliases) {
@@ -236,6 +261,22 @@ fun SessionDrawer(
         }
         val atRoot = WingMenuHierarchy.isRoot(menu) && !quickPageOpen
         var prefRevision by remember { mutableStateOf(0) }
+        val baseUrl = remember(prefRevision, isOpen) { preferences?.baseUrl.orEmpty() }
+        val activeMeta = remember(currentModelName, availableModels, modelConfigsById, baseUrl) {
+            DrawerModelPresenter.projectActiveModel(
+                currentModelName = currentModelName,
+                availableModels = availableModels,
+                configsById = modelConfigsById,
+                baseUrl = baseUrl,
+            )
+        }
+        val heroStatus = remember(sessions.size, liveTasks) {
+            DrawerModelPresenter.heroStatusSummary(
+                sessionCount = sessions.size,
+                liveTaskCount = liveTasks.size,
+                waitingApprovalCount = liveTasks.count { it.taskStatus == TaskStatus.WAITING_APPROVAL },
+            )
+        }
         val thinkingEnabled = remember(prefRevision, isOpen) { preferences?.defaultThinkingEnabled ?: true }
         val subAgentEnabled = remember(prefRevision, isOpen) { preferences?.subAgentEnabled ?: false }
         val mcpEnabled = remember(prefRevision, isOpen) { preferences?.isMcpEnabled ?: false }
@@ -482,6 +523,13 @@ fun SessionDrawer(
                                                         null
                                                     },
                                                     valueColor = MaterialTheme.colorScheme.primary,
+                                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    leading = {
+                                                        BrandMarkBadge(
+                                                            badge = activeMeta.badge,
+                                                            size = 28.dp,
+                                                        )
+                                                    },
                                                 )
                                             }
                                         }
@@ -507,6 +555,29 @@ fun SessionDrawer(
                                                         translationY = WingMenuTransformMath.ChildRiseDp.toPx() * (1f - progress)
                                                     }
                                                 },
+                                                rowWrapper = { index, _ ->
+                                                    val modelId = availableModels[index]
+                                                    val isSelected = index == selectedIdx
+                                                    val meta = remember(modelId, modelConfigsById, baseUrl, isSelected) {
+                                                        DrawerModelPresenter.projectModel(
+                                                            modelId = modelId,
+                                                            config = modelConfigsById[modelId.lowercase()],
+                                                            baseUrl = baseUrl,
+                                                            isActiveModel = isSelected,
+                                                        )
+                                                    }
+                                                    SettingsRowFrame(
+                                                        index = 2 + index,
+                                                        motion = motion,
+                                                        playEnter = false,
+                                                    ) {
+                                                        ModelChoiceCard(
+                                                            meta = meta,
+                                                            isSelected = isSelected,
+                                                            onClick = { onSelectModel?.invoke(modelId) },
+                                                        )
+                                                    }
+                                                },
                                                 onPick = { model ->
                                                     onSelectModel?.invoke(model)
                                                 }
@@ -519,48 +590,35 @@ fun SessionDrawer(
                                         if (history != null) {
                                             if (onHistoryQuery != null) item(key = "history_search") {
                                                 SettingsRowFrame(index = 1, motion = motion, playEnter = false) {
-                                                    BasicTextField(
-                                                        value = history.query,
-                                                        onValueChange = onHistoryQuery,
-                                                        modifier = Modifier.fillMaxWidth().padding(Wear.Space.Sm),
-                                                        singleLine = true,
-                                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                                            color = MaterialTheme.colorScheme.onSurface),
-                                                        decorationBox = { field ->
-                                                            Box {
-                                                                if (history.query.isEmpty()) androidx.wear.compose.material3.Text(
-                                                                    stringResource(R.string.ui_history_search_title),
-                                                                    style = MaterialTheme.typography.bodySmall)
-                                                                field()
-                                                            }
-                                                        },
+                                                    HistorySearchBar(
+                                                        query = history.query,
+                                                        onQueryChange = onHistoryQuery,
                                                     )
                                                 }
                                             }
-                                            if (onHistoryQuery != null && history.query.isNotBlank()) item(key = "history_search_clear") {
-                                                SettingsNavRow(title = stringResource(R.string.ui_history_search_clear),
-                                                    value = "", onClick = { onHistoryQuery("") })
-                                            }
-                                            item(key = "history_next") {
-                                                SettingsRowFrame(index = 1, motion = motion, playEnter = false) {
-                                                    val next = page?.nextOffset
-                                                    SettingsNavRow(
-                                                        title = stringResource(R.string.ui_history_next),
-                                                        value = "",
-                                                        enabled = next != null,
-                                                        onClick = { next?.let(onHistoryPage) },
-                                                    )
-                                                }
-                                            }
-                                            item(key = "history_previous") {
-                                                SettingsRowFrame(index = 2, motion = motion, playEnter = false) {
-                                                    val previous = page?.previousOffset
-                                                    SettingsNavRow(
-                                                        title = stringResource(R.string.ui_history_previous),
-                                                        value = "",
-                                                        enabled = previous != null,
-                                                        onClick = { previous?.let(onHistoryPage) },
-                                                    )
+                                        }
+                                        if (page != null && (page.previousOffset != null || page.nextOffset != null)) {
+                                            item(key = "history_navigation") {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(Wear.Space.Xs),
+                                                ) {
+                                                    page.previousOffset?.let { offset ->
+                                                        OutlinedButton(
+                                                            onClick = { onHistoryPage(offset) },
+                                                            modifier = Modifier.weight(1f),
+                                                        ) {
+                                                            Text(stringResource(R.string.ui_history_previous))
+                                                        }
+                                                    }
+                                                    page.nextOffset?.let { offset ->
+                                                        OutlinedButton(
+                                                            onClick = { onHistoryPage(offset) },
+                                                            modifier = Modifier.weight(1f),
+                                                        ) {
+                                                            Text(stringResource(R.string.ui_history_next))
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -692,7 +750,7 @@ fun SessionDrawer(
                                                             {
                                                                 ConfirmDeleteButton(
                                                                     label = stringResource(R.string.ui_bottom_stop),
-                                                                    color = dangerContentColor(),
+                                                                    isDanger = true,
                                                                     onClick = { stop(task.id) },
                                                                 )
                                                             }
@@ -732,6 +790,18 @@ fun SessionDrawer(
                                                             value = if (screenMetrics.rootEntryShowsSubtitle && density.fontScale < 1.15f) activeModelLabel.ifBlank {
                                                                 stringResource(R.string.ui_drawer_no_models)
                                                             } else "",
+                                                            subtitle = when (heroStatus.taskState) {
+                                                                DrawerTaskState.WAITING_APPROVAL -> stringResource(R.string.ui_live_waiting)
+                                                                DrawerTaskState.RUNNING -> stringResource(R.string.ui_live_running)
+                                                                DrawerTaskState.IDLE -> null
+                                                            },
+                                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                            leading = {
+                                                                BrandMarkBadge(
+                                                                    badge = activeMeta.badge,
+                                                                    size = 28.dp,
+                                                                )
+                                                            },
                                                             onClick = {
                                                                 context.vibrateTick()
                                                                 menu = WingMenuHierarchy.enter(menu, WingMenuPage.Model)
@@ -769,6 +839,31 @@ fun SessionDrawer(
                                                         )
                                                     }
                                                 }
+                                            }
+                                        }
+                                        item(key = "root_hero_hub") {
+                                            SettingsRowFrame(
+                                                index = rootRows.size + 2,
+                                                motion = motion,
+                                                playEnter = false,
+                                            ) {
+                                                DrawerHeroConsoleCard(
+                                                    activeMeta = activeMeta,
+                                                    activeLabel = activeModelLabel.ifBlank {
+                                                        stringResource(R.string.ui_drawer_no_models)
+                                                    },
+                                                    heroStatus = heroStatus,
+                                                    compact = screenMetrics.isCompact || density.fontScale > 1.05f,
+                                                    canCreateSession = !historyReadOnly,
+                                                    onCreateSession = {
+                                                        context.vibrateTick()
+                                                        onCreateSession()
+                                                    },
+                                                    onSwitchModel = {
+                                                        context.vibrateTick()
+                                                        menu = WingMenuHierarchy.enter(menu, WingMenuPage.Model)
+                                                    },
+                                                )
                                             }
                                         }
                                     }
@@ -956,7 +1051,7 @@ private fun SessionRow(
                 ) {
                     ConfirmDeleteButton(
                         label = stringResource(R.string.ui_common_delete),
-                        color = dangerContentColor(),
+                        isDanger = true,
                         onClick = {
                             confirmingDelete = false
                             onDelete?.invoke()
@@ -964,7 +1059,7 @@ private fun SessionRow(
                     )
                     ConfirmDeleteButton(
                         label = stringResource(R.string.ui_common_cancel),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        isDanger = false,
                         onClick = { confirmingDelete = false }
                     )
                 }
@@ -994,41 +1089,470 @@ internal fun SessionDrawerModalHost(
 }
 
 @Composable
+private fun DrawerHeroConsoleCard(
+    activeMeta: DrawerModelMeta,
+    activeLabel: String,
+    heroStatus: DrawerHeroStatus,
+    compact: Boolean,
+    canCreateSession: Boolean,
+    onCreateSession: () -> Unit,
+    onSwitchModel: () -> Unit,
+) {
+    val shape = RoundedCornerShape(Wear.Radius.Card)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .padding(SettingsLayout.RowContentPadding),
+        verticalArrangement = Arrangement.spacedBy(Wear.Space.Sm),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Wear.Space.Sm),
+        ) {
+            BrandMarkBadge(badge = activeMeta.badge, size = 32.dp)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = activeLabel,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (activeMeta.showSecondaryId) {
+                    Text(
+                        text = activeMeta.modelId,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Wear.Space.Xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StatusPill(
+                text = stringResource(R.string.ui_drawer_sessions_count, heroStatus.sessionCount),
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            when (heroStatus.taskState) {
+                DrawerTaskState.WAITING_APPROVAL -> StatusPill(
+                    text = stringResource(R.string.ui_live_waiting),
+                    containerColor = dangerContainerColor(),
+                    contentColor = dangerContentColor(),
+                )
+
+                DrawerTaskState.RUNNING -> StatusPill(
+                    text = stringResource(R.string.ui_live_running),
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+
+                DrawerTaskState.IDLE -> Unit
+            }
+        }
+        if (activeMeta.capabilities.isNotEmpty() || activeMeta.contextLabel != null) {
+            CapabilityTagRow(
+                capabilities = activeMeta.capabilities,
+                contextLabel = activeMeta.contextLabel,
+                selected = false,
+            )
+        }
+        val buttonPadding = PaddingValues(horizontal = Wear.Space.Sm, vertical = Wear.Space.Xs)
+        if (compact) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(Wear.Space.Xs),
+            ) {
+                Button(
+                    onClick = onCreateSession,
+                    enabled = canCreateSession,
+                    contentPadding = buttonPadding,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = Wear.Size.ChipHeight),
+                ) {
+                    Text(
+                        text = stringResource(R.string.ui_drawer_new_chat),
+                        style = MaterialTheme.typography.labelMedium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                OutlinedButton(
+                    onClick = onSwitchModel,
+                    contentPadding = buttonPadding,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = Wear.Size.ChipHeight),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_model_hub_picker),
+                        style = MaterialTheme.typography.labelMedium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Wear.Space.Xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = onCreateSession,
+                    enabled = canCreateSession,
+                    contentPadding = buttonPadding,
+                    modifier = Modifier.weight(1f).heightIn(min = Wear.Size.ChipHeight),
+                ) {
+                    Text(
+                        text = stringResource(R.string.ui_drawer_new_chat),
+                        style = MaterialTheme.typography.labelSmall,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                OutlinedButton(
+                    onClick = onSwitchModel,
+                    contentPadding = buttonPadding,
+                    modifier = Modifier.weight(1f).heightIn(min = Wear.Size.ChipHeight),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_model_hub_picker),
+                        style = MaterialTheme.typography.labelSmall,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelChoiceCard(
+    meta: DrawerModelMeta,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    val shape = RoundedCornerShape(18.dp)
+    val containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
+    val contentColor = if (isSelected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val borderColor = if (isSelected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+    Card(
+        onClick = {
+            context.vibrateTick()
+            onClick()
+        },
+        shape = shape,
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
+        contentPadding = SettingsLayout.RowContentPadding,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = SettingsLayout.RowMinHeight)
+            .semantics { this.selected = isSelected },
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Wear.Space.Sm),
+        ) {
+            BrandMarkBadge(badge = meta.badge, size = 28.dp)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = meta.displayLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = contentColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (meta.showSecondaryId) {
+                    Text(
+                        text = meta.modelId,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = contentColor.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (meta.capabilities.isNotEmpty() || meta.contextLabel != null) {
+                    CapabilityTagRow(
+                        capabilities = meta.capabilities,
+                        contextLabel = meta.contextLabel,
+                        selected = isSelected,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .then(
+                        if (isSelected) {
+                            Modifier.background(MaterialTheme.colorScheme.primary)
+                        } else {
+                            Modifier.border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                        }
+                    ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BrandMarkBadge(badge: DrawerModelBadge, size: Dp) {
+    val useMark = badge.useBrandMark && badge.brand.markRes != 0
+    val containerColor = if (useMark) {
+        badge.brand.accent.copy(alpha = 0.18f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
+    val strokeColor = if (useMark) {
+        badge.brand.accent.copy(alpha = 0.42f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(containerColor)
+            .border(0.5.dp, strokeColor, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (useMark) {
+            Icon(
+                painter = painterResource(badge.brand.markRes),
+                contentDescription = null,
+                tint = badge.brand.accent,
+                modifier = Modifier.size(size * 0.58f),
+            )
+        } else {
+            Text(
+                text = badge.initial,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatusPill(
+    text: String,
+    containerColor: Color,
+    contentColor: Color,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(Wear.Radius.Pill))
+            .background(containerColor)
+            .padding(horizontal = Wear.Space.Sm, vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun CapabilityTagRow(
+    capabilities: List<DrawerCapabilityTag>,
+    contextLabel: String?,
+    selected: Boolean,
+) {
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(Wear.Space.Xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        capabilities.forEach { tag ->
+            StatusPill(
+                text = tag.label,
+                containerColor = containerColor,
+                contentColor = contentColor,
+            )
+        }
+        if (contextLabel != null) {
+            StatusPill(
+                text = contextLabel,
+                containerColor = containerColor,
+                contentColor = contentColor,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HistorySearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val clearDescription = stringResource(R.string.ui_history_search_clear)
+    val shape = RoundedCornerShape(Wear.Radius.Card)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = Wear.Size.Touch)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .border(
+                width = if (focused) 1.5.dp else 1.dp,
+                color = if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                shape = shape,
+            )
+            .padding(start = Wear.Space.Md, end = if (query.isNotBlank()) Wear.Space.Xs else Wear.Space.Md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = Wear.Space.Sm)
+                .onFocusChanged { focused = it.isFocused },
+            singleLine = true,
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                color = MaterialTheme.colorScheme.onSurface,
+            ),
+            decorationBox = { field ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.ui_history_search_title),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    field()
+                }
+            },
+        )
+        if (query.isNotBlank()) {
+            Spacer(Modifier.width(Wear.Space.Xs))
+            IconButton(
+                onClick = { onQueryChange("") },
+                modifier = Modifier
+                    .size(Wear.Size.ChipHeight)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = clearDescription
+                    },
+            ) {
+                Text(
+                    text = "\u00D7",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun DeleteButton(onClick: () -> Unit) {
     val deleteDescription = stringResource(R.string.ui_drawer_delete_session)
-    val tint = MaterialTheme.colorScheme.onSurfaceVariant
-    Box(
+    IconButton(
+        onClick = onClick,
         modifier = Modifier
             .size(Wear.Size.Touch)
-            .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = deleteDescription },
-        contentAlignment = Alignment.Center
+            .semantics {
+                role = Role.Button
+                contentDescription = deleteDescription
+            },
     ) {
-        CrossMark(tint)
+        Text(
+            text = "\u00D7",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
 @Composable
-private fun ConfirmDeleteButton(label: String, color: Color, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .heightIn(min = Wear.Size.Touch)
-            .clip(RoundedCornerShape(Wear.Radius.Control))
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = Wear.Space.Sm),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(text = label, style = MaterialTheme.typography.labelMedium, color = color)
-    }
-}
-
-@Composable
-private fun CrossMark(color: Color) {
-    Canvas(modifier = Modifier.size(10.dp)) {
-        val stroke = 1.6.dp.toPx()
-        drawLine(color, Offset(0f, 0f), Offset(size.width, size.height), stroke, StrokeCap.Round)
-        drawLine(color, Offset(size.width, 0f), Offset(0f, size.height), stroke, StrokeCap.Round)
+private fun ConfirmDeleteButton(label: String, isDanger: Boolean, onClick: () -> Unit) {
+    if (isDanger) {
+        OutlinedButton(
+            onClick = onClick,
+            colors = dangerButtonColors(),
+            contentPadding = PaddingValues(horizontal = Wear.Space.Sm, vertical = Wear.Space.Xs),
+            modifier = Modifier
+                .heightIn(min = Wear.Size.Touch)
+                .semantics { role = Role.Button },
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+            )
+        }
+    } else {
+        TextButton(
+            onClick = onClick,
+            modifier = Modifier
+                .heightIn(min = Wear.Size.Touch)
+                .semantics { role = Role.Button },
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -1058,6 +1582,182 @@ internal object DrawerGestureMath {
  * 文案只认设置页已有的键：推理档位复用 settings_reasoning_*，避免"推理深度 / 推理努力"
  * 这种同一件事两个名字的老问题；沙箱与审批在设置页没有同名行，才各立一组 ui_drawer_* 键。
  */
+internal enum class DrawerCapabilityTag(val label: String) {
+    VISION("Vision"),
+    THINKING("Think"),
+    TOOLS("Tools"),
+}
+
+internal enum class DrawerTaskState { IDLE, RUNNING, WAITING_APPROVAL }
+
+internal data class DrawerHeroStatus(
+    val sessionCount: Int,
+    val liveTaskCount: Int,
+    val waitingApprovalCount: Int,
+    val taskState: DrawerTaskState,
+)
+
+internal data class DrawerModelBadge(
+    val brand: BrandId,
+    val initial: String,
+    val useBrandMark: Boolean,
+)
+
+internal data class DrawerModelMeta(
+    val modelId: String,
+    val displayLabel: String,
+    val badge: DrawerModelBadge,
+    val capabilities: List<DrawerCapabilityTag>,
+    val contextLabel: String?,
+) {
+    val showSecondaryId: Boolean
+        get() = modelId.isNotBlank() && displayLabel != modelId
+}
+
+/** Pure projection helpers for drawer hero status, brand badges, and explicit model capabilities. */
+internal object DrawerModelPresenter {
+
+    fun resolveBrand(
+        modelId: String,
+        config: ModelConfig? = null,
+        baseUrl: String = "",
+        isActiveModel: Boolean = false,
+    ): BrandId {
+        val byModel = BrandId.fromEndpoint("", modelId)
+        if (byModel != BrandId.UNKNOWN) return byModel
+        if (config != null) {
+            when (config.protocol) {
+                ApiProtocol.ANTHROPIC_MESSAGES -> return BrandId.ANTHROPIC
+                ApiProtocol.GEMINI_NATIVE -> return BrandId.GEMINI
+                ApiProtocol.OPENAI_RESPONSES, ApiProtocol.AZURE_OPENAI -> return BrandId.OPENAI
+                ApiProtocol.OPENAI_CHAT -> Unit
+            }
+        }
+        if (isActiveModel && baseUrl.isNotBlank()) {
+            return BrandId.fromEndpoint(baseUrl, modelId)
+        }
+        return BrandId.UNKNOWN
+    }
+
+    fun fallbackInitial(modelId: String, displayLabel: String = ""): String {
+        val source = displayLabel.ifBlank { modelId }.substringAfterLast('/').trim()
+        val ch = source.firstOrNull { it.isLetterOrDigit() } ?: return "?"
+        return ch.uppercaseChar().toString()
+    }
+
+    fun badgeOf(
+        modelId: String,
+        displayLabel: String = "",
+        config: ModelConfig? = null,
+        baseUrl: String = "",
+        isActiveModel: Boolean = false,
+    ): DrawerModelBadge {
+        val brand = resolveBrand(
+            modelId = modelId,
+            config = config,
+            baseUrl = baseUrl,
+            isActiveModel = isActiveModel,
+        )
+        return DrawerModelBadge(
+            brand = brand,
+            initial = fallbackInitial(modelId = modelId, displayLabel = displayLabel),
+            useBrandMark = brand != BrandId.UNKNOWN && brand.markRes != 0,
+        )
+    }
+
+    /** Only projects explicit true flags from [ModelConfig]; never guesses capabilities when missing. */
+    fun capabilityTags(config: ModelConfig?): List<DrawerCapabilityTag> {
+        if (config == null) return emptyList()
+        return buildList {
+            if (config.supportsVision == true) add(DrawerCapabilityTag.VISION)
+            if (config.supportsThinking == true) add(DrawerCapabilityTag.THINKING)
+            if (config.supportsToolCall == true) add(DrawerCapabilityTag.TOOLS)
+        }
+    }
+
+    fun formatContextWindow(tokens: Int?): String? {
+        if (tokens == null || tokens <= 0) return null
+        return when {
+            tokens >= 1_000_000 -> formatCompact(tokens / 1_000_000.0, "M")
+            tokens >= 1_000 -> formatCompact(tokens / 1_000.0, "K")
+            else -> tokens.toString()
+        }
+    }
+
+    private fun formatCompact(value: Double, suffix: String): String {
+        val rounded = value.toLong()
+        return if (value == rounded.toDouble()) {
+            "$rounded$suffix"
+        } else {
+            String.format(Locale.US, "%.1f%s", value, suffix).replace(".0$suffix", suffix)
+        }
+    }
+
+    fun projectModel(
+        modelId: String,
+        config: ModelConfig? = null,
+        baseUrl: String = "",
+        isActiveModel: Boolean = false,
+    ): DrawerModelMeta {
+        val displayLabel = if (config != null && config.displayName.isNotBlank() && config.displayName != config.id) {
+            config.displayName
+        } else {
+            ModelLabels.label(modelId).ifBlank { modelId }
+        }
+        return DrawerModelMeta(
+            modelId = modelId,
+            displayLabel = displayLabel,
+            badge = badgeOf(
+                modelId = modelId,
+                displayLabel = displayLabel,
+                config = config,
+                baseUrl = baseUrl,
+                isActiveModel = isActiveModel,
+            ),
+            capabilities = capabilityTags(config),
+            contextLabel = formatContextWindow(config?.contextWindowTokens),
+        )
+    }
+
+    fun projectActiveModel(
+        currentModelName: String,
+        availableModels: List<String>,
+        configsById: Map<String, ModelConfig>,
+        baseUrl: String,
+    ): DrawerModelMeta {
+        val effectiveId = currentModelName.trim().ifEmpty {
+            availableModels.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        }
+        return projectModel(
+            modelId = effectiveId,
+            config = configsById[effectiveId.lowercase()],
+            baseUrl = baseUrl,
+            isActiveModel = true,
+        )
+    }
+
+    fun heroStatusSummary(
+        sessionCount: Int,
+        liveTaskCount: Int,
+        waitingApprovalCount: Int,
+    ): DrawerHeroStatus {
+        val safeSessions = sessionCount.coerceAtLeast(0)
+        val safeLive = liveTaskCount.coerceAtLeast(0)
+        val safeWaiting = waitingApprovalCount.coerceAtLeast(0)
+        val state = when {
+            safeWaiting > 0 -> DrawerTaskState.WAITING_APPROVAL
+            safeLive > 0 -> DrawerTaskState.RUNNING
+            else -> DrawerTaskState.IDLE
+        }
+        return DrawerHeroStatus(
+            sessionCount = safeSessions,
+            liveTaskCount = safeLive,
+            waitingApprovalCount = safeWaiting,
+            taskState = state,
+        )
+    }
+}
+
 internal object DrawerQuickLabels {
 
     fun reasoningEffortLabel(effort: ReasoningEffort): Int = when (effort) {

@@ -170,7 +170,7 @@ internal class RuntimeDependencies private constructor(private val app: Context)
     }
 
     /** Build the monitor-compatible sample without the monitor tool's 200 ms CPU interval. */
-    private fun currentResourceMonitorResult(): JSONObject {
+    internal fun currentResourceMonitorResult(): JSONObject {
         val memoryInfo = runCatching {
             (app.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.let { manager ->
                 ActivityManager.MemoryInfo().also(manager::getMemoryInfo)

@@ -94,7 +94,7 @@ fun M3ESettingsScreen(
     migrationAvailable: Boolean = false,
 ) {
     val context = LocalContext.current
-    var values by remember { mutableStateOf(store.snapshot()) }
+    var values by remember { mutableStateOf(store.uiSnapshot()) }
     val sections = remember(values, migrationAvailable) { buildSettingsSections(values, migrationAvailable) }
     var route by remember(initialSection) { mutableStateOf(initialRouteFor(initialSection)) }
     val sectionsState = rememberTransformingLazyColumnState()
@@ -130,13 +130,17 @@ fun M3ESettingsScreen(
     }
 
     fun refresh() {
-        values = store.snapshot()
+        values = store.uiSnapshot()
     }
     val requestBackgroundTaskChange = rememberBackgroundTaskToggle(store) { refresh() }
 
     LaunchedEffect(route) {
         if (route != M3ERoute.Sections) hasVisitedSections = true
         refresh()
+        if (route is M3ERoute.Section) {
+            store.refreshActionLabels()
+            refresh()
+        }
     }
 
     DisposableEffect(Unit) {
@@ -267,7 +271,6 @@ fun M3ESettingsScreen(
                                 control = control,
                                 onPick = { picked ->
                                     store.applyChoice(item.key, picked)
-                                    store.applyProviderProfile(picked)
                                     refresh()
                                     back()
                                 },
@@ -328,6 +331,11 @@ fun M3ESettingsScreen(
                                     onOpenModelNumber = { numberKey ->
                                         route = M3ERoute.ModelNumber(numberKey, SettingsKey.MODEL)
                                     },
+                                    onRunNetDiag = {
+                                        val out = store.runNetworkDiagnostics()
+                                        refresh()
+                                        out
+                                    },
                                     onBack = back,
                                 )
                             }
@@ -364,7 +372,6 @@ fun M3ESettingsScreen(
                                         }
                                         SettingsKey.PROVIDER_PROFILE -> {
                                             store.applyChoice(item.key, picked)
-                                            store.applyProviderProfile(picked)
                                         }
                                         else -> store.applyChoice(item.key, picked)
                                     }

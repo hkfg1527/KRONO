@@ -72,6 +72,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
@@ -337,7 +338,7 @@ internal fun TextInputDialog(
                                 .fillMaxSize()
                                 .padding(
                                     horizontal = if (isCompactLayout) 6.dp else Wear.Space.Md,
-                                    vertical = if (isCompactLayout) 5.dp else Wear.Space.Md
+                                    vertical = if (isCompactLayout) 5.dp else Wear.Space.Sm
                                 )
                                 .graphicsLayer { alpha = currentMorph().contentAlpha },
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -357,10 +358,34 @@ internal fun TextInputDialog(
                                         style = Wear.TextBody, textAlign = TextAlign.Center)
                                 }
                                 // 输入框保持可用最小高度；超窄屏 IME 弹出时可通过内部滚动访问附加项
+                                val inputInteraction = remember { MutableInteractionSource() }
+                                val focused by inputInteraction.collectIsFocusedAsState()
+                                val inputShape = RoundedCornerShape(MultimodalDialogShape.InputCornerRadiusDp)
                                 BasicTextField(
+                                    interactionSource = inputInteraction,
+                                    decorationBox = { inner ->
+                                        Box(
+                                            modifier = Modifier.fillMaxWidth().padding(
+                                                horizontal = Wear.Space.Md,
+                                                vertical = if (isCompactLayout || hasAttachments) 5.dp else 8.dp
+                                            ),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            if (shownText.isEmpty()) {
+                                                Text(
+                                                    stringResource(R.string.ui_message_hint),
+                                                    style = Wear.TextBody,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            inner()
+                                        }
+                                    },
                                     value = shownText,
                                     onValueChange = onChange,
-                                    textStyle = Wear.TextBody,
+                                    textStyle = Wear.TextBody.copy(color = MaterialTheme.colorScheme.onSurface),
                                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                     keyboardActions = KeyboardActions(
@@ -372,9 +397,13 @@ internal fun TextInputDialog(
                                             min = layoutSpec.inputMinHeightDp.dp,
                                             max = layoutSpec.inputMaxHeightDp.dp
                                         )
-                                        .clip(RoundedCornerShape(MultimodalDialogShape.InputCornerRadiusDp))
+                                        .clip(inputShape)
                                         .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                        .padding(horizontal = Wear.Space.Md, vertical = if (isCompactLayout || hasAttachments) 5.dp else 8.dp)
+                                        .border(
+                                            1.dp,
+                                            if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                            inputShape
+                                        )
                                 )
 
                                 if (visionEnabled) {
@@ -408,6 +437,8 @@ internal fun TextInputDialog(
                                             ) {
                                                 Text(
                                                     text = stringResource(R.string.wearchat_dialog_mic),
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    textAlign = TextAlign.Center,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
@@ -428,7 +459,8 @@ internal fun TextInputDialog(
                                                     .testTag(MultimodalInputTestTags.ADD_IMAGE_BUTTON)
                                             ) {
                                                 Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
                                                     MinimalistAddImageIcon(

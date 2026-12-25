@@ -11,7 +11,7 @@
     <string name="ui_drawer_section_sessions">会话管理</string>
     <string name="ui_drawer_back">返回</string>
     <string name="ui_drawer_model_count">共 %1$d 个模型</string>
-    <string name="ui_drawer_sessions_count">共 %1$d 个会话</string>
+    <string name="ui_drawer_sessions_count">已载入 %1$d 个会话</string>
     <string name="ui_drawer_compact_hint">压缩较早对话，腾出上下文空间</string>
     <string name="ui_compact_success">上下文已压缩</string>
     <string name="ui_compact_skipped">当前对话无需压缩</string>
@@ -23,7 +23,7 @@
     <string name="ui_drawer_model_count_tap_expand">共 %1$d 个 · 点按切换</string>
     <string name="ui_drawer_model_count_tap_collapse">共 %1$d 个 · 点按收起</string>
     <string name="ui_drawer_no_models">未发现可用模型，请在设置中拉取模型列表</string>
-    <string name="ui_drawer_new_chat">＋ 新开对话</string>
+    <string name="ui_drawer_new_chat">新开对话</string>
     <string name="ui_drawer_settings">系统设置</string>
     <string name="ui_drawer_delete_confirm">删除该会话？</string>
     <string name="ui_drawer_delete_session">删除会话</string>
@@ -85,4 +85,7 @@
     <string name="ui_live_writing">生成回复</string>
     <string name="ui_receipt_unknown">结果未确认</string>
     <string name="ui_receipt_check">操作可能已生效，请先核对结果，避免重复执行。</string>
+    <string name="ui_message_hint">输入消息</string>
+    <string name="ui_tool_show">展开工具详情</string>
+    <string name="ui_tool_hide">收起工具详情</string>
 </resources>

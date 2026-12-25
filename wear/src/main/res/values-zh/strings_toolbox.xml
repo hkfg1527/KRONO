@@ -67,6 +67,14 @@
     <string name="reminders_warn_notifications_unavailable">通知当前不可用。</string>
     <string name="reminders_warn_exact_alarm">未获精确闹钟权限，提醒可能延迟到达。</string>
     <string name="reminders_warn_reconciliation_count">有 %1$d 条未决对账回执。</string>
+    <string name="reminders_summary_counts">待触发 %1$d · 已触发 %2$d\n错过 %3$d · 未决对账 %4$d</string>
+    <string name="reminders_summary_unavailable">投递统计暂不可用。</string>
+    <string name="reminders_cancel_confirm_title">确认取消提醒？</string>
+    <string name="reminders_cancel_confirm_body">将取消“%1$s”，操作不可撤销。</string>
+    <string name="reminders_action_open_notifications">打开通知设置</string>
+    <string name="reminders_action_open_channel">打开提醒渠道设置</string>
+    <string name="reminders_action_request_exact_alarm">授权精确闹钟</string>
+    <string name="reminders_open_settings_unavailable">当前手表无法打开对应系统设置。</string>
     <string-array name="reminder_snooze_custom_choices">
         <item>5</item>
         <item>10</item>
@@ -74,4 +82,5 @@
         <item>30</item>
         <item>60</item>
     </string-array>
+    <string name="settings_action_view_details">查看</string>
 </resources>

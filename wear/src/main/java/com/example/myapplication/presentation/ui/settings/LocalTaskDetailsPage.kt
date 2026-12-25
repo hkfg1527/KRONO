@@ -2,19 +2,25 @@ package com.example.myapplication.presentation.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.Card
 import androidx.wear.compose.material3.CardDefaults
+import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.OutlinedButton
 import androidx.wear.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -25,11 +31,71 @@ import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import com.example.myapplication.R
 import com.example.myapplication.agent.TaskStatus
 import com.example.myapplication.agent.RuntimeDependencies
+import com.example.myapplication.agent.runtime.TaskCheckpoint
+import com.example.myapplication.agent.runtime.TaskCheckpointStatus
 import com.example.myapplication.agent.runtime.localToolResultCheck
 import com.example.myapplication.agent.runtime.ipc.RuntimeLinkPhase
 import com.example.myapplication.agent.runtime.ipc.RuntimeWorkerClient
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+private const val BYTES_PER_MIB = 1024L * 1024L
+
+internal data class CheckpointSummary(
+    val total: Int = 0,
+    val recoveryRequired: Int = 0,
+    val waitingApproval: Int = 0,
+    val interrupted: Int = 0,
+    val failed: Boolean = false,
+)
+
+internal data class DeviceResourceSummary(
+    val ramAvailableMb: Long? = null,
+    val ramTotalMb: Long? = null,
+    val lowMemory: Boolean? = null,
+    val storageFreeMb: Long? = null,
+    val storageTotalMb: Long? = null,
+    val batteryPercent: Int? = null,
+    val batteryTempC: Double? = null,
+    val charging: Boolean? = null,
+    val powerSave: Boolean? = null,
+    val failed: Boolean = false,
+)
+
+internal fun summarizeTaskCheckpoints(checkpoints: List<TaskCheckpoint>): CheckpointSummary =
+    CheckpointSummary(
+        total = checkpoints.size,
+        recoveryRequired = checkpoints.count { it.status == TaskCheckpointStatus.RECOVERY_REQUIRED },
+        waitingApproval = checkpoints.count { it.status == TaskCheckpointStatus.WAITING_APPROVAL },
+        interrupted = checkpoints.count { it.status == TaskCheckpointStatus.INTERRUPTED },
+    )
+
+internal fun parseDeviceResourceSummary(json: JSONObject): DeviceResourceSummary =
+    DeviceResourceSummary(
+        ramAvailableMb = json.optNullableLong("ram_available_bytes")?.takeIf { it >= 0L }?.div(BYTES_PER_MIB),
+        ramTotalMb = json.optNullableLong("ram_total_bytes")?.takeIf { it > 0L }?.div(BYTES_PER_MIB),
+        lowMemory = json.optNullableBoolean("low_memory"),
+        storageFreeMb = json.optNullableLong("storage_free_bytes")?.takeIf { it >= 0L }?.div(BYTES_PER_MIB),
+        storageTotalMb = json.optNullableLong("storage_total_bytes")?.takeIf { it > 0L }?.div(BYTES_PER_MIB),
+        batteryPercent = json.optNullableInt("battery_level_percent")?.takeIf { it in 0..100 },
+        batteryTempC = json.optNullableDouble("battery_temperature_celsius"),
+        charging = json.optNullableBoolean("is_charging"),
+        powerSave = json.optNullableBoolean("system_power_save"),
+    )
+
+private fun JSONObject.optNullableLong(key: String): Long? =
+    if (!has(key) || isNull(key)) null else opt(key)?.let { (it as? Number)?.toLong() }
+
+private fun JSONObject.optNullableInt(key: String): Int? =
+    if (!has(key) || isNull(key)) null else opt(key)?.let { (it as? Number)?.toInt() }
+
+private fun JSONObject.optNullableDouble(key: String): Double? =
+    if (!has(key) || isNull(key)) null else opt(key)?.let { (it as? Number)?.toDouble() }
+
+private fun JSONObject.optNullableBoolean(key: String): Boolean? =
+    if (!has(key) || isNull(key)) null else opt(key) as? Boolean
 
 internal fun localTaskStatusLabel(status: TaskStatus): Int = when (status) {
     TaskStatus.IDLE -> R.string.settings_task_status_idle
@@ -87,6 +153,24 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
     val projection = remember(snapshot, sessionId, unresolved) {
         projectLocalTaskDetails(snapshot, sessionId, unresolved)
     }
+    var resourceRefreshTick by remember { mutableStateOf(0) }
+    var checkpointSummary by remember(dependencies, sessionId) { mutableStateOf<CheckpointSummary?>(null) }
+    LaunchedEffect(dependencies, sessionId, task?.terminalOrder, resourceRefreshTick) {
+        checkpointSummary = withContext(Dispatchers.IO) {
+            runCatching { summarizeTaskCheckpoints(dependencies.taskCheckpoints.loadAll()) }
+                .getOrElse { CheckpointSummary(failed = true) }
+        }
+    }
+    var resourceSummary by remember(dependencies) { mutableStateOf<DeviceResourceSummary?>(null) }
+    var refreshingResources by remember { mutableStateOf(false) }
+    LaunchedEffect(dependencies, resourceRefreshTick) {
+        refreshingResources = true
+        resourceSummary = withContext(Dispatchers.IO) {
+            runCatching { parseDeviceResourceSummary(dependencies.currentResourceMonitorResult()) }
+                .getOrElse { DeviceResourceSummary(failed = true) }
+        }
+        refreshingResources = false
+    }
 
     SettingsScreenScaffold(state = rememberTransformingLazyColumnState(), onBack = onBack) { _ ->
         item {
@@ -128,6 +212,22 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
             }
         }
         item {
+            ListHeader { Text(stringResource(R.string.settings_task_checkpoints_title)) }
+        }
+        item {
+            LocalTaskCheckpointsCard(checkpointSummary)
+        }
+        item {
+            ListHeader { Text(stringResource(R.string.settings_task_resources_title)) }
+        }
+        item {
+            LocalTaskResourceCard(
+                summary = resourceSummary,
+                refreshing = refreshingResources,
+                onRefresh = { resourceRefreshTick++ },
+            )
+        }
+        item {
             ListHeader { Text(stringResource(R.string.settings_task_attempt_title)) }
         }
         item { LocalTaskInfoCard(stringResource(R.string.settings_task_attempt_policy)) }
@@ -154,7 +254,23 @@ internal fun LocalTaskStatusCard(projection: LocalTaskDetailsProjection) {
         contentPadding = SettingsLayout.RowContentPadding,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(stringResource(localTaskStatusLabel(projection.status)), style = MaterialTheme.typography.titleMedium)
+            if (projection.status == TaskStatus.RUNNING) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.5.dp,
+                    )
+                    Text(
+                        stringResource(localTaskStatusLabel(projection.status)),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                }
+            } else {
+                Text(stringResource(localTaskStatusLabel(projection.status)), style = MaterialTheme.typography.titleMedium)
+            }
             Text(stringResource(R.string.settings_task_phase_value, stringResource(localTaskPhaseLabel(projection.loopPhase))))
             Text(stringResource(localTaskEvidenceLabel(projection.evidence)))
             if (projection.completedToolCount > 0 || projection.activeToolCount > 0) {
@@ -178,6 +294,140 @@ internal fun LocalTaskStatusCard(projection: LocalTaskDetailsProjection) {
             if (projection.projectionLimited || projection.historyReadOnly || projection.historyRecoveryActive) {
                 Text(stringResource(R.string.settings_task_projection_limited))
             }
+        }
+    }
+}
+
+@Composable
+internal fun LocalTaskCheckpointsCard(summary: CheckpointSummary?) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        contentPadding = SettingsLayout.RowContentPadding,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            when {
+                summary == null -> Text(
+                    text = stringResource(R.string.settings_task_checkpoints_loading),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                summary.failed -> Text(
+                    text = stringResource(R.string.settings_task_checkpoints_failed),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                else -> {
+                    Text(
+                        text = stringResource(R.string.settings_task_checkpoints_total, summary.total),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.settings_task_checkpoints_counts,
+                            summary.recoveryRequired,
+                            summary.waitingApproval,
+                            summary.interrupted,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (summary.recoveryRequired > 0 || summary.interrupted > 0) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LocalTaskResourceCard(
+    summary: DeviceResourceSummary?,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+) {
+    val unknown = stringResource(R.string.settings_task_resources_unknown_value)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        contentPadding = SettingsLayout.RowContentPadding,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            when {
+                summary == null -> Text(
+                    text = stringResource(R.string.settings_task_resources_loading),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                summary.failed -> Text(
+                    text = stringResource(R.string.settings_task_resources_failed),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                else -> {
+                    val ramText = stringResource(
+                        if (summary.lowMemory == true) R.string.settings_task_resources_ram_low
+                        else R.string.settings_task_resources_ram,
+                        summary.ramAvailableMb?.toString() ?: unknown,
+                        summary.ramTotalMb?.toString() ?: unknown,
+                    )
+                    Text(
+                        text = ramText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (summary.lowMemory == true) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.settings_task_resources_storage,
+                            summary.storageFreeMb?.toString() ?: unknown,
+                            summary.storageTotalMb?.toString() ?: unknown,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val batteryParts = buildList {
+                        add(summary.batteryPercent?.let { "$it%" } ?: unknown)
+                        if (summary.charging == true) add(stringResource(R.string.settings_task_resources_charging))
+                        summary.batteryTempC?.let { add(String.format(Locale.US, "%.1f°C", it)) }
+                    }.joinToString(" · ")
+                    Text(
+                        text = stringResource(R.string.settings_task_resources_battery, batteryParts),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val powerSaveText = when (summary.powerSave) {
+                        true -> stringResource(R.string.settings_task_resources_on)
+                        false -> stringResource(R.string.settings_task_resources_off)
+                        null -> unknown
+                    }
+                    Text(
+                        text = stringResource(R.string.settings_task_resources_power_save, powerSaveText),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            OutlinedButton(
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !refreshing,
+                onClick = onRefresh,
+                label = {
+                    Text(
+                        text = stringResource(
+                            if (refreshing) R.string.settings_task_resources_refreshing
+                            else R.string.settings_task_resources_refresh,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = TextAlign.Center,
+                    )
+                },
+            )
         }
     }
 }

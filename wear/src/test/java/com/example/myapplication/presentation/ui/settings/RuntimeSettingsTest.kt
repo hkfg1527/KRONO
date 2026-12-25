@@ -1,9 +1,17 @@
 package com.example.myapplication.presentation.ui.settings
 
 import android.app.Application
+import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.myapplication.R
 import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.RuntimeDependencies
+import com.example.myapplication.agent.net.DiagnosticId
+import com.example.myapplication.agent.net.NetworkDiagnosisStore
 import com.example.myapplication.agent.profile.ExecutionProfile
+import com.example.myapplication.agent.toolbox.ReminderReceiver
+import com.example.myapplication.agent.toolbox.ReminderStore
+import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -177,5 +185,51 @@ class RuntimeSettingsTest {
         val about = row("ABOUT")
         assertEquals("关于", context.getString(about.titleRes))
         assertEquals("about", (about.control as SettingControl.Action).actionId)
+    }
+
+    @Test
+    fun actionStatusLabelsReflectPersistedRemindersNetDiagAndArtifacts() {
+        val reminderPrefs = context.getSharedPreferences(ReminderStore.PREFS_NAME, Context.MODE_PRIVATE)
+        val netDiagPrefs = context.getSharedPreferences("network_diagnostics", Context.MODE_PRIVATE)
+        val artifactsDir = File(context.filesDir, "owner-artifacts")
+        reminderPrefs.edit().clear().commit()
+        netDiagPrefs.edit().clear().commit()
+        artifactsDir.deleteRecursively()
+        try {
+            val emptySnap = store.snapshot()
+            assertEquals("", emptySnap.remindersStatus)
+            assertEquals("", emptySnap.netDiagStatus)
+            assertEquals("", emptySnap.ownerArtifactsStatus)
+
+            val reminderStore = ReminderReceiver.createReminderStore(context)
+            reminderStore.add(
+                title = "Stand up",
+                dueAtMs = System.currentTimeMillis() + 600_000L,
+                zoneId = "UTC",
+            )
+            NetworkDiagnosisStore(context).save(issues = 2, ranAtMillis = System.currentTimeMillis())
+            val archived = RuntimeDependencies.from(context).ownerArtifacts.retain(
+                name = "note.txt",
+                bytes = "ok".toByteArray(Charsets.UTF_8),
+            ) { publish ->
+                publish()
+                true
+            }
+            assertTrue(archived.bytes == 2)
+
+            val freshStore = SettingsStore(context)
+            val sections = buildSettingsSections(freshStore.snapshot())
+            val remindersLabel = (sections.itemOf(SettingsKey.REMINDERS_MANAGE)!!.control as SettingControl.Action).statusLabel
+            val netDiagLabel = (sections.itemOf(SettingsKey.NET_DIAG)!!.control as SettingControl.Action).statusLabel
+            val artifactsLabel = (sections.itemOf(SettingsKey.OWNER_ARTIFACTS)!!.control as SettingControl.Action).statusLabel
+
+            assertEquals("1", remindersLabel)
+            assertEquals(context.getString(R.string.settings_net_diag_issues, 2, DiagnosticId.entries.size), netDiagLabel)
+            assertEquals("1", artifactsLabel)
+        } finally {
+            reminderPrefs.edit().clear().commit()
+            netDiagPrefs.edit().clear().commit()
+            artifactsDir.deleteRecursively()
+        }
     }
 }

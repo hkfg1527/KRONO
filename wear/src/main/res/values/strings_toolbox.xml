@@ -67,6 +67,14 @@
     <string name="reminders_warn_notifications_unavailable">Notifications are unavailable.</string>
     <string name="reminders_warn_exact_alarm">Exact alarms are not allowed; reminders may arrive late.</string>
     <string name="reminders_warn_reconciliation_count">%1$d unconfirmed reminder operation(s).</string>
+    <string name="reminders_summary_counts">Scheduled %1$d · Fired %2$d\nMissed %3$d · Pending %4$d</string>
+    <string name="reminders_summary_unavailable">Delivery stats unavailable.</string>
+    <string name="reminders_cancel_confirm_title">Cancel reminder?</string>
+    <string name="reminders_cancel_confirm_body">Cancel "%1$s"?</string>
+    <string name="reminders_action_open_notifications">Open notification settings</string>
+    <string name="reminders_action_open_channel">Open reminder channel</string>
+    <string name="reminders_action_request_exact_alarm">Allow exact alarms</string>
+    <string name="reminders_open_settings_unavailable">Cannot open system settings on this watch.</string>
     <string-array name="reminder_snooze_custom_choices">
         <item>5</item>
         <item>10</item>
@@ -74,4 +82,5 @@
         <item>30</item>
         <item>60</item>
     </string-array>
+    <string name="settings_action_view_details">View</string>
 </resources>

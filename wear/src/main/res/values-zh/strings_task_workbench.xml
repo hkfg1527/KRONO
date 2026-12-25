@@ -31,4 +31,23 @@
     <string name="settings_task_projection_limited">部分历史受限或正在恢复；本页不会填补缺失事件。</string>
     <string name="settings_task_error_present">运行时报告了错误，详情不在这张摘要卡中显示。</string>
     <string name="settings_task_checking_history">正在检查可见会话历史…</string>
+    <string name="settings_task_checkpoints_title">检查点与恢复</string>
+    <string name="settings_task_checkpoints_loading">正在读取检查点…</string>
+    <string name="settings_task_checkpoints_failed">读取检查点失败，无法显示数量。</string>
+    <string name="settings_task_checkpoints_total">检查点总数 · %1$d</string>
+    <string name="settings_task_checkpoints_counts">待恢复 %1$d · 待审批 %2$d · 已中断 %3$d</string>
+    <string name="settings_task_resources_title">设备与资源快照</string>
+    <string name="settings_task_resources_loading">正在读取设备快照…</string>
+    <string name="settings_task_resources_failed">读取设备快照失败。</string>
+    <string name="settings_task_resources_unknown_value">—</string>
+    <string name="settings_task_resources_ram">可用内存 %1$s / %2$s MiB</string>
+    <string name="settings_task_resources_ram_low">可用内存 %1$s / %2$s MiB（偏低）</string>
+    <string name="settings_task_resources_storage">可用存储 %1$s / %2$s MiB</string>
+    <string name="settings_task_resources_battery">电量 · %1$s</string>
+    <string name="settings_task_resources_charging">充电中</string>
+    <string name="settings_task_resources_power_save">省电模式 · %1$s</string>
+    <string name="settings_task_resources_on">已开启</string>
+    <string name="settings_task_resources_off">未开启</string>
+    <string name="settings_task_resources_refresh">刷新快照</string>
+    <string name="settings_task_resources_refreshing">刷新中…</string>
 </resources>

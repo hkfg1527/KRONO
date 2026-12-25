@@ -1,24 +1,26 @@
 package com.example.myapplication.presentation.ui.settings
 
 import android.os.SystemClock
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -28,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -40,45 +43,74 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selectableGroup
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.itemsIndexed
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import androidx.wear.compose.material3.AlertDialog
+import androidx.wear.compose.material3.AlertDialogDefaults
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.Card
 import androidx.wear.compose.material3.CardDefaults
 import androidx.wear.compose.material3.FilledTonalButton
+import androidx.wear.compose.material3.FilledTonalIconButton
+import androidx.wear.compose.material3.Icon
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.OutlinedButton
+import androidx.wear.compose.material3.RadioButton
 import androidx.wear.compose.material3.Slider
 import androidx.wear.compose.material3.Text
+import com.example.myapplication.R
+import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.ApiProtocol
+import com.example.myapplication.agent.ModelConfig
+import com.example.myapplication.agent.ModelConfigCodec
+import com.example.myapplication.agent.ProviderProfile
+import com.example.myapplication.agent.ProviderProfileBook
+import com.example.myapplication.agent.ReasoningEffort
+import com.example.myapplication.agent.SamplingBounds
+import com.example.myapplication.agent.SettingsChangeBus
+import com.example.myapplication.agent.contract.MemoryEntry
+import com.example.myapplication.agent.net.NetworkTarget
+import com.example.myapplication.agent.remote.ConsoleServer
+import com.example.myapplication.agent.remote.ConsoleService
+import com.example.myapplication.presentation.RotaryBus
+import com.example.myapplication.presentation.ui.brand.BrandId
+import com.example.myapplication.presentation.ui.scroll.SilkyMotion
 import com.example.myapplication.presentation.ui.theme.Wear
 import com.example.myapplication.presentation.ui.theme.dangerButtonColors
-import com.example.myapplication.presentation.ui.theme.dangerCardColors
 import com.example.myapplication.presentation.ui.theme.dangerContainerColor
 import com.example.myapplication.presentation.ui.theme.dangerContentColor
 import com.example.myapplication.presentation.ui.theme.errorNoticeCardColors
-import com.example.myapplication.presentation.ui.theme.segmentButtonColors
-import com.example.myapplication.R
-import com.example.myapplication.agent.ReasoningEffort
-import com.example.myapplication.agent.contract.MemoryEntry
-import com.example.myapplication.presentation.RotaryBus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -141,13 +173,12 @@ private fun M3EDetailHeader(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(Modifier.size(20.dp)) {
-                    val cap = StrokeCap.Round
-                    val elbow = androidx.compose.ui.geometry.Offset(size.width * 0.30f, center.y)
-                    val tip = size.width * 0.72f
-                    drawLine(accent, elbow, androidx.compose.ui.geometry.Offset(tip, size.height * 0.18f), 2.dp.toPx(), cap)
-                    drawLine(accent, elbow, androidx.compose.ui.geometry.Offset(tip, size.height * 0.82f), 2.dp.toPx(), cap)
-                }
+                Icon(
+                    painter = painterResource(R.drawable.ic_arrow_back_24),
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(18.dp),
+                )
             }
             Column(
                 modifier = Modifier.weight(1f),
@@ -172,6 +203,110 @@ private fun M3EDetailHeader(
             }
         }
     }
+}
+
+/** 统一 M3 风格输入框包装（圆角容器 + 主题光标 + 聚焦/错误描边）。 */
+@Composable
+private fun M3ESettingsTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    fieldModifier: Modifier = Modifier,
+    isError: Boolean = false,
+    textAlign: TextAlign = TextAlign.Center,
+    keyboardOptions: KeyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    paddingValues: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(percent = 50),
+) {
+    var focused by remember { mutableStateOf(false) }
+    val borderColor = when {
+        isError -> MaterialTheme.colorScheme.error
+        focused -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.outline
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .border(1.dp, borderColor, shape),
+    ) {
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            visualTransformation = if (keyboardOptions.keyboardType == KeyboardType.Password) {
+                PasswordVisualTransformation()
+            } else VisualTransformation.None,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = textAlign,
+            ),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+            singleLine = true,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            decorationBox = { inner ->
+                Box(modifier = Modifier.fillMaxWidth().padding(paddingValues)) {
+                    if (value.isEmpty() && placeholder.isNotEmpty()) {
+                        Text(
+                            text = placeholder,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = textAlign,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    inner()
+                }
+            },
+            modifier = fieldModifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+        )
+    }
+}
+
+@Composable
+private fun BrandMarkIcon(baseUrl: String, modelId: String, size: Dp = 18.dp) {
+    val brand = remember(baseUrl, modelId) { BrandId.fromEndpoint(baseUrl, modelId) }
+    if (brand.officialRes != 0) {
+        Image(
+            painter = painterResource(brand.officialRes),
+            contentDescription = null,
+            modifier = Modifier.size(size),
+        )
+    } else {
+        Icon(
+            painter = painterResource(brand.markRes),
+            contentDescription = null,
+            tint = brand.accent,
+            modifier = Modifier.size(size),
+        )
+    }
+}
+
+private fun providerProfileMeta(profile: ProviderProfile): String {
+    val protocol = when (ModelConfigCodec.parseProtocol(profile.apiProtocol)) {
+        ApiProtocol.OPENAI_CHAT -> "OpenAI"
+        ApiProtocol.OPENAI_RESPONSES -> "Responses"
+        ApiProtocol.ANTHROPIC_MESSAGES -> "Anthropic"
+        ApiProtocol.GEMINI_NATIVE -> "Gemini"
+        ApiProtocol.AZURE_OPENAI -> "Azure"
+    }
+    val host = NetworkTarget.hostOf(profile.baseUrl).orEmpty()
+    return listOf(protocol, host, profile.modelName.trim())
+        .filter { it.isNotEmpty() }
+        .joinToString(" · ")
+}
+
+private fun profileProtocolStorage(protocol: ApiProtocol): String = when (protocol) {
+    ApiProtocol.ANTHROPIC_MESSAGES -> "ANTHROPIC"
+    ApiProtocol.GEMINI_NATIVE -> "GEMINI"
+    ApiProtocol.OPENAI_RESPONSES -> "OPENAI_RESPONSES"
+    ApiProtocol.AZURE_OPENAI -> "AZURE_OPENAI"
+    ApiProtocol.OPENAI_CHAT -> ProviderProfile.DEFAULT_API_PROTOCOL
 }
 
 /** 数值详情页：标题 + 大号读数 + 官方滑杆 + 区间 + 说明。 */
@@ -408,7 +543,7 @@ fun M3ENumberPage(
     }
 }
 
-/** 供应商档案列表页：切档 + 删除 + 在手表端直接基于当前接口/密钥新增供应商档案。 */
+/** 供应商档案列表页：切档 + 元数据摘要徽标 + 改名/覆盖 + 二次确认删除 + 竖排满宽新增。 */
 @Composable
 internal fun M3EProviderProfilesPage(
     item: SettingItem,
@@ -419,15 +554,58 @@ internal fun M3EProviderProfilesPage(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val prefs = remember(context) { AgentPreferences(context) }
     val state = rememberTransformingLazyColumnState()
     val focusManager = LocalFocusManager.current
+    val animationsEnabled = LocalAnimationsEnabled.current
+    var profileRev by remember(item.key) { mutableIntStateOf(0) }
     var draftName by remember(item.key) { mutableStateOf("") }
     var feedback by remember(item.key) { mutableStateOf<String?>(null) }
+    var feedbackIsError by remember(item.key) { mutableStateOf(false) }
+    var renamingId by remember(item.key) { mutableStateOf<String?>(null) }
+    var renameDraft by remember(item.key) { mutableStateOf("") }
+    var pendingDelete by remember(item.key) { mutableStateOf<ChoiceOption?>(null) }
+    var pendingOverwrite by remember(item.key, control.current) { mutableStateOf<ChoiceOption?>(null) }
+
+    val profileBook = remember(item.key, profileRev, control.options) { prefs.providerProfiles() }
     val selectedIdx = selectedChoiceIndex(control.options, control.current) { option, current ->
         option.value == current
     }
     val emptyErrorText = stringResource(R.string.settings_text_error_empty)
     val limitText = stringResource(R.string.settings_provider_limit_reached)
+    val updatedText = stringResource(R.string.settings_provider_updated)
+    val keySetLabel = stringResource(R.string.settings_provider_key_set)
+    val keyUnsetLabel = stringResource(R.string.settings_provider_key_unset)
+    val proxyLabel = stringResource(R.string.settings_provider_proxy_badge)
+    val headersLabel = stringResource(R.string.settings_provider_headers_badge)
+    val renameLabel = stringResource(R.string.settings_provider_rename)
+    val deleteLabel = stringResource(R.string.settings_provider_delete)
+
+    fun overwriteProfileWithCurrent(profileId: String) {
+        val currentBook = prefs.providerProfiles()
+        val activeCfg = ModelConfigCodec.decode(prefs.modelConfigsJson).findById(prefs.modelName)
+        val protocol = profileProtocolStorage(activeCfg?.protocol ?: ApiProtocol.OPENAI_CHAT)
+        val updatedProfiles = currentBook.profiles.map { profile ->
+            if (profile.id == profileId) {
+                profile.copy(
+                    baseUrl = prefs.baseUrl,
+                    apiKey = prefs.apiKey,
+                    modelName = prefs.modelName,
+                    apiProtocol = protocol,
+                    customHeadersJson = prefs.customHeadersJson,
+                    proxyUrl = prefs.proxyUrl,
+                )
+            } else {
+                profile
+            }
+        }
+        prefs.saveProviderProfiles(currentBook.copy(profiles = updatedProfiles))
+        SettingsChangeBus.bump()
+        profileRev++
+        feedbackIsError = false
+        feedback = updatedText
+        context.vibrateConfirm()
+    }
 
     SettingsScreenScaffold(state = state, onBack = onBack, rowSpacing = SettingsLayout.DetailRowSpacing) { motion ->
         item(key = "header") {
@@ -448,41 +626,205 @@ internal fun M3EProviderProfilesPage(
         } else {
             itemsIndexed(control.options, key = { _, opt -> opt.value }) { idx, option ->
                 val isSelected = idx == selectedIdx
+                val profile = profileBook.profiles.firstOrNull { it.id == option.value }
+                val displayName = profile?.name?.ifBlank { option.value } ?: optionLabel(option)
+                val isRenaming = renamingId == option.value
                 SettingsRowFrame(index = idx + 1, motion = motion) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Card(
+                        onClick = {
+                            context.vibrateConfirm()
+                            onPick(option.value)
+                        },
+                        enabled = item.enabled,
+                        shape = if (isSelected) RoundedCornerShape(18.dp) else MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            },
+                        ),
+                        contentPadding = SettingsLayout.RowContentPadding,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(animationSpec = if (animationsEnabled) spring() else snap())
+                            .semantics { this.selected = isSelected },
                     ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            SettingsOptionRow(
-                                text = optionLabel(option),
-                                selected = isSelected,
-                                enabled = item.enabled,
-                                onClick = {
-                                    context.vibrateConfirm()
-                                    onPick(option.value)
-                                },
-                            )
-                        }
-                        if (!isSelected) {
-                            // 破坏动作：走主题唯一的危险档（tonal = errorContainer / onErrorContainer）
-                            FilledTonalButton(
-                                onClick = {
-                                    context.vibrateConfirm()
-                                    onDeleteProvider(option.value)
-                                },
-                                shape = CircleShape,
-                                colors = dangerButtonColors(),
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.size(36.dp),
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = stringResource(R.string.settings_provider_delete),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    textAlign = TextAlign.Center,
+                                if (profile != null) {
+                                    BrandMarkIcon(profile.baseUrl, profile.modelName, size = 18.dp)
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (profile != null) {
+                                        val meta = providerProfileMeta(profile)
+                                        if (meta.isNotEmpty()) {
+                                            Text(
+                                                text = meta,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (isSelected) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (isSelected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .background(MaterialTheme.colorScheme.primary, CircleShape),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_check_24),
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            if (profile != null) {
+                                val hasKey = profile.apiKey.isNotBlank() || profile.apiKeys.any { it.isNotBlank() }
+                                val hasProxy = profile.proxyUrl.isNotBlank()
+                                val hasHeaders = profile.customHeadersJson.trim().let { it.isNotEmpty() && it != "{}" }
+                                Row(
                                     modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    val chipBg = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    }
+                                    val chipFg = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                    ProfileMetaBadge(if (hasKey) keySetLabel else keyUnsetLabel, chipBg, chipFg)
+                                    if (hasProxy) ProfileMetaBadge(proxyLabel, chipBg, chipFg)
+                                    if (hasHeaders) ProfileMetaBadge(headersLabel, chipBg, chipFg)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                FilledTonalIconButton(
+                                    onClick = {
+                                        if (isRenaming) {
+                                            renamingId = null
+                                            focusManager.clearFocus()
+                                        } else {
+                                            renamingId = option.value
+                                            renameDraft = displayName
+                                        }
+                                    },
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(
+                                            if (isRenaming) R.drawable.ic_close_24 else R.drawable.ic_edit_24,
+                                        ),
+                                        contentDescription = renameLabel,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                if (!isSelected) {
+                                    FilledTonalIconButton(
+                                        onClick = { pendingDelete = option.copy(label = displayName) },
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_delete_24),
+                                            contentDescription = deleteLabel,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            if (isRenaming) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    M3ESettingsTextField(
+                                        value = renameDraft,
+                                        onValueChange = { renameDraft = it },
+                                        placeholder = stringResource(R.string.settings_provider_rename_hint),
+                                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                                    )
+                                    Button(
+                                        onClick = {
+                                            focusManager.clearFocus()
+                                            val trimmed = renameDraft.trim()
+                                            if (trimmed.isEmpty()) {
+                                                feedbackIsError = true
+                                                feedback = emptyErrorText
+                                            } else {
+                                                prefs.renameProviderProfile(option.value, trimmed)
+                                                SettingsChangeBus.bump()
+                                                profileRev++
+                                                renamingId = null
+                                                feedbackIsError = false
+                                                feedback = updatedText
+                                                context.vibrateConfirm()
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                                        label = {
+                                            Text(
+                                                text = renameLabel,
+                                                textAlign = TextAlign.Center,
+                                                maxLines = 1,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                            if (isSelected) {
+                                OutlinedButton(
+                                    onClick = { pendingOverwrite = option.copy(label = displayName) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                                    label = {
+                                        Text(
+                                            text = stringResource(R.string.settings_provider_update_from_current),
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    },
                                 )
                             }
                         }
@@ -490,64 +832,38 @@ internal fun M3EProviderProfilesPage(
                 }
             }
         }
-        if (control.options.size < 5) {
+        if (control.options.size < ProviderProfileBook.MaxProfiles) {
             item(key = "add_provider_input") {
                 SettingsRowFrame(index = control.options.size + 1, motion = motion) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(percent = 50))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(percent = 50))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                    ) {
-                        BasicTextField(
-                            value = draftName,
-                            onValueChange = {
-                                draftName = it
-                                feedback = null
-                            },
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Center,
-                            ),
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-                            decorationBox = { inner ->
-                                Box(modifier = Modifier.fillMaxWidth()) {
-                                    if (draftName.isEmpty()) {
-                                        Text(
-                                            text = stringResource(R.string.settings_provider_name_hint),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            textAlign = TextAlign.Center,
-                                            maxLines = 1,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                    inner()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                    M3ESettingsTextField(
+                        value = draftName,
+                        onValueChange = {
+                            draftName = it
+                            feedback = null
+                        },
+                        placeholder = stringResource(R.string.settings_provider_name_hint),
+                        isError = feedbackIsError && feedback != null,
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                    )
                 }
             }
             item(key = "add_provider_btn") {
                 SettingsRowFrame(index = control.options.size + 2, motion = motion) {
-                    // 主操作（新增供应商）= 官方 Button 默认色 primary / onPrimary，不传 colors
                     Button(
                         onClick = {
                             focusManager.clearFocus()
                             val name = draftName.trim()
                             if (name.isEmpty()) {
+                                feedbackIsError = true
                                 feedback = emptyErrorText
                             } else if (onCreateProvider(name)) {
                                 context.vibrateConfirm()
                                 draftName = ""
                                 feedback = null
+                                feedbackIsError = false
+                                profileRev++
                             } else {
+                                feedbackIsError = true
                                 feedback = limitText
                             }
                         },
@@ -556,28 +872,88 @@ internal fun M3EProviderProfilesPage(
                             Text(
                                 text = stringResource(R.string.settings_provider_add_from_current),
                                 textAlign = TextAlign.Center,
-                                maxLines = 1,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         },
                     )
                 }
             }
-            if (feedback != null) {
-                item(key = "provider_feedback") {
-                    SettingsRowFrame(index = control.options.size + 3, motion = motion) {
-                        Text(
-                            text = feedback.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+        }
+        if (feedback != null) {
+            item(key = "provider_feedback") {
+                SettingsRowFrame(index = control.options.size + 3, motion = motion) {
+                    SettingsDetailHint(feedback.orEmpty(), error = feedbackIsError)
                 }
             }
         }
     }
+
+    val target = pendingOverwrite ?: pendingDelete
+    val overwriting = pendingOverwrite != null
+    fun dismissProfileAction() {
+        pendingDelete = null
+        pendingOverwrite = null
+    }
+    AlertDialog(
+        visible = target != null,
+        onDismissRequest = ::dismissProfileAction,
+        title = {
+            Text(
+                text = stringResource(
+                    if (overwriting) R.string.settings_provider_overwrite_title
+                    else R.string.settings_provider_delete_title,
+                ),
+                textAlign = TextAlign.Center,
+            )
+        },
+        text = {
+            if (target != null) {
+                Text(
+                    text = stringResource(
+                        if (overwriting) R.string.settings_provider_overwrite_message
+                        else R.string.settings_provider_delete_message,
+                        optionLabel(target),
+                    ),
+                    textAlign = TextAlign.Center,
+                )
+            }
+        },
+        confirmButton = {
+            AlertDialogDefaults.ConfirmButton(
+                onClick = {
+                    dismissProfileAction()
+                    if (target != null) {
+                        if (overwriting) {
+                            overwriteProfileWithCurrent(target.value)
+                        } else if (onDeleteProvider(target.value)) {
+                            context.vibrateConfirm()
+                            profileRev++
+                        }
+                    }
+                },
+            )
+        },
+        dismissButton = {
+            AlertDialogDefaults.DismissButton(onClick = ::dismissProfileAction)
+        },
+    )
+}
+
+@Composable
+private fun ProfileMetaBadge(text: String, backgroundColor: Color, contentColor: Color) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = contentColor,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .background(backgroundColor)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    )
 }
 
 /**
@@ -665,6 +1041,7 @@ fun M3EChoicePage(
                     keyOf = { it.value },
                     labelOf = { optionLabel(it) },
                     enabled = item.enabled,
+                    useRadioButton = true,
                     onPick = { option -> onPick(option.value) },
                 )
             }
@@ -765,57 +1142,32 @@ fun M3ETextPage(
         }
         item(key = "field") {
             SettingsRowFrame(index = 1, motion = motion) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(percent = 50))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                ) {
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = {
-                            draft = it
-                            problem = null
-                            armed = false
+                M3ESettingsTextField(
+                    value = draft,
+                    onValueChange = {
+                        draft = it
+                        problem = null
+                        armed = false
+                    },
+                    placeholder = stringResource(
+                        if (secret) {
+                            R.string.settings_text_placeholder_secret
+                        } else {
+                            R.string.settings_text_placeholder
                         },
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center,
-                        ),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            imeAction = ImeAction.Done,
-                            keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
-                        ),
-                        keyboardActions = KeyboardActions(onDone = {
-                            focusManager.clearFocus()
-                            submit()
-                        }),
-                        decorationBox = { innerTextField ->
-                            Box(modifier = Modifier.fillMaxWidth()) {
-                                if (draft.isEmpty()) {
-                                    Text(
-                                        text = stringResource(
-                                            if (secret) {
-                                                R.string.settings_text_placeholder_secret
-                                            } else {
-                                                R.string.settings_text_placeholder
-                                            },
-                                        ),
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 1,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                                innerTextField()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-                    )
-                }
+                    ),
+                    isError = problem != null,
+                    keyboardOptions = KeyboardOptions(
+                        imeAction = ImeAction.Done,
+                        keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = {
+                        focusManager.clearFocus()
+                        submit()
+                    }),
+                    paddingValues = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    fieldModifier = Modifier.focusRequester(focusRequester),
+                )
             }
         }
         if (!secret) {
@@ -873,7 +1225,7 @@ fun M3ETextPage(
     }
 }
 
-/** 只读信息页（网页控制台）：访问码 + 监听地址。 */
+/** 只读信息页（网页控制台）：实时运行状态 + 端口漂移提示 + 启停控制 + 访问码复制。 */
 @Composable
 fun M3EInfoPage(
     item: SettingItem,
@@ -887,17 +1239,36 @@ fun M3EInfoPage(
     val copyLabel = stringResource(item.titleRes)
     var flashRes by remember(item.key) { mutableStateOf<Int?>(null) }
     var flashSeq by remember(item.key) { mutableStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var endpoint by remember(item.key) { mutableStateOf(ConsoleEndpoint()) }
     LaunchedEffect(flashSeq) {
         if (flashSeq > 0) {
             delay(FlashDurationMs)
             flashRes = null
         }
     }
+    LaunchedEffect(lifecycle, item.key) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                endpoint = withContext(Dispatchers.IO) {
+                    val server = ConsoleServer.peek()
+                    val port = server?.port ?: -1
+                    if (server == null || !server.isRunning || port <= 0) ConsoleEndpoint()
+                    else ConsoleEndpoint(port, server.preferredPort, localIpv4())
+                }
+                delay(CONSOLE_POLL_MS)
+            }
+        }
+    }
+    val server = endpoint
+    val isRunning = server.port > 0
+    val drifted = isRunning && server.port != server.preferredPort
     val flash = flashRes
     val feedback = if (flash != null) stringResource(flash) else summary
     val code = control.code.ifBlank { stringResource(R.string.settings_console_code_missing) }
-    val address = control.address.ifBlank { stringResource(R.string.settings_console_not_running) }
-    val copyable = control.copyText.isNotBlank()
+    val address = server.address.ifBlank { stringResource(R.string.settings_console_not_running) }
+    val copyText = consoleUrl(server.address, control.code)
+    val copyable = copyText.isNotBlank()
 
     SettingsScreenScaffold(
         state = state,
@@ -908,8 +1279,38 @@ fun M3EInfoPage(
         item(key = "title") {
             M3EDetailHeader(item = item, onBack = onBack)
         }
-        item(key = "console") {
+        item(key = "console_status") {
             SettingsRowFrame(index = 1, motion = motion) {
+                SettingsInfoRow(
+                    title = stringResource(
+                        if (isRunning) R.string.settings_console_status_running else R.string.settings_console_status_stopped,
+                    ),
+                    value = if (isRunning) server.port.toString() else "",
+                    valueColor = if (drifted) dangerContentColor() else MaterialTheme.colorScheme.primary,
+                    containerColor = if (isRunning) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainer
+                    },
+                )
+            }
+        }
+        if (drifted) {
+            item(key = "port_drift") {
+                SettingsRowFrame(index = 2, motion = motion) {
+                    SettingsDetailHint(
+                        stringResource(
+                            R.string.settings_console_port_drift,
+                            server.preferredPort,
+                            server.port,
+                        ),
+                        error = true,
+                    )
+                }
+            }
+        }
+        item(key = "console") {
+            SettingsRowFrame(index = 3, motion = motion) {
                 val box = Modifier
                     .fillMaxWidth()
                     .heightIn(min = SettingsLayout.RowMinHeight)
@@ -950,7 +1351,7 @@ fun M3EInfoPage(
                     Card(
                         onClick = {
                             flashRes = if (
-                                context.copySettingText(copyLabel, control.copyText)
+                                context.copySettingText(copyLabel, copyText)
                             ) {
                                 context.vibrateTick()
                                 R.string.settings_console_copied
@@ -959,7 +1360,6 @@ fun M3EInfoPage(
                             }
                             flashSeq++
                         },
-                        // 圆角走主题：官方 ShapeTokens 的 CornerLarge 26dp（原来硬写 28dp，不在梯队上）
                         shape = MaterialTheme.shapes.large,
                         modifier = box,
                     ) { body() }
@@ -968,9 +1368,47 @@ fun M3EInfoPage(
                 }
             }
         }
+        item(key = "console_toggle") {
+            SettingsRowFrame(index = 4, motion = motion) {
+                if (isRunning) {
+                    OutlinedButton(
+                        onClick = {
+                            context.vibrateConfirm()
+                            ConsoleService.stop(context)
+                        },
+                        colors = dangerButtonColors(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                        label = {
+                            Text(
+                                text = stringResource(R.string.settings_console_stop),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        },
+                    )
+                } else {
+                    Button(
+                        onClick = {
+                            context.vibrateConfirm()
+                            ConsoleService.start(context)
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                        label = {
+                            Text(
+                                text = stringResource(R.string.settings_console_start),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        },
+                    )
+                }
+            }
+        }
         if (feedback != null) {
             item(key = "feedback") {
-                SettingsRowFrame(index = 2, motion = motion) {
+                SettingsRowFrame(index = 5, motion = motion) {
                     Text(
                         text = feedback,
                         style = MaterialTheme.typography.bodySmall,
@@ -985,10 +1423,63 @@ fun M3EInfoPage(
     }
 }
 
+private data class ConsoleEndpoint(val port: Int = -1, val preferredPort: Int = -1, val host: String? = null) {
+    val address: String get() = if (host == null) "" else "$host:$port"
+}
+
+private const val CONSOLE_POLL_MS = 1500L
+
+private enum class ModelConfigNumericField {
+    CONTEXT_WINDOW,
+    MAX_OUTPUT,
+    THINKING_BUDGET,
+}
+
+private fun updateModelNumericField(
+    prefs: AgentPreferences,
+    modelId: String,
+    field: ModelConfigNumericField,
+    value: Int?,
+) {
+    val id = modelId.trim()
+    if (id.isEmpty()) return
+    val book = ModelConfigCodec.decode(prefs.modelConfigsJson)
+    val existing = book.findById(id) ?: ModelConfig(id = id)
+    val updated = when (field) {
+        ModelConfigNumericField.CONTEXT_WINDOW -> existing.copy(contextWindowTokens = value?.takeIf { it > 0 })
+        ModelConfigNumericField.MAX_OUTPUT -> existing.copy(maxOutputTokensOverride = SamplingBounds.maxOutputTokens(value))
+        ModelConfigNumericField.THINKING_BUDGET -> existing.copy(thinkingBudgetTokens = value?.takeIf { it > 0 })
+    }
+    prefs.modelConfigsJson = ModelConfigCodec.encode(book.upsert(updated))
+    SettingsChangeBus.bump()
+}
+
+private fun removeModelEntry(
+    prefs: AgentPreferences,
+    modelId: String,
+    fallbackSelect: (String) -> Unit,
+) {
+    val target = modelId.trim()
+    if (target.isEmpty()) return
+    val book = ModelConfigCodec.decode(prefs.modelConfigsJson)
+    prefs.modelConfigsJson = ModelConfigCodec.encode(book.remove(target))
+    val currentList = ModelCatalog
+        .entriesFromCache(prefs.cachedRemoteModels, prefs.modelCatalogFromRemote)
+        .map { it.id }
+    val remaining = currentList.filterNot { it.equals(target, ignoreCase = true) }
+    if (remaining.size != currentList.size) {
+        prefs.cachedRemoteModels = remaining.joinToString(",")
+    }
+    if (prefs.modelName.equals(target, ignoreCase = true)) {
+        val next = remaining.firstOrNull() ?: ModelCatalog.BUILT_IN_MODEL_IDS.first()
+        fallbackSelect(next)
+    }
+    SettingsChangeBus.bump()
+}
+
 /**
- * M3E 统一模型中心：把「切换模型 / 自定义模型 / 拉取远端模型 / 当前模型能力与采样参数」收敛为一页。
- *
- * 彻底移除在可滚列表内塞两个 +/- Slider 与表冠打架的旧实现，参数调节统一走独立无冲突的数值页。
+ * M3E 统一模型中心：品牌图标、远端拉取与诊断、竖排自定义添加、竖排推理档位 RadioButton、
+ * 共享 [modelTuningSection]（能力开关、Token 上限覆盖编辑器、移除模型）。
  */
 @Composable
 internal fun M3EModelHubPage(
@@ -1003,19 +1494,32 @@ internal fun M3EModelHubPage(
     onOpenNumber: (SettingsKey) -> Unit,
     onBack: () -> Unit,
     onOpenModelNumber: (SettingsKey) -> Unit = onOpenNumber,
+    onRunNetDiag: (suspend () -> String)? = null,
 ) {
     val context = LocalContext.current
+    val prefs = remember(context) { AgentPreferences(context) }
     val state = rememberTransformingLazyColumnState()
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     var runningFetch by remember(item.key) { mutableStateOf(false) }
     var fetchOutcome by remember(item.key) { mutableStateOf<ModelFetchOutcome?>(null) }
+    var runningDiag by remember(item.key) { mutableStateOf(false) }
+    var diagReport by remember(item.key) { mutableStateOf("") }
     var customDraft by remember(item.key) { mutableStateOf("") }
     var tuning by remember(tuningControl.modelId, tuningControl) { mutableStateOf(tuningControl) }
+    var configRev by remember(item.key) { mutableIntStateOf(0) }
+    var confirmRemoveModel by remember(item.key, tuning.modelId) { mutableStateOf(false) }
+
+    val baseUrl = remember(configRev, tuning.modelId) { prefs.baseUrl }
+    val configBook = remember(configRev, tuning.modelId) { ModelConfigCodec.decode(prefs.modelConfigsJson) }
+    val activeConfig = configBook.findById(tuning.modelId)
+    val canRemoveModel = activeConfig != null ||
+        ModelCatalog.BUILT_IN_MODEL_IDS.none { it.equals(tuning.modelId, ignoreCase = true) }
 
     fun updateTuning(next: SettingControl.ModelTuning) {
         tuning = next
         onSaveTuning(next)
+        configRev++
     }
 
     SettingsScreenScaffold(state = state, onBack = onBack, rowSpacing = SettingsLayout.DetailRowSpacing) { motion ->
@@ -1027,6 +1531,7 @@ internal fun M3EModelHubPage(
                 SettingsInfoRow(
                     title = stringResource(R.string.ui_drawer_current_model),
                     value = tuning.modelId.ifBlank { stringResource(R.string.settings_value_empty) },
+                    leading = { BrandMarkIcon(baseUrl, tuning.modelId, size = 20.dp) },
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     valueColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
@@ -1040,7 +1545,11 @@ internal fun M3EModelHubPage(
                             context.vibrateConfirm()
                             runningFetch = true
                             scope.launch {
-                                fetchOutcome = onFetchModels()
+                                val outcome = onFetchModels()
+                                if (outcome is ModelFetchOutcome.Success) {
+                                    configRev++
+                                }
+                                fetchOutcome = outcome
                                 runningFetch = false
                             }
                         }
@@ -1066,7 +1575,11 @@ internal fun M3EModelHubPage(
         if (hasFetchStatus) {
             item(key = "fetch_status") {
                 val statusText = when (val res = fetchOutcome) {
-                    is ModelFetchOutcome.Success -> "${res.modelIds.size} models · ${res.latencyMs}ms"
+                    is ModelFetchOutcome.Success -> stringResource(
+                        R.string.settings_model_fetch_summary,
+                        res.modelIds.size,
+                        res.latencyMs,
+                    )
                     is ModelFetchOutcome.Failure -> if (res.reason == ModelFetchFailure.HTTP) {
                         stringResource(ModelCatalog.errorTextRes(res.reason), res.statusCode?.toString() ?: "?")
                     } else {
@@ -1095,67 +1608,78 @@ internal fun M3EModelHubPage(
                 }
             }
         }
-        item(key = "custom_model_input") {
-            SettingsRowFrame(index = 4, motion = motion) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(percent = 50))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                    ) {
-                        BasicTextField(
-                            value = customDraft,
-                            onValueChange = { customDraft = it },
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Center,
-                            ),
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-                            decorationBox = { inner ->
-                                Box(modifier = Modifier.fillMaxWidth()) {
-                                    if (customDraft.isEmpty()) {
-                                        Text(
-                                            text = stringResource(R.string.settings_model_custom_add),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            textAlign = TextAlign.Center,
-                                            maxLines = 1,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                    inner()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    // 主操作（新增自定义模型）= 官方 Button 默认色
-                    Button(
+        if (onRunNetDiag != null) {
+            item(key = "net_diag_shortcut") {
+                SettingsRowFrame(index = 4, motion = motion) {
+                    OutlinedButton(
                         onClick = {
-                            focusManager.clearFocus()
-                            if (customDraft.isNotBlank() && onAddCustomModel(customDraft)) {
+                            if (!runningDiag) {
                                 context.vibrateConfirm()
-                                customDraft = ""
+                                runningDiag = true
+                                scope.launch {
+                                    diagReport = onRunNetDiag()
+                                    runningDiag = false
+                                }
                             }
                         },
-                        modifier = Modifier.heightIn(min = 40.dp),
+                        enabled = !runningDiag,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
                         label = {
-                            Text(text = stringResource(R.string.settings_action_save), maxLines = 1)
+                            Text(
+                                text = stringResource(
+                                    if (runningDiag) R.string.settings_net_diag_running else R.string.settings_model_net_diag_shortcut,
+                                ),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         },
                     )
                 }
             }
+            if (diagReport.isNotBlank()) {
+                item(key = "hub_diag_report") {
+                    SettingsRowFrame(index = 5, motion = motion) {
+                        M3ENetDiagResult(diagReport)
+                    }
+                }
+            }
+        }
+        item(key = "custom_model_input") {
+            SettingsRowFrame(index = 6, motion = motion) {
+                M3ESettingsTextField(
+                    value = customDraft,
+                    onValueChange = { customDraft = it },
+                    placeholder = stringResource(R.string.settings_model_custom_add),
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                )
+            }
+        }
+        item(key = "custom_model_save") {
+            SettingsRowFrame(index = 7, motion = motion) {
+                Button(
+                    onClick = {
+                        focusManager.clearFocus()
+                        if (customDraft.isNotBlank() && onAddCustomModel(customDraft)) {
+                            context.vibrateConfirm()
+                            customDraft = ""
+                            configRev++
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                    label = {
+                        Text(
+                            text = stringResource(R.string.settings_model_custom_add),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                )
+            }
         }
         item(key = "models_label") {
-            SettingsRowFrame(index = 5, motion = motion) {
+            SettingsRowFrame(index = 8, motion = motion) {
                 SettingsGroupLabel(stringResource(R.string.settings_model_hub_picker))
             }
         }
@@ -1163,10 +1687,11 @@ internal fun M3EModelHubPage(
             opt.value == cur
         }
         itemsIndexed(choiceControl.options, key = { _, opt -> "hub_model_${opt.value}" }) { idx, option ->
-            SettingsRowFrame(index = 6 + idx, motion = motion) {
+            SettingsRowFrame(index = 9 + idx, motion = motion) {
                 SettingsOptionRow(
                     text = optionLabel(option),
                     selected = idx == selectedModelIdx,
+                    leading = { BrandMarkIcon(baseUrl, option.value, size = 18.dp) },
                     onClick = {
                         context.vibrateConfirm()
                         onSelectModel(option.value)
@@ -1174,79 +1699,65 @@ internal fun M3EModelHubPage(
                 )
             }
         }
-        val tuningStart = 6 + choiceControl.options.size
-        item(key = "tuning_label") {
-            SettingsRowFrame(index = tuningStart, motion = motion) {
-                SettingsGroupLabel(stringResource(R.string.settings_model_hub_tuning))
-            }
-        }
-        item(key = "hub_tool_call") {
-            SettingsRowFrame(index = tuningStart + 1, motion = motion) {
-                SettingsToggleRow(
-                    title = stringResource(R.string.settings_model_cap_tools),
-                    checked = tuning.supportsToolCall,
-                    onCheckedChange = { updateTuning(tuning.copy(supportsToolCall = it)) },
-                )
-            }
-        }
-        item(key = "hub_vision") {
-            SettingsRowFrame(index = tuningStart + 2, motion = motion) {
-                SettingsToggleRow(
-                    title = stringResource(R.string.settings_row_vision_enabled),
-                    checked = tuning.supportsVision,
-                    onCheckedChange = { updateTuning(tuning.copy(supportsVision = it)) },
-                )
-            }
-        }
-        item(key = "hub_thinking") {
-            SettingsRowFrame(index = tuningStart + 3, motion = motion) {
-                SettingsToggleRow(
-                    title = stringResource(R.string.settings_row_default_thinking),
-                    checked = tuning.supportsThinking,
-                    onCheckedChange = { updateTuning(tuning.copy(supportsThinking = it)) },
-                )
-            }
-        }
-        item(key = "hub_effort_chips") {
-            SettingsRowFrame(index = tuningStart + 4, motion = motion) {
-                ReasoningEffortPillRow(
-                    selected = tuning.effort,
-                    onSelect = { effort -> updateTuning(tuning.copy(effort = effort)) },
-                )
-            }
-        }
-        item(key = "hub_temp_nav") {
-            SettingsRowFrame(index = tuningStart + 5, motion = motion) {
-                SettingsNavRow(
-                    title = stringResource(R.string.settings_row_temperature),
-                    value = tuning.tempOverride?.let { formatNumber(it, 1) }
-                        ?: stringResource(R.string.settings_model_global_badge),
-                    onClick = { onOpenModelNumber(SettingsKey.TEMPERATURE) },
-                )
-            }
-        }
-        item(key = "hub_top_p_nav") {
-            SettingsRowFrame(index = tuningStart + 6, motion = motion) {
-                SettingsNavRow(
-                    title = stringResource(R.string.settings_row_top_p),
-                    value = tuning.topPOverride?.let { formatNumber(it, 2) }
-                        ?: stringResource(R.string.settings_model_global_badge),
-                    onClick = { onOpenModelNumber(SettingsKey.TOP_P) },
-                )
-            }
-        }
+        modelTuningSection(
+            startIndex = 9 + choiceControl.options.size,
+            motion = motion,
+            tuning = tuning,
+            activeConfig = activeConfig,
+            canRemoveModel = canRemoveModel,
+            sectionLabelRes = R.string.settings_model_hub_tuning,
+            onUpdateTuning = ::updateTuning,
+            onOpenModelNumber = onOpenModelNumber,
+            onSaveNumericField = { field, value ->
+                updateModelNumericField(prefs, tuning.modelId, field, value)
+                configRev++
+                context.vibrateConfirm()
+            },
+            onRequestRemoveModel = { confirmRemoveModel = true },
+        )
     }
+
+    AlertDialog(
+        visible = confirmRemoveModel,
+        onDismissRequest = { confirmRemoveModel = false },
+        title = {
+            Text(
+                text = stringResource(R.string.settings_model_remove_title),
+                textAlign = TextAlign.Center,
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(R.string.settings_model_remove_message, tuning.modelId),
+                textAlign = TextAlign.Center,
+            )
+        },
+        confirmButton = {
+            AlertDialogDefaults.ConfirmButton(
+                onClick = {
+                    confirmRemoveModel = false
+                    context.vibrateConfirm()
+                    removeModelEntry(prefs, tuning.modelId, onSelectModel)
+                    configRev++
+                },
+            )
+        },
+        dismissButton = {
+            AlertDialogDefaults.DismissButton(onClick = { confirmRemoveModel = false })
+        },
+    )
 }
 
+/** 竖排官方 Wear M3 RadioButton 推理努力档位（192dp 大字体零裁字）。 */
 @Composable
-private fun ReasoningEffortPillRow(
+private fun ReasoningEffortRadioGroup(
     selected: ReasoningEffort,
     onSelect: (ReasoningEffort) -> Unit,
 ) {
     val context = LocalContext.current
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth().semantics { selectableGroup() },
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         ReasoningEffort.entries.forEach { effort ->
             val labelRes = when (effort) {
@@ -1256,44 +1767,318 @@ private fun ReasoningEffortPillRow(
                 ReasoningEffort.HIGH -> R.string.settings_reasoning_high
             }
             val isSelected = selected == effort
-            FilledTonalButton(
-                onClick = {
+            RadioButton(
+                selected = isSelected,
+                onSelect = {
                     context.vibrateConfirm()
                     onSelect(effort)
                 },
-                shape = RoundedCornerShape(percent = 50),
-                // 互斥分段选择：选中态是"当前档位"，不是主操作；色对只从主题的分段档来（官方
-                // FilledTonalButton 默认没有选中态槽位，这里不自己拍色值，只引用主题里的那一对）
-                colors = segmentButtonColors(isSelected),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                 modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 40.dp)
+                    .fillMaxWidth()
+                    .heightIn(min = SettingsLayout.RowMinHeight)
                     .semantics {
                         role = Role.RadioButton
                         this.selected = isSelected
                     },
-            ) {
-                Text(
-                    text = stringResource(labelRes),
-                    style = MaterialTheme.typography.labelMedium,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
+                label = {
+                    Text(
+                        text = stringResource(labelRes),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+            )
+        }
+    }
+}
+
+private fun TransformingLazyColumnScope.modelTuningSection(
+    startIndex: Int,
+    motion: SilkyMotion,
+    tuning: SettingControl.ModelTuning,
+    activeConfig: ModelConfig?,
+    canRemoveModel: Boolean,
+    sectionLabelRes: Int?,
+    onUpdateTuning: (SettingControl.ModelTuning) -> Unit,
+    onOpenModelNumber: (SettingsKey) -> Unit,
+    onSaveNumericField: (ModelConfigNumericField, Int?) -> Unit,
+    onRequestRemoveModel: () -> Unit,
+) {
+    var cursor = startIndex
+    if (sectionLabelRes != null) {
+        val labelIdx = cursor++
+        item(key = "tuning_label") {
+            SettingsRowFrame(index = labelIdx, motion = motion) {
+                SettingsGroupLabel(stringResource(sectionLabelRes))
+            }
+        }
+    }
+    val toolIdx = cursor++
+    item(key = "tuning_tool_call") {
+        SettingsRowFrame(index = toolIdx, motion = motion) {
+            SettingsToggleRow(
+                title = stringResource(R.string.settings_model_cap_tools),
+                checked = tuning.supportsToolCall,
+                onCheckedChange = { onUpdateTuning(tuning.copy(supportsToolCall = it)) },
+            )
+        }
+    }
+    val visionIdx = cursor++
+    item(key = "tuning_vision") {
+        SettingsRowFrame(index = visionIdx, motion = motion) {
+            SettingsToggleRow(
+                title = stringResource(R.string.settings_row_vision_enabled),
+                checked = tuning.supportsVision,
+                onCheckedChange = { onUpdateTuning(tuning.copy(supportsVision = it)) },
+            )
+        }
+    }
+    val thinkingIdx = cursor++
+    item(key = "tuning_thinking") {
+        SettingsRowFrame(index = thinkingIdx, motion = motion) {
+            SettingsToggleRow(
+                title = stringResource(R.string.settings_row_default_thinking),
+                checked = tuning.supportsThinking,
+                onCheckedChange = { onUpdateTuning(tuning.copy(supportsThinking = it)) },
+            )
+        }
+    }
+    val effortLabelIdx = cursor++
+    item(key = "tuning_effort_label") {
+        SettingsRowFrame(index = effortLabelIdx, motion = motion) {
+            SettingsGroupLabel(stringResource(R.string.settings_row_reasoning_effort))
+        }
+    }
+    val effortIdx = cursor++
+    item(key = "tuning_effort_radios") {
+        SettingsRowFrame(index = effortIdx, motion = motion) {
+            ReasoningEffortRadioGroup(
+                selected = tuning.effort,
+                onSelect = { effort -> onUpdateTuning(tuning.copy(effort = effort)) },
+            )
+        }
+    }
+    val tempIdx = cursor++
+    item(key = "tuning_temp_nav") {
+        SettingsRowFrame(index = tempIdx, motion = motion) {
+            SettingsNavRow(
+                title = stringResource(R.string.settings_row_temperature),
+                value = tuning.tempOverride?.let { formatNumber(it, 1) }
+                    ?: stringResource(R.string.settings_model_global_badge),
+                onClick = { onOpenModelNumber(SettingsKey.TEMPERATURE) },
+            )
+        }
+    }
+    val topPIdx = cursor++
+    item(key = "tuning_top_p_nav") {
+        SettingsRowFrame(index = topPIdx, motion = motion) {
+            SettingsNavRow(
+                title = stringResource(R.string.settings_row_top_p),
+                value = tuning.topPOverride?.let { formatNumber(it, 2) }
+                    ?: stringResource(R.string.settings_model_global_badge),
+                onClick = { onOpenModelNumber(SettingsKey.TOP_P) },
+            )
+        }
+    }
+    val ctxIdx = cursor++
+    item(key = "tuning_ctx_window") {
+        SettingsRowFrame(index = ctxIdx, motion = motion) {
+            ModelNumericConfigRow(
+                labelRes = R.string.settings_model_context_window,
+                currentValue = activeConfig?.contextWindowTokens,
+                onSave = { onSaveNumericField(ModelConfigNumericField.CONTEXT_WINDOW, it) },
+            )
+        }
+    }
+    val maxOutIdx = cursor++
+    item(key = "tuning_max_output") {
+        SettingsRowFrame(index = maxOutIdx, motion = motion) {
+            ModelNumericConfigRow(
+                labelRes = R.string.settings_model_max_output_override,
+                currentValue = activeConfig?.maxOutputTokensOverride,
+                onSave = { onSaveNumericField(ModelConfigNumericField.MAX_OUTPUT, it) },
+            )
+        }
+    }
+    val budgetIdx = cursor++
+    item(key = "tuning_thinking_budget") {
+        SettingsRowFrame(index = budgetIdx, motion = motion) {
+            ModelNumericConfigRow(
+                labelRes = R.string.settings_model_thinking_budget,
+                currentValue = activeConfig?.thinkingBudgetTokens,
+                onSave = { onSaveNumericField(ModelConfigNumericField.THINKING_BUDGET, it) },
+            )
+        }
+    }
+    if (canRemoveModel) {
+        val removeIdx = cursor
+        item(key = "tuning_remove_model") {
+            SettingsRowFrame(index = removeIdx, motion = motion) {
+                OutlinedButton(
+                    onClick = onRequestRemoveModel,
+                    colors = dangerButtonColors(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                    label = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_delete_24),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.settings_model_remove_config),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
                 )
             }
         }
     }
 }
 
-/**
- * 单模型能力与采样参数调校页（[SettingControl.ModelTuning]）：
- * - 模型标识莫奈标签；
- * - Tool Call / Vision / Thinking 能力开关；
- * - [ReasoningEffort] M3E 横向胶囊切换；
- * - 采样参数跳入无冲突数值页调节（移除列表内嵌 Slider +/- 与滚轮冲突）。
- */
+@Composable
+private fun ModelNumericConfigRow(
+    labelRes: Int,
+    currentValue: Int?,
+    onSave: (Int?) -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    val animationsEnabled = LocalAnimationsEnabled.current
+    var expanded by remember(labelRes) { mutableStateOf(false) }
+    var draft by remember(labelRes, currentValue) { mutableStateOf(currentValue?.toString().orEmpty()) }
+    var invalid by remember(labelRes) { mutableStateOf(false) }
+    val unsetLabel = stringResource(R.string.settings_model_field_unset)
+    val valueText = currentValue?.toString() ?: unsetLabel
+
+    Card(
+        onClick = { expanded = !expanded },
+        shape = if (expanded) RoundedCornerShape(18.dp) else RoundedCornerShape(percent = 50),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        contentPadding = SettingsLayout.RowContentPadding,
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = if (animationsEnabled) spring() else snap()),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(labelRes),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = valueText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (currentValue != null) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                )
+            }
+            if (expanded) {
+                M3ESettingsTextField(
+                    value = draft,
+                    onValueChange = {
+                        draft = it
+                        invalid = false
+                    },
+                    placeholder = stringResource(R.string.settings_model_field_hint_tokens),
+                    isError = invalid,
+                    keyboardOptions = KeyboardOptions(
+                        imeAction = ImeAction.Done,
+                        keyboardType = KeyboardType.Number,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                )
+                if (invalid) {
+                    Text(
+                        text = stringResource(R.string.settings_model_field_invalid_number),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            focusManager.clearFocus()
+                            draft = ""
+                            invalid = false
+                            expanded = false
+                            onSave(null)
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        label = {
+                            Text(
+                                text = stringResource(R.string.settings_model_reset_field),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        },
+                    )
+                    Button(
+                        onClick = {
+                            focusManager.clearFocus()
+                            val trimmed = draft.trim()
+                            if (trimmed.isEmpty()) {
+                                invalid = false
+                                expanded = false
+                                onSave(null)
+                            } else {
+                                val parsed = trimmed.toIntOrNull()
+                                if (parsed == null || parsed <= 0) {
+                                    invalid = true
+                                } else {
+                                    invalid = false
+                                    expanded = false
+                                    onSave(parsed)
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        label = {
+                            Text(
+                                text = stringResource(R.string.settings_action_save),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 单模型能力与采样参数调校页（复用共享 [modelTuningSection]）。 */
 @Composable
 internal fun M3EModelTuningPage(
     item: SettingItem,
@@ -1303,12 +2088,23 @@ internal fun M3EModelTuningPage(
     onBack: () -> Unit,
     onOpenModelNumber: (SettingsKey) -> Unit = onOpenNumber,
 ) {
+    val context = LocalContext.current
+    val prefs = remember(context) { AgentPreferences(context) }
     val state = rememberTransformingLazyColumnState()
     var tuning by remember(control.modelId, control) { mutableStateOf(control) }
+    var configRev by remember(item.key) { mutableIntStateOf(0) }
+    var confirmRemoveModel by remember(item.key, tuning.modelId) { mutableStateOf(false) }
+
+    val baseUrl = remember(configRev, tuning.modelId) { prefs.baseUrl }
+    val configBook = remember(configRev, tuning.modelId) { ModelConfigCodec.decode(prefs.modelConfigsJson) }
+    val activeConfig = configBook.findById(tuning.modelId)
+    val canRemoveModel = activeConfig != null ||
+        ModelCatalog.BUILT_IN_MODEL_IDS.none { it.equals(tuning.modelId, ignoreCase = true) }
 
     fun update(next: SettingControl.ModelTuning) {
         tuning = next
         onSaveTuning(next)
+        configRev++
     }
 
     SettingsScreenScaffold(
@@ -1321,85 +2117,80 @@ internal fun M3EModelTuningPage(
         }
         item(key = "model_badge") {
             SettingsRowFrame(index = 1, motion = motion) {
-                Box(
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = tuning.modelId.ifBlank { stringResource(R.string.settings_value_empty) },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
                             .clip(RoundedCornerShape(percent = 50))
                             .background(MaterialTheme.colorScheme.primaryContainer)
                             .padding(horizontal = 14.dp, vertical = 6.dp),
-                    )
+                    ) {
+                        BrandMarkIcon(baseUrl, tuning.modelId, size = 16.dp)
+                        Text(
+                            text = tuning.modelId.ifBlank { stringResource(R.string.settings_value_empty) },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
-        item(key = "tool_call") {
-            SettingsRowFrame(index = 2, motion = motion) {
-                SettingsToggleRow(
-                    title = stringResource(R.string.settings_model_cap_tools),
-                    checked = tuning.supportsToolCall,
-                    onCheckedChange = { update(tuning.copy(supportsToolCall = it)) },
-                )
-            }
-        }
-        item(key = "vision") {
-            SettingsRowFrame(index = 3, motion = motion) {
-                SettingsToggleRow(
-                    title = stringResource(R.string.settings_row_vision_enabled),
-                    checked = tuning.supportsVision,
-                    onCheckedChange = { update(tuning.copy(supportsVision = it)) },
-                )
-            }
-        }
-        item(key = "thinking") {
-            SettingsRowFrame(index = 4, motion = motion) {
-                SettingsToggleRow(
-                    title = stringResource(R.string.settings_row_default_thinking),
-                    checked = tuning.supportsThinking,
-                    onCheckedChange = { update(tuning.copy(supportsThinking = it)) },
-                )
-            }
-        }
-        item(key = "effort_label") {
-            SettingsRowFrame(index = 5, motion = motion) {
-                SettingsGroupLabel(stringResource(R.string.settings_row_reasoning_effort))
-            }
-        }
-        item(key = "effort_pills") {
-            SettingsRowFrame(index = 6, motion = motion) {
-                ReasoningEffortPillRow(
-                    selected = tuning.effort,
-                    onSelect = { effort -> update(tuning.copy(effort = effort)) },
-                )
-            }
-        }
-        item(key = "temp_nav") {
-            SettingsRowFrame(index = 7, motion = motion) {
-                SettingsNavRow(
-                    title = stringResource(R.string.settings_row_temperature),
-                    value = tuning.tempOverride?.let { formatNumber(it, 1) }
-                        ?: stringResource(R.string.settings_model_global_badge),
-                    onClick = { onOpenModelNumber(SettingsKey.TEMPERATURE) },
-                )
-            }
-        }
-        item(key = "top_p_nav") {
-            SettingsRowFrame(index = 8, motion = motion) {
-                SettingsNavRow(
-                    title = stringResource(R.string.settings_row_top_p),
-                    value = tuning.topPOverride?.let { formatNumber(it, 2) }
-                        ?: stringResource(R.string.settings_model_global_badge),
-                    onClick = { onOpenModelNumber(SettingsKey.TOP_P) },
-                )
-            }
-        }
+        modelTuningSection(
+            startIndex = 2,
+            motion = motion,
+            tuning = tuning,
+            activeConfig = activeConfig,
+            canRemoveModel = canRemoveModel,
+            sectionLabelRes = null,
+            onUpdateTuning = ::update,
+            onOpenModelNumber = onOpenModelNumber,
+            onSaveNumericField = { field, value ->
+                updateModelNumericField(prefs, tuning.modelId, field, value)
+                configRev++
+                context.vibrateConfirm()
+            },
+            onRequestRemoveModel = { confirmRemoveModel = true },
+        )
     }
+
+    AlertDialog(
+        visible = confirmRemoveModel,
+        onDismissRequest = { confirmRemoveModel = false },
+        title = {
+            Text(
+                text = stringResource(R.string.settings_model_remove_title),
+                textAlign = TextAlign.Center,
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(R.string.settings_model_remove_message, tuning.modelId),
+                textAlign = TextAlign.Center,
+            )
+        },
+        confirmButton = {
+            AlertDialogDefaults.ConfirmButton(
+                onClick = {
+                    confirmRemoveModel = false
+                    context.vibrateConfirm()
+                    removeModelEntry(prefs, tuning.modelId) { fallback ->
+                        prefs.modelName = fallback
+                    }
+                    onBack()
+                },
+            )
+        },
+        dismissButton = {
+            AlertDialogDefaults.DismissButton(onClick = { confirmRemoveModel = false })
+        },
+    )
 }
 
 /**
@@ -1413,6 +2204,8 @@ internal fun M3EActionPage(
     onSelectModel: (String) -> Unit,
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val prefs = remember(context) { AgentPreferences(context) }
     val state = rememberTransformingLazyColumnState()
     val scope = rememberCoroutineScope()
     var running by remember(item.key) { mutableStateOf(false) }
@@ -1441,9 +2234,10 @@ internal fun M3EActionPage(
         }
         item(key = "trigger") {
             SettingsRowFrame(index = 1, motion = motion) {
-                Card(
+                Button(
                     onClick = {
                         if (!running) {
+                            context.vibrateConfirm()
                             running = true
                             scope.launch {
                                 outcome = onFetchModels()
@@ -1452,23 +2246,20 @@ internal fun M3EActionPage(
                         }
                     },
                     enabled = item.enabled && !running,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    contentPadding = SettingsLayout.RowContentPadding,
                     modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
-                ) {
-                    Text(
-                        text = if (running) {
-                            stringResource(R.string.settings_model_fetching)
-                        } else {
-                            stringResource(R.string.settings_action_run)
-                        },
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                    label = {
+                        Text(
+                            text = if (running) {
+                                stringResource(R.string.settings_model_fetching)
+                            } else {
+                                stringResource(R.string.settings_action_run)
+                            },
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                )
             }
         }
         when (val result = outcome) {
@@ -1483,6 +2274,7 @@ internal fun M3EActionPage(
                         SettingsOptionRow(
                             text = modelId,
                             selected = false,
+                            leading = { BrandMarkIcon(prefs.baseUrl, modelId, size = 18.dp) },
                             onClick = {
                                 onSelectModel(modelId)
                                 onBack()
@@ -1496,7 +2288,6 @@ internal fun M3EActionPage(
                 item(key = "fetch_error") {
                     SettingsRowFrame(index = 2, motion = motion) {
                         Card(
-                            // 错误提示面（非破坏动作）：主题里的 errorNotice 档
                             colors = errorNoticeCardColors(),
                             contentPadding = SettingsLayout.RowContentPadding,
                             modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
@@ -1539,22 +2330,19 @@ internal fun M3EActionPage(
 private fun M3EModelFetchSuccessSummary(result: ModelFetchOutcome.Success) {
     SettingsInfoRow(
         title = stringResource(R.string.settings_row_fetch_models),
-        value = "${result.modelIds.size} · ${result.latencyMs}ms",
+        value = stringResource(
+            R.string.settings_model_fetch_summary,
+            result.modelIds.size,
+            result.latencyMs,
+        ),
         valueColor = MaterialTheme.colorScheme.primary,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     )
 }
 
-/**
- * 诊断包导出页（[SettingControl.Action] + [ACTION_DIAG_EXPORT]）。
- *
- * 骨架与其它详情页一致：标题条 + 一枚可点胶囊（[SettingsNavRow]）+ 导出后的只读胶囊
- * （[SettingsInfoRow]），没有自造行样式。摘要内容与落盘路径全由 [SettingsStore.exportDiagnostics]
- * 决定，本页只负责触发与回显 —— 于是 M3E 与终端导出的是同一份文本、同一个目录。
- *
- * 未导出时显示说明行（[SettingItem.summaryRes]，与 FETCH_MODELS 动作页同一种提示位置），
- * 导出后换成路径行：路径按文件名 + 完整路径两段给，文件名短、完整路径可读。
- */
+private const val DIAG_PREVIEW_LIMIT = 40
+
+/** 诊断包导出页：展示缓冲条数、可展开最近脱敏日志预览与清空缓冲按钮。 */
 @Composable
 internal fun M3EDiagExportPage(
     item: SettingItem,
@@ -1563,8 +2351,11 @@ internal fun M3EDiagExportPage(
 ) {
     val context = LocalContext.current
     val state = rememberTransformingLazyColumnState()
+    val animationsEnabled = LocalAnimationsEnabled.current
     var exportedPath by remember(item.key) { mutableStateOf("") }
     var failed by remember(item.key) { mutableStateOf(false) }
+    var logLines by remember(item.key) { mutableStateOf(DiagnosticLogBuffer.recentLines(DIAG_PREVIEW_LIMIT)) }
+    var showLogs by remember(item.key) { mutableStateOf(false) }
     val summaryText = item.summaryRes?.let { stringResource(it) }
 
     SettingsScreenScaffold(
@@ -1576,46 +2367,135 @@ internal fun M3EDiagExportPage(
         item(key = "header") {
             M3EDetailHeader(item = item, onBack = onBack)
         }
-        item(key = "trigger") {
+        item(key = "buffer_count") {
             SettingsRowFrame(index = 1, motion = motion) {
-                SettingsNavRow(
-                    title = stringResource(R.string.settings_row_diag_export),
-                    value = stringResource(
-                        if (failed) R.string.settings_diag_export_failed else R.string.settings_action_run,
-                    ),
+                SettingsInfoRow(
+                    title = stringResource(R.string.settings_diag_buffer_count),
+                    value = stringResource(R.string.settings_diag_buffer_lines, logLines.size),
+                    valueColor = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        item(key = "trigger") {
+            SettingsRowFrame(index = 2, motion = motion) {
+                Button(
                     onClick = {
                         val path = onExport()
                         exportedPath = path
                         failed = path.isEmpty()
+                        logLines = DiagnosticLogBuffer.recentLines(DIAG_PREVIEW_LIMIT)
                         if (failed) context.vibrateTick() else context.vibrateConfirm()
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                    label = {
+                        Text(
+                            text = stringResource(
+                                if (failed) R.string.settings_diag_export_failed else R.string.settings_diag_export_btn,
+                            ),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     },
                 )
             }
         }
         if (exportedPath.isNotEmpty()) {
             item(key = "exported_path") {
-                SettingsRowFrame(index = 2, motion = motion) {
+                SettingsRowFrame(index = 3, motion = motion) {
                     SettingsInfoRow(
                         title = stringResource(R.string.settings_diag_export_written),
-                        // 只回显文件名：完整路径有 80+ 字符，塞进 192dp 行里必被省略号截断，
-                        // 而它又不在用户能打开的位置（应用私有目录），写成完整路径只是看起来详尽
                         value = exportedPath.substringAfterLast('/'),
                     )
                 }
             }
         } else if (summaryText != null) {
             item(key = "status_hint") {
-                SettingsRowFrame(index = 2, motion = motion) {
+                SettingsRowFrame(index = 3, motion = motion) {
                     Text(
                         text = summaryText,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
-                        // 一行：这一页三块（标题 / 触发行 / 说明）已经占满 192dp，
-                        // 说明占两行时底部月牙返回键被顶到圆屏外（真机 y=370..378，只剩 8px）
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+        item(key = "preview_toggle") {
+            SettingsRowFrame(index = 4, motion = motion) {
+                OutlinedButton(
+                    onClick = {
+                        logLines = DiagnosticLogBuffer.recentLines(DIAG_PREVIEW_LIMIT)
+                        showLogs = !showLogs
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                    label = {
+                        Text(
+                            text = stringResource(
+                                if (showLogs) R.string.settings_diag_preview_hide else R.string.settings_diag_preview_show,
+                            ),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                )
+            }
+        }
+        if (showLogs) {
+            item(key = "preview_body") {
+                SettingsRowFrame(index = 5, motion = motion) {
+                    Card(
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(animationSpec = if (animationsEnabled) spring() else snap()),
+                    ) {
+                        if (logLines.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.settings_diag_buffer_empty),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            Text(
+                                text = logLines.joinToString("\n"),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (logLines.isNotEmpty()) {
+            item(key = "clear_logs") {
+                SettingsRowFrame(index = 6, motion = motion) {
+                    OutlinedButton(
+                        onClick = {
+                            context.vibrateConfirm()
+                            DiagnosticLogBuffer.clear()
+                            logLines = emptyList()
+                            showLogs = false
+                        },
+                        colors = dangerButtonColors(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                        label = {
+                            Text(
+                                text = stringResource(R.string.settings_diag_buffer_clear),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        },
                     )
                 }
             }
@@ -1649,7 +2529,7 @@ internal fun M3ENetDiagPage(
         }
         item(key = "trigger") {
             SettingsRowFrame(index = 1, motion = motion) {
-                Card(
+                Button(
                     onClick = {
                         if (!running) {
                             context.vibrateConfirm()
@@ -1662,23 +2542,20 @@ internal fun M3ENetDiagPage(
                         }
                     },
                     enabled = item.enabled && !running,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    contentPadding = SettingsLayout.RowContentPadding,
                     modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
-                ) {
-                    Text(
-                        text = if (running) {
-                            stringResource(R.string.settings_net_diag_running)
-                        } else {
-                            stringResource(R.string.settings_action_run)
-                        },
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                    label = {
+                        Text(
+                            text = if (running) {
+                                stringResource(R.string.settings_net_diag_running)
+                            } else {
+                                stringResource(R.string.settings_action_run)
+                            },
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                )
             }
         }
         val body = reportText.ifBlank { summaryText.orEmpty() }
@@ -1760,19 +2637,16 @@ internal const val M3E_MEMORY_DELETE_ACTION_TAG = "m3e-memory-delete-action"
 
 @Composable
 internal fun M3EMemoryDeleteAction(onClick: () -> Unit) {
-    Box(
+    FilledTonalIconButton(
+        onClick = onClick,
         modifier = Modifier
             .size(40.dp)
-            .clip(CircleShape)
-            .background(dangerContainerColor())
-            .clickable(role = Role.Button, onClick = onClick)
             .testTag(M3E_MEMORY_DELETE_ACTION_TAG),
-        contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = stringResource(R.string.settings_memory_delete),
-            style = MaterialTheme.typography.labelSmall,
-            color = dangerContentColor(),
+        Icon(
+            painter = painterResource(R.drawable.ic_delete_24),
+            contentDescription = stringResource(R.string.settings_memory_delete),
+            modifier = Modifier.size(18.dp),
         )
     }
 }
@@ -1826,17 +2700,19 @@ internal fun M3EMemoryEntryCard(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (editing) {
-                BasicTextField(
+                M3ESettingsTextField(
                     value = draft,
                     onValueChange = {
                         draft = it
                         saveFailed = false
                     },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    placeholder = "",
+                    isError = saveFailed,
+                    textAlign = TextAlign.Start,
                     keyboardActions = KeyboardActions(onDone = { saveEdit() }),
-                    modifier = Modifier.fillMaxWidth().testTag(M3E_MEMORY_ENTRY_EDIT_FIELD_TAG),
+                    paddingValues = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    fieldModifier = Modifier.testTag(M3E_MEMORY_ENTRY_EDIT_FIELD_TAG),
                 )
                 if (saveFailed) {
                     Text(
@@ -1848,7 +2724,7 @@ internal fun M3EMemoryEntryCard(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     OutlinedButton(
@@ -1858,12 +2734,28 @@ internal fun M3EMemoryEntryCard(
                             editing = false
                             focusManager.clearFocus()
                         },
-                        modifier = Modifier.heightIn(min = 40.dp).testTag(M3E_MEMORY_ENTRY_CANCEL_TAG),
-                    ) { Text(stringResource(R.string.settings_memory_cancel)) }
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 40.dp).testTag(M3E_MEMORY_ENTRY_CANCEL_TAG),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_memory_cancel),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     Button(
                         onClick = { saveEdit() },
-                        modifier = Modifier.heightIn(min = 40.dp).testTag(M3E_MEMORY_ENTRY_SAVE_TAG),
-                    ) { Text(stringResource(R.string.settings_memory_save)) }
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 40.dp).testTag(M3E_MEMORY_ENTRY_SAVE_TAG),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_memory_save),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             } else {
                 Text(
@@ -1879,12 +2771,11 @@ internal fun M3EMemoryEntryCard(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AnimatedVisibility(
                         visible = hasOverflow,
-                        // 先为编辑/删除键留位，长标签只占剩余宽度。
                         modifier = Modifier.weight(1f, fill = false),
                         enter = if (animationsEnabled) androidx.compose.animation.expandVertically() else androidx.compose.animation.EnterTransition.None,
                         exit = if (animationsEnabled) androidx.compose.animation.shrinkVertically() else androidx.compose.animation.ExitTransition.None,
@@ -1909,12 +2800,18 @@ internal fun M3EMemoryEntryCard(
                             )
                         }
                     }
-                    if (hasOverflow) androidx.compose.foundation.layout.Spacer(Modifier.size(4.dp))
                     OutlinedButton(
                         onClick = { editing = true; saveFailed = false },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         modifier = Modifier.heightIn(min = 40.dp).testTag(M3E_MEMORY_ENTRY_EDIT_TAG),
-                    ) { Text(stringResource(R.string.settings_memory_edit), style = MaterialTheme.typography.labelSmall) }
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_memory_edit),
+                            style = MaterialTheme.typography.labelSmall,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                        )
+                    }
                     M3EMemoryDeleteAction(onClick = onDelete)
                 }
             }
@@ -1939,7 +2836,8 @@ internal fun M3EMemoryListPage(
     var entries by remember(item.key) { mutableStateOf(initialEntries) }
     var draft by remember(item.key) { mutableStateOf("") }
     var feedback by remember(item.key) { mutableStateOf<String?>(null) }
-    var clearArmed by remember(item.key) { mutableStateOf(false) }
+    var pendingDeleteEntry by remember(item.key) { mutableStateOf<MemoryEntry?>(null) }
+    var showClearDialog by remember(item.key) { mutableStateOf(false) }
     val emptyErrorText = stringResource(R.string.settings_text_error_empty)
     val dupOrFullText = stringResource(R.string.settings_memory_duplicate_or_full)
 
@@ -1954,7 +2852,6 @@ internal fun M3EMemoryListPage(
             context.vibrateConfirm()
             draft = ""
             feedback = null
-            clearArmed = false
             entries = onLoadEntries()
         } else {
             feedback = dupOrFullText
@@ -1971,53 +2868,23 @@ internal fun M3EMemoryListPage(
         }
         item(key = "add_field") {
             SettingsRowFrame(index = 1, motion = motion) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(percent = 50))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                ) {
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = {
-                            draft = it
-                            feedback = null
-                            clearArmed = false
-                        },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center,
-                        ),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = {
-                            focusManager.clearFocus()
-                            submitNew()
-                        }),
-                        decorationBox = { inner ->
-                            Box(modifier = Modifier.fillMaxWidth()) {
-                                if (draft.isEmpty()) {
-                                    Text(
-                                        text = stringResource(R.string.settings_text_placeholder),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 1,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                                inner()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                M3ESettingsTextField(
+                    value = draft,
+                    onValueChange = {
+                        draft = it
+                        feedback = null
+                    },
+                    placeholder = stringResource(R.string.settings_text_placeholder),
+                    isError = feedback != null,
+                    keyboardActions = KeyboardActions(onDone = {
+                        focusManager.clearFocus()
+                        submitNew()
+                    }),
+                )
             }
         }
         item(key = "add_save") {
             SettingsRowFrame(index = 2, motion = motion) {
-                // 主操作（添加记忆）= 官方 Button 默认色
                 Button(
                     onClick = {
                         focusManager.clearFocus()
@@ -2075,52 +2942,99 @@ internal fun M3EMemoryListPage(
                             if (saved) {
                                 if (onUpdateEntry == null) context.vibrateConfirm()
                                 entries = onLoadEntries()
-                                clearArmed = false
                             }
                             saved
                         },
-                        onDelete = {
-                            if (onDeleteEntry(entry.id)) {
-                                context.vibrateConfirm()
-                                entries = onLoadEntries()
-                                clearArmed = false
-                            }
-                        },
+                        onDelete = { pendingDeleteEntry = entry },
                     )
                 }
             }
             item(key = "mem_clear_all") {
                 SettingsRowFrame(index = 4 + entries.size, motion = motion) {
-                    Card(
-                        onClick = {
-                            if (clearArmed) {
-                                onClearOnlyMemory()
-                                entries = onLoadEntries()
-                                clearArmed = false
-                            } else {
-                                clearArmed = true
-                            }
-                        },
-                        // 危险卡片也走同一档：静息 = 中性面 + 危险字，武装 = 危险容器 + 危险字
-                        colors = dangerCardColors(clearArmed),
-                        contentPadding = SettingsLayout.RowContentPadding,
+                    OutlinedButton(
+                        onClick = { showClearDialog = true },
+                        colors = dangerButtonColors(),
                         modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
-                    ) {
-                        Text(
-                            text = stringResource(
-                                if (clearArmed) R.string.settings_memory_clear_confirm else R.string.settings_memory_clear,
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = dangerContentColor(),
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                        label = {
+                            Text(
+                                text = stringResource(R.string.settings_memory_clear),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        },
+                    )
                 }
             }
         }
     }
+
+    val deleteTarget = pendingDeleteEntry
+    AlertDialog(
+        visible = deleteTarget != null,
+        onDismissRequest = { pendingDeleteEntry = null },
+        title = {
+            Text(
+                text = stringResource(R.string.settings_memory_delete_title),
+                textAlign = TextAlign.Center,
+            )
+        },
+        text = {
+            if (deleteTarget != null) {
+                Text(
+                    text = deleteTarget.content,
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        confirmButton = {
+            AlertDialogDefaults.ConfirmButton(
+                onClick = {
+                    val removeId = deleteTarget?.id
+                    pendingDeleteEntry = null
+                    if (removeId != null && onDeleteEntry(removeId)) {
+                        context.vibrateConfirm()
+                        entries = onLoadEntries()
+                    }
+                },
+            )
+        },
+        dismissButton = {
+            AlertDialogDefaults.DismissButton(onClick = { pendingDeleteEntry = null })
+        },
+    )
+
+    AlertDialog(
+        visible = showClearDialog,
+        onDismissRequest = { showClearDialog = false },
+        title = {
+            Text(
+                text = stringResource(R.string.settings_memory_clear_title),
+                textAlign = TextAlign.Center,
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(R.string.settings_memory_clear_message),
+                textAlign = TextAlign.Center,
+            )
+        },
+        confirmButton = {
+            AlertDialogDefaults.ConfirmButton(
+                onClick = {
+                    showClearDialog = false
+                    context.vibrateConfirm()
+                    onClearOnlyMemory()
+                    entries = onLoadEntries()
+                },
+            )
+        },
+        dismissButton = {
+            AlertDialogDefaults.DismissButton(onClick = { showClearDialog = false })
+        },
+    )
 }
 
 private const val FlashDurationMs = 1_400L
@@ -2163,8 +3077,15 @@ internal fun settingValueText(item: SettingItem): String = when (val control = i
     is SettingControl.ModelTuning -> control.modelId.ifBlank {
         stringResource(R.string.settings_value_empty)
     }
-    is SettingControl.Action -> control.statusLabel.ifBlank {
-        stringResource(R.string.settings_action_run)
-    }
+    is SettingControl.Action -> actionValueText(control)
     is SettingControl.MemoryList -> stringResource(R.string.settings_section_items, control.count)
+}
+
+@Composable
+internal fun actionValueText(control: SettingControl.Action): String = control.statusLabel.ifBlank {
+    when (control.actionId) {
+        ACTION_LOCAL_TASK_DETAILS, ACTION_CURRENT_CAPABILITIES, ACTION_OWNER_ARTIFACTS,
+        ACTION_REMINDERS, ACTION_ABOUT -> stringResource(R.string.settings_action_view_details)
+        else -> stringResource(R.string.settings_action_run)
+    }
 }

@@ -28,6 +28,7 @@ import com.example.myapplication.agent.profile.ProfileSnapshot
 import com.example.myapplication.agent.RuntimeDependencies
 import com.example.myapplication.agent.runtime.runtimeNotificationsAvailable
 import com.example.myapplication.agent.contract.MemoryEntry
+import com.example.myapplication.agent.net.DiagnosticId
 import com.example.myapplication.agent.net.DiagnosticSummaryFormatter
 import com.example.myapplication.agent.net.DiagnosticTimeouts
 import com.example.myapplication.agent.net.NetworkDiagnosisStore
@@ -35,6 +36,7 @@ import com.example.myapplication.agent.net.NetworkDiagnostics
 import com.example.myapplication.agent.remote.ConsoleJson
 import com.example.myapplication.agent.remote.ConsoleServer
 import com.example.myapplication.agent.remote.ConsoleTokenStore
+import com.example.myapplication.agent.toolbox.ReminderReceiver
 import com.example.myapplication.appearance.SettingsStyle
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -78,8 +80,54 @@ class SettingsStore(context: Context) {
     @Volatile
     private var lastNetDiagStatus: String = ""
 
+    private data class ActionLabels(
+        val network: String = "",
+        val reminders: String = "",
+        val artifacts: String = "",
+    )
+
+    private var labels = ActionLabels()
+
+    private fun readActionLabels(): ActionLabels {
+        val netDiagStatus = lastNetDiagStatus.ifEmpty {
+            runCatching {
+                NetworkDiagnosisStore(appContext).lastSummary()?.let { summary ->
+                    val totalChecks = DiagnosticId.entries.size
+                    if (summary.issues == 0) {
+                        appContext.getString(R.string.settings_net_diag_ok, totalChecks)
+                    } else {
+                        appContext.getString(R.string.settings_net_diag_issues, summary.issues, totalChecks)
+                    }
+                }.orEmpty()
+            }.getOrDefault("")
+        }
+        val remindersStatus = runCatching {
+            val summary = ReminderReceiver.createReminderStore(appContext).statusSummary()
+            if (summary.optString("status") == "ok") {
+                val scheduled = summary.optInt("scheduled_count", 0)
+                if (scheduled > 0) scheduled.toString() else ""
+            } else {
+                ""
+            }
+        }.getOrDefault("")
+        val ownerArtifactsStatus = runCatching {
+            val count = runtime.ownerArtifacts.items().size
+            if (count > 0) count.toString() else ""
+        }.getOrDefault("")
+        return ActionLabels(netDiagStatus, remindersStatus, ownerArtifactsStatus)
+    }
+
+    // Read the ledger and artifact directory only on entry/return, never on each slider tick.
+    internal suspend fun refreshActionLabels() {
+        labels = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { readActionLabels() }
+    }
+
+    fun snapshot(): SettingsValues = snapshotWithLabels(readActionLabels())
+
+    internal fun uiSnapshot(): SettingsValues = snapshotWithLabels(labels)
+
     /** 仓库 -> 快照。密钥只读"是否已设置"，**不读原文**。 */
-    fun snapshot(): SettingsValues {
+    private fun snapshotWithLabels(status: ActionLabels): SettingsValues {
         val facts = consoleFacts()
         val profileBook = prefs.providerProfiles()
         val currentModelId = prefs.modelName
@@ -185,7 +233,9 @@ class SettingsStore(context: Context) {
             retryBackoffMs = prefs.retryBackoffMs,
             proxyUrl = prefs.proxyUrl,
             customHeadersSet = prefs.customHeadersJson.trim().let { it.isNotEmpty() && it != "{}" },
-            netDiagStatus = lastNetDiagStatus,
+            netDiagStatus = lastNetDiagStatus.ifEmpty { status.network },
+            remindersStatus = status.reminders,
+            ownerArtifactsStatus = status.artifacts,
             netDiagTimeoutMs = prefs.netDiagTimeoutMs,
             mcpMaxToolPages = prefs.mcpMaxToolPages,
             mcpHeadersSet = prefs.mcpHeadersJson.trim().let { it.isNotEmpty() && it != "{}" },
@@ -616,6 +666,11 @@ class SettingsStore(context: Context) {
         when (outcome) {
             is ModelFetchOutcome.Success -> {
                 val merged = ModelCatalog.merge(outcome.modelIds, emptyList()).map { it.id }
+                if (outcome.modelEntries.isNotEmpty()) {
+                    val current = ModelConfigCodec.decode(prefs.modelConfigsJson)
+                    val updated = mergeFetchedCapabilities(current, outcome.modelEntries)
+                    if (updated != current) prefs.modelConfigsJson = ModelConfigCodec.encode(updated)
+                }
                 prefs.cachedRemoteModels = merged.joinToString(",")
                 prefs.modelCatalogFromRemote = true
                 lastFetchStatus = "${merged.size} (${outcome.latencyMs}ms)"
@@ -798,7 +853,7 @@ private const val ConsoleFactsTtlMs = 1_000L
  * 还可能走热点或 USB 网段，`WifiManager` 只认 WiFi 那一种传输。
  * 取不到时返回 null —— 调用方据此把地址留空，而不是填 `0.0.0.0` 让用户拿去浏览器里试。
  */
-private fun localIpv4(): String? = try {
+internal fun localIpv4(): String? = try {
     NetworkInterface.getNetworkInterfaces()
         ?.asSequence()
         ?.filter { it.isUp && !it.isLoopback }

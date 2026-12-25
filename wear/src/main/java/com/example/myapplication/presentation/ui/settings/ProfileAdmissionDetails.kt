@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -19,9 +20,15 @@ import androidx.wear.compose.material3.CardDefaults
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import com.example.myapplication.R
+import com.example.myapplication.agent.profile.BodyWearState
+import com.example.myapplication.agent.profile.DeviceGuardState
 import com.example.myapplication.agent.profile.ExecutionProfile
+import com.example.myapplication.agent.profile.HighPowerGuardAction
 import com.example.myapplication.agent.profile.ProfileAdmissionMode
 import com.example.myapplication.agent.profile.ProfileAdmissionReason
+import com.example.myapplication.agent.profile.ThermalPressure
+import com.example.myapplication.agent.profile.evaluateHighPowerGuard
+import com.example.myapplication.agent.remote.ConsoleService
 
 private const val PROFILE_ADMISSION_HEADER_TAG = "profile-admission-detail-header"
 
@@ -86,6 +93,11 @@ internal fun ExecutionProfileChoicePage(
                 )
             }
         }
+        item(key = "device-guard") {
+            SettingsRowFrame(index = 2, motion = motion) {
+                DeviceGuardCard(guardState = ConsoleService.guardState.collectAsState().value)
+            }
+        }
         choiceRows(
             options = control.options,
             selectedIndex = selectedIdx,
@@ -93,7 +105,7 @@ internal fun ExecutionProfileChoicePage(
             keyOf = { it.value },
             labelOf = { optionLabel(it) },
             enabled = item.enabled,
-            firstFrameIndex = 2,
+            firstFrameIndex = 3,
             useRadioButton = true,
             onPick = { option -> onPick(option.value) },
         )
@@ -179,6 +191,96 @@ private fun ProfileAdmissionPreviewCard(
         }
     }
 }
+
+@Composable
+internal fun DeviceGuardCard(guardState: DeviceGuardState?) {
+    Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = stringResource(R.string.profile_guard_title),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            if (guardState == null) {
+                Text(
+                    text = stringResource(R.string.profile_guard_monitor_inactive),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                val decision = evaluateHighPowerGuard(guardState)
+                val thermalColor = when (guardState.thermalPressure) {
+                    ThermalPressure.SEVERE,
+                    ThermalPressure.CRITICAL -> MaterialTheme.colorScheme.error
+                    ThermalPressure.NORMAL -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                val policyColor = when (decision.action) {
+                    HighPowerGuardAction.ALLOW -> MaterialTheme.colorScheme.primary
+                    HighPowerGuardAction.PAUSE_THERMAL,
+                    HighPowerGuardAction.DENY_ON_BODY -> MaterialTheme.colorScheme.error
+                    HighPowerGuardAction.REQUIRE_MANUAL_CONFIRM -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                ProfileAdmissionPreviewValueRow(
+                    title = stringResource(R.string.profile_guard_wear_label),
+                    value = guardWearLabel(guardState.wearState),
+                    valueColor = when (guardState.wearState) {
+                        BodyWearState.OFF_BODY -> MaterialTheme.colorScheme.primary
+                        BodyWearState.ON_BODY -> MaterialTheme.colorScheme.onSurface
+                        BodyWearState.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                ProfileAdmissionPreviewValueRow(
+                    title = stringResource(R.string.profile_guard_thermal_label),
+                    value = guardThermalLabel(guardState.thermalPressure),
+                    valueColor = thermalColor,
+                )
+                ProfileAdmissionPreviewValueRow(
+                    title = stringResource(R.string.profile_guard_policy_label),
+                    value = guardPolicyLabel(decision.action),
+                    valueColor = policyColor,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun guardWearLabel(state: BodyWearState): String = stringResource(
+    when (state) {
+        BodyWearState.ON_BODY -> R.string.profile_guard_wear_on_body
+        BodyWearState.OFF_BODY -> R.string.profile_guard_wear_off_body
+        BodyWearState.UNKNOWN -> R.string.profile_guard_wear_unknown
+    },
+)
+
+@Composable
+private fun guardThermalLabel(pressure: ThermalPressure): String = stringResource(
+    when (pressure) {
+        ThermalPressure.NORMAL -> R.string.profile_guard_thermal_normal
+        ThermalPressure.MODERATE -> R.string.profile_guard_thermal_moderate
+        ThermalPressure.SEVERE -> R.string.profile_guard_thermal_severe
+        ThermalPressure.CRITICAL -> R.string.profile_guard_thermal_critical
+        ThermalPressure.UNKNOWN -> R.string.profile_guard_thermal_unknown
+    },
+)
+
+@Composable
+private fun guardPolicyLabel(action: HighPowerGuardAction): String = stringResource(
+    when (action) {
+        HighPowerGuardAction.ALLOW -> R.string.profile_guard_policy_allow
+        HighPowerGuardAction.DENY_ON_BODY -> R.string.profile_guard_policy_deny_on_body
+        HighPowerGuardAction.REQUIRE_MANUAL_CONFIRM -> R.string.profile_guard_policy_manual_confirm
+        HighPowerGuardAction.PAUSE_THERMAL -> R.string.profile_guard_policy_pause_thermal
+    },
+)
 
 /** Plain label/value rows keep the preview card legible on a small round display. */
 @Composable

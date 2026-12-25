@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_provider_key_set">Key</string>
+    <string name="settings_provider_key_unset">No key</string>
+    <string name="settings_provider_proxy_badge">Proxy</string>
+    <string name="settings_provider_headers_badge">Headers</string>
+    <string name="settings_provider_rename">Rename</string>
+    <string name="settings_provider_rename_hint">New name</string>
+    <string name="settings_provider_update_from_current">Overwrite with current</string>
+    <string name="settings_provider_updated">Profile updated</string>
+    <string name="settings_provider_delete_title">Delete profile?</string>
+    <string name="settings_provider_delete_message">Remove %1$s from saved profiles.</string>
+
+    <string name="settings_model_fetch_summary">%1$d models · %2$dms</string>
+    <string name="settings_model_net_diag_shortcut">Run network check</string>
+    <string name="settings_model_context_window">Context window</string>
+    <string name="settings_model_max_output_override">Max output</string>
+    <string name="settings_model_thinking_budget">Thinking budget</string>
+    <string name="settings_model_field_unset">Auto</string>
+    <string name="settings_model_field_hint_tokens">Tokens (blank = auto)</string>
+    <string name="settings_model_field_invalid_number">Enter a positive number</string>
+    <string name="settings_model_reset_field">Reset</string>
+    <string name="settings_model_remove_config">Remove model</string>
+    <string name="settings_model_remove_title">Remove model?</string>
+    <string name="settings_model_remove_message">Delete saved config for %1$s.</string>
+
+    <string name="settings_memory_delete_title">Delete memory?</string>
+    <string name="settings_memory_clear_title">Clear all memory?</string>
+    <string name="settings_memory_clear_message">Connection settings stay unchanged.</string>
+
+    <string name="settings_console_status_running">Running</string>
+    <string name="settings_console_status_stopped">Stopped</string>
+    <string name="settings_console_port_drift">Port %1$d busy, using %2$d</string>
+    <string name="settings_console_start">Start console</string>
+    <string name="settings_console_stop">Stop console</string>
+
+    <string name="settings_diag_buffer_count">Buffered logs</string>
+    <string name="settings_diag_buffer_lines">%1$d lines</string>
+    <string name="settings_diag_buffer_empty">No recent warn/error logs</string>
+    <string name="settings_diag_preview_show">Preview logs</string>
+    <string name="settings_diag_preview_hide">Hide logs</string>
+    <string name="settings_diag_buffer_clear">Clear logs</string>
+    <string name="settings_diag_export_btn">Export report</string>
+    <string name="settings_provider_overwrite_title">Replace saved connection?</string>
+    <string name="settings_provider_overwrite_message">Replace the address, key, model, proxy and headers in %1$s with the current settings.</string>
+</resources>

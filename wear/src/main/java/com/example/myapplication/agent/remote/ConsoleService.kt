@@ -26,6 +26,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -56,12 +58,12 @@ class ConsoleService : Service() {
         val monitor = DeviceGuardMonitor(applicationContext).also {
             guardMonitor = it
             it.start()
-            activeGuardState = it.state.value
+            guardUpdates.value = it.state.value
         }
         serviceScope.launch {
             monitor.state.collect { guard ->
-                val previous = activeGuardState
-                activeGuardState = guard
+                val previous = guardUpdates.value
+                guardUpdates.value = guard
                 val thermalChanged = isThermalProtectionActive(previous?.thermalPressure) !=
                     isThermalProtectionActive(guard.thermalPressure)
                 if (thermalChanged && latestStartId > 0) {
@@ -87,9 +89,14 @@ class ConsoleService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Task hosting never constructs or binds a ConsoleServer. Only its existing
         // explicit launch path can request the LAN listener.
-        if (intent?.action == ACTION_START_CONSOLE && !consoleRequested) {
-            consoleRequested = true
+        if (intent?.action == ACTION_STOP_CONSOLE) {
+            // Only close the LAN listener. The runtime may still need the foreground host.
+            server?.stop()
+            server = null
+            consoleRequested = false
+        } else if (intent?.action == ACTION_START_CONSOLE && !consoleRequested) {
             server = ConsoleServer.create(applicationContext).also { it.start() }
+            consoleRequested = server?.isRunning == true
         }
         latestStartId = startId
         val startSnapshot = dependencies.runtime.state.value
@@ -102,7 +109,7 @@ class ConsoleService : Service() {
         serviceScope.cancel()
         guardMonitor?.stop()
         guardMonitor = null
-        activeGuardState = null
+        guardUpdates.value = null
         if (notificationReceiverRegistered) unregisterReceiver(notificationChanges)
         server?.let { runCatching { it.stop() } }
         super.onDestroy()
@@ -135,7 +142,7 @@ class ConsoleService : Service() {
         val baseContent = RuntimeNotificationText.content(
             server?.port ?: -1, running, waiting, includeTasks, consoleRequested
         )
-        val content = if (isThermalProtectionActive(activeGuardState?.thermalPressure)) {
+        val content = if (isThermalProtectionActive(guardUpdates.value?.thermalPressure)) {
             "过温保护中 · $baseContent"
         } else {
             baseContent
@@ -180,14 +187,15 @@ class ConsoleService : Service() {
 
     companion object {
         private const val NOTIFICATION_ID = 4711
+        private const val ACTION_STOP_CONSOLE = "krono.action.STOP_CONSOLE"
         private const val ACTION_START_CONSOLE = "krono.action.START_CONSOLE"
         private const val ACTION_HOST_TASKS = "krono.action.HOST_TASKS"
         private const val ACTION_OPEN_RUNTIME = "krono.action.OPEN_RUNTIME"
 
-        @Volatile
-        private var activeGuardState: DeviceGuardState? = null
+        private val guardUpdates = MutableStateFlow<DeviceGuardState?>(null)
+        internal val guardState = guardUpdates.asStateFlow()
 
-        fun currentGuardState(): DeviceGuardState? = activeGuardState
+        fun currentGuardState(): DeviceGuardState? = guardUpdates.value
 
         fun start(context: Context) {
             launch(context, ACTION_START_CONSOLE)
@@ -207,7 +215,7 @@ class ConsoleService : Service() {
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, ConsoleService::class.java))
+            launch(context, ACTION_STOP_CONSOLE)
         }
     }
 }

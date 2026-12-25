@@ -11,7 +11,7 @@
     <string name="ui_drawer_section_sessions">Sessions</string>
     <string name="ui_drawer_back">Back</string>
     <string name="ui_drawer_model_count">%1$d models</string>
-    <string name="ui_drawer_sessions_count">%1$d sessions</string>
+    <string name="ui_drawer_sessions_count">%1$d loaded</string>
     <string name="ui_drawer_compact_hint">Summarise older turns to free context</string>
     <string name="ui_compact_success">Context compressed</string>
     <string name="ui_compact_skipped">Nothing to compress yet</string>
@@ -23,7 +23,7 @@
     <string name="ui_drawer_model_count_tap_expand">%1$d models · tap to switch</string>
     <string name="ui_drawer_model_count_tap_collapse">%1$d models · tap to hide</string>
     <string name="ui_drawer_no_models">No models available, fetch the list in Settings</string>
-    <string name="ui_drawer_new_chat">+ New chat</string>
+    <string name="ui_drawer_new_chat">New chat</string>
     <string name="ui_drawer_settings">Settings</string>
     <string name="ui_drawer_delete_confirm">Delete this session?</string>
     <string name="ui_drawer_delete_session">Delete session</string>
@@ -85,4 +85,7 @@
     <string name="ui_live_writing">Replying</string>
     <string name="ui_receipt_unknown">Unconfirmed</string>
     <string name="ui_receipt_check">Check the result before retrying. The action may already have taken effect.</string>
+    <string name="ui_message_hint">Message</string>
+    <string name="ui_tool_show">Show tool details</string>
+    <string name="ui_tool_hide">Hide tool details</string>
 </resources>

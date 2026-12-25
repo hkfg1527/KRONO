@@ -22,4 +22,21 @@
     <string name="profile_admission_reason_not_charging">未充电</string>
     <string name="profile_admission_reason_foreground_contention">前台任务争用</string>
     <string name="profile_admission_reason_cancelled">已取消</string>
+    <string name="profile_guard_title">离腕与热保护状态</string>
+    <string name="profile_guard_monitor_inactive">监控未启动 / 未知</string>
+    <string name="profile_guard_wear_label">佩戴状态</string>
+    <string name="profile_guard_wear_on_body">佩戴中</string>
+    <string name="profile_guard_wear_off_body">已离腕</string>
+    <string name="profile_guard_wear_unknown">未知</string>
+    <string name="profile_guard_thermal_label">热状态</string>
+    <string name="profile_guard_thermal_normal">正常</string>
+    <string name="profile_guard_thermal_moderate">轻度发热</string>
+    <string name="profile_guard_thermal_severe">严重过温</string>
+    <string name="profile_guard_thermal_critical">临界过温</string>
+    <string name="profile_guard_thermal_unknown">未知</string>
+    <string name="profile_guard_policy_label">高功耗准入</string>
+    <string name="profile_guard_policy_allow">允许</string>
+    <string name="profile_guard_policy_deny_on_body">需先摘表</string>
+    <string name="profile_guard_policy_manual_confirm">需人工确认离腕</string>
+    <string name="profile_guard_policy_pause_thermal">过温保护暂停</string>
 </resources>

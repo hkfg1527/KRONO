@@ -238,4 +238,70 @@ class RemindersPageProjectionTest {
         assertFalse(unknown.succeeded)
         assertEquals("pending", unknown.errorType)
     }
+
+    @Test
+    fun parseReminderStatusSummaryHandlesCountsAndUnavailableError() {
+        val summaryJson = JSONObject().apply {
+            put("status", "ok")
+            put("scheduled_count", 3)
+            put("fired_count", 2)
+            put("missed_count", 1)
+            put("missed_no_permission_count", 4)
+            put("pending_reconciliation_count", 5)
+        }
+        val counts = parseReminderStatusSummary(summaryJson)
+        assertFalse(counts.unavailable)
+        assertEquals(3, counts.scheduled)
+        assertEquals(2, counts.fired)
+        assertEquals(5, counts.totalMissed)
+        assertEquals(5, counts.pendingReconciliation)
+
+        val listWithSummary = parseReminderListJson(
+            JSONObject().apply {
+                put("status", "success")
+                put("items", JSONArray())
+            },
+            healthyReadiness(),
+            emptyList(),
+            statusSummary = summaryJson,
+        )
+        assertEquals(counts, listWithSummary.statusCounts)
+
+        val errorSummary = parseReminderStatusSummary(
+            JSONObject().apply {
+                put("status", "error")
+                put("error_type", "storage_unavailable")
+            },
+        )
+        assertTrue(errorSummary.unavailable)
+    }
+
+    @Test
+    fun reminderReadinessActionsMapAndDeduplicateMissingPermissions() {
+        assertEquals(emptyList<ReminderReadinessAction>(), reminderReadinessActions(emptyList()))
+        assertEquals(
+            listOf(ReminderReadinessAction.OPEN_APP_NOTIFICATIONS),
+            reminderReadinessActions(
+                listOf(
+                    ReminderReadinessIssue.POST_NOTIFICATIONS_MISSING,
+                    ReminderReadinessIssue.APP_NOTIFICATIONS_DISABLED,
+                    ReminderReadinessIssue.NOTIFICATIONS_NOT_READY,
+                ),
+            ),
+        )
+        assertEquals(
+            listOf(
+                ReminderReadinessAction.OPEN_APP_NOTIFICATIONS,
+                ReminderReadinessAction.OPEN_CHANNEL_SETTINGS,
+                ReminderReadinessAction.REQUEST_EXACT_ALARM,
+            ),
+            reminderReadinessActions(
+                listOf(
+                    ReminderReadinessIssue.POST_NOTIFICATIONS_MISSING,
+                    ReminderReadinessIssue.CHANNEL_MUTED,
+                    ReminderReadinessIssue.EXACT_ALARM_DISALLOWED,
+                ),
+            ),
+        )
+    }
 }
