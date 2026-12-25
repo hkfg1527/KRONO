@@ -121,10 +121,10 @@ jobs:
             exit 1
           fi
 
-          expected="$(keytool -exportcert -keystore "$keystore" -storepass "$store_password" -alias "$key_alias" | sha256sum | awk '{print $1}')"
-          actual="$("$apksigner" verify --print-certs "$apk" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print tolower($2)}')"
-          if [ -z "$actual" ] || [ "$actual" != "$expected" ]; then
-            echo "Release APK signer does not match the temporary CI certificate" >&2
+          expected="$(keytool -list -v -keystore "$keystore" -storepass "$store_password" -alias "$key_alias" | awk '/^[[:space:]]*SHA256:/ {gsub(/[^0-9A-Fa-f]/,"",$2); print tolower($2); exit}')"
+          actual="$("$apksigner" verify --print-certs "$apk" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {gsub(/[^0-9A-Fa-f]/,"",$2); print tolower($2); exit}')"
+          if [ -z "$expected" ] || [ -z "$actual" ] || [ "$actual" != "$expected" ]; then
+            echo "Release APK signer does not match the temporary CI certificate (expected=${expected:-empty} actual=${actual:-empty})" >&2
             exit 1
           fi
           echo "Release APK signature verified against the temporary CI certificate"
