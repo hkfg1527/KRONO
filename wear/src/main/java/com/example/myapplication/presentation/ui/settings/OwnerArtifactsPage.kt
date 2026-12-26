@@ -8,7 +8,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -20,7 +19,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -135,15 +133,13 @@ internal fun OwnerArtifactsPage(onBack: () -> Unit) {
         item { ArtifactNote(R.string.settings_owner_artifacts_policy) }
         if (canCapture) {
             item {
-                Text(stringResource(R.string.settings_owner_artifacts_name))
-                BasicTextField(
+                M3ESettingsTextField(
                     value = filename,
                     onValueChange = { filename = it.take(96) },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    placeholder = stringResource(R.string.settings_owner_artifacts_name),
+                    hintLines = 3,
+                    enabled = !working,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             item {

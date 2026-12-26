@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -25,10 +23,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import com.example.myapplication.presentation.ui.metrics.currentScreenOrientation
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -325,24 +323,21 @@ private fun OwnerActionPage(
                         }
                     }
                     item(key = "terminal-command") {
-                        BasicTextField(
+                        M3ESettingsTextField(
                             value = terminalDraft,
                             onValueChange = { terminalDraft = it.take(160); terminalInputError = null },
-                            singleLine = true,
+                            placeholder = stringResource(R.string.settings_owner_terminal_input_hint),
+                            hintLines = 3,
+                            shape = RoundedCornerShape(16.dp),
+                            textAlign = TextAlign.Start,
                             enabled = terminalForeground,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            isError = terminalInputError != null,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = { submitTerminalInput(parseLocalTerminalInput(terminalDraft)) }),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                            decorationBox = { input ->
-                                Box {
-                                    if (terminalDraft.isEmpty()) {
-                                        OwnerNote(stringResource(R.string.settings_owner_terminal_input_hint))
-                                    }
-                                    input()
+                            keyboardActions = KeyboardActions(onSend = {
+                                if (terminalForeground && terminalDraft.isNotBlank()) {
+                                    submitTerminalInput(parseLocalTerminalInput(terminalDraft))
                                 }
-                            },
+                            }),
                         )
                     }
                     item(key = "terminal-send") {
@@ -404,23 +399,15 @@ private fun OwnerActionPage(
                         }
                     }
                     item(key = "prompt") {
-                        BasicTextField(
+                        M3ESettingsTextField(
                             value = prompt,
                             onValueChange = { prompt = it.take(OwnerActionRunner.MODEL_PROMPT_MAX) },
+                            placeholder = stringResource(R.string.settings_owner_model_prompt),
                             enabled = !busy && outcome != OwnerOutcome.ModelAccepted,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             maxLines = 4,
-                            decorationBox = { input ->
-                                androidx.compose.foundation.layout.Box(
-                                    Modifier.fillMaxWidth().heightIn(min = 42.dp)
-                                        .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(16.dp))
-                                        .padding(horizontal = 10.dp, vertical = 8.dp)
-                                ) {
-                                    if (prompt.isEmpty()) OwnerNote(stringResource(R.string.settings_owner_model_prompt))
-                                    input()
-                                }
-                            },
+                            textAlign = TextAlign.Start,
+                            keyboardOptions = KeyboardOptions.Default,
+                            shape = RoundedCornerShape(16.dp),
                         )
                     }
                     item(key = "rounds") {

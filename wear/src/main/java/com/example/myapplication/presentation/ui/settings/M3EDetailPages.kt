@@ -38,6 +38,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -207,7 +208,7 @@ private fun M3EDetailHeader(
 
 /** 统一 M3 风格输入框包装（圆角容器 + 主题光标 + 聚焦/错误描边）。 */
 @Composable
-private fun M3ESettingsTextField(
+internal fun M3ESettingsTextField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
@@ -219,6 +220,9 @@ private fun M3ESettingsTextField(
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     paddingValues: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(percent = 50),
+    enabled: Boolean = true,
+    maxLines: Int = 1,
+    hintLines: Int = 1,
 ) {
     var focused by remember { mutableStateOf(false) }
     val borderColor = when {
@@ -229,6 +233,7 @@ private fun M3ESettingsTextField(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.5f)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .border(1.dp, borderColor, shape),
@@ -244,18 +249,23 @@ private fun M3ESettingsTextField(
                 textAlign = textAlign,
             ),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            singleLine = true,
+            enabled = enabled,
+            singleLine = maxLines == 1,
+            maxLines = maxLines,
             keyboardOptions = keyboardOptions,
             keyboardActions = keyboardActions,
             decorationBox = { inner ->
-                Box(modifier = Modifier.fillMaxWidth().padding(paddingValues)) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(paddingValues),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
                     if (value.isEmpty() && placeholder.isNotEmpty()) {
                         Text(
                             text = placeholder,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = textAlign,
-                            maxLines = 1,
+                            maxLines = hintLines,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth(),
                         )
