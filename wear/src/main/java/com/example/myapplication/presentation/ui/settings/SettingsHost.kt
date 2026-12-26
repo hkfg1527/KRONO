@@ -1,6 +1,18 @@
 package com.example.myapplication.presentation.ui.settings
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.wear.compose.material3.Button
+import androidx.wear.compose.material3.CircularProgressIndicator
+import androidx.wear.compose.material3.Text
+import com.example.myapplication.R
+import kotlinx.coroutines.CancellationException
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,7 +41,24 @@ fun SettingsHost(
 ) {
     val context = LocalContext.current
     AppearanceBootstrap.ensure(context)
-    val store = remember(context) { SettingsStore(context) }
+    val style = WearAppearance.style
+    val store = remember(context, style) { SettingsStore(context) }
+    var initial by remember(store) { mutableStateOf<SettingsValues?>(null) }
+    var failed by remember(store) { mutableStateOf(false) }
+    var retry by remember(store) { mutableStateOf(0) }
+    // The first snapshot reads memory, network interfaces and extension metadata.
+    // Do not mount interactive controls until it is ready, so it cannot overwrite edits.
+    LaunchedEffect(store, retry) {
+        failed = false
+        try {
+            initial = withContext(Dispatchers.IO) { store.uiSnapshot() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            DiagnosticLogBuffer.record("E", "Settings", failure.javaClass.simpleName)
+            failed = true
+        }
+    }
     var migrationAvailable by remember(context) { mutableStateOf(false) }
     LaunchedEffect(context) {
         migrationAvailable = withContext(Dispatchers.IO) {
@@ -46,10 +75,23 @@ fun SettingsHost(
     }
 
     WearMaterialTheme {
-        when (WearAppearance.style) {
-            SettingsStyle.TERMINAL -> TerminalSettingsScreen(store = store, onBack = onBack, migrationAvailable = migrationAvailable)
-            SettingsStyle.M3E -> M3ESettingsScreen(store = store, onBack = onBack, initialSection = initialSection,
-                migrationAvailable = migrationAvailable)
+        val values = initial
+        if (values == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (failed) {
+                    Button(onClick = { retry++ }) { Text(stringResource(R.string.ui_history_retry)) }
+                } else {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                }
+            }
+        } else when (style) {
+            SettingsStyle.TERMINAL -> TerminalSettingsScreen(
+                store = store, onBack = onBack, migrationAvailable = migrationAvailable, initialValues = values,
+            )
+            SettingsStyle.M3E -> M3ESettingsScreen(
+                store = store, onBack = onBack, initialSection = initialSection,
+                migrationAvailable = migrationAvailable, initialValues = values,
+            )
         }
     }
 }

@@ -92,9 +92,10 @@ fun M3ESettingsScreen(
     onBack: () -> Unit,
     initialSection: SettingsSectionId? = null,
     migrationAvailable: Boolean = false,
+    initialValues: SettingsValues? = null,
 ) {
     val context = LocalContext.current
-    var values by remember { mutableStateOf(store.uiSnapshot()) }
+    var values by remember(store) { mutableStateOf(initialValues ?: store.uiSnapshot()) }
     val sections = remember(values, migrationAvailable) { buildSettingsSections(values, migrationAvailable) }
     var route by remember(initialSection) { mutableStateOf(initialRouteFor(initialSection)) }
     val sectionsState = rememberTransformingLazyColumnState()
@@ -134,12 +135,20 @@ fun M3ESettingsScreen(
     }
     val requestBackgroundTaskChange = rememberBackgroundTaskToggle(store) { refresh() }
 
-    LaunchedEffect(route) {
-        if (route != M3ERoute.Sections) hasVisitedSections = true
-        refresh()
-        if (route is M3ERoute.Section) {
-            store.refreshActionLabels()
-            refresh()
+    LaunchedEffect(store, route) {
+        val current = route
+        if (current != M3ERoute.Sections) hasVisitedSections = true
+        // Local edits refresh at their write sites. Only these destinations need
+        // fresh runtime observations or profile edits made outside SettingsStore.
+        when (current) {
+            is M3ERoute.Section -> {
+                if (current.id == SettingsSectionId.RUNTIME || current.id == SettingsSectionId.CONNECTION) refresh()
+                store.refreshActionLabels(current.id)
+                values = store.withActionLabels(values)
+            }
+            is M3ERoute.Detail -> if (current.key == SettingsKey.EXECUTION_PROFILE ||
+                current.key == SettingsKey.CONSOLE) refresh()
+            else -> Unit
         }
     }
 

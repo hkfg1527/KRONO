@@ -93,6 +93,7 @@ fun TerminalSettingsScreen(
     store: SettingsStore,
     onBack: () -> Unit,
     migrationAvailable: Boolean = false,
+    initialValues: SettingsValues? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -102,7 +103,7 @@ fun TerminalSettingsScreen(
     val lineDp = TerminalGrid.LineHeightDp.dp
     val marginPx = TerminalGrid.marginPx(densityScale)
 
-    val valuesState = remember { mutableStateOf(store.uiSnapshot()) }
+    val valuesState = remember(store) { mutableStateOf(initialValues ?: store.uiSnapshot()) }
     val cursorState = remember { mutableIntStateOf(0) }
     val remainderState = remember { mutableFloatStateOf(0f) }
     val editingState = remember { mutableStateOf<SettingsKey?>(null) }
@@ -125,7 +126,7 @@ fun TerminalSettingsScreen(
     LaunchedEffect(store, overlay) {
         if (overlay == null) {
             store.refreshActionLabels()
-            valuesState.value = store.uiSnapshot()
+            valuesState.value = store.withActionLabels(valuesState.value)
         }
     }
     if (overlay == SettingsKey.LOCAL_TASK_DETAILS) {
