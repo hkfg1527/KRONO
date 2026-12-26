@@ -232,10 +232,16 @@ internal class SqliteReminderLedger(
         }
     }
 
-    internal fun close() = helper.close()
+    internal fun close() = synchronized(localLock) { helper.close() }
+
+    // Reconciliation checks may open the database before the first transaction.
+    // Serialize those opens and writes across helpers for the same file. The monitor
+    // is reentrant because the transaction also checks for pending reconciliation.
+    private inline fun tryJournalWrite(write: () -> Boolean): Boolean =
+        runCatching { synchronized(localLock, write) }.getOrDefault(false)
 
     override fun recordReconciliation(marker: ReminderReconciliation): Boolean {
-        return runCatching {
+        return tryJournalWrite {
             val db = helper.writableDatabase
             db.beginTransaction()
             try {
@@ -257,10 +263,10 @@ internal class SqliteReminderLedger(
                 db.endTransaction()
             }
             true
-        }.getOrDefault(false)
+        }
     }
 
-    override fun reserveReconciliation(marker: ReminderReconciliation): Boolean = runCatching {
+    override fun reserveReconciliation(marker: ReminderReconciliation): Boolean = tryJournalWrite {
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
@@ -283,9 +289,9 @@ internal class SqliteReminderLedger(
         } finally {
             db.endTransaction()
         }
-    }.getOrDefault(false)
+    }
 
-    override fun updateReconciliation(marker: ReminderReconciliation): Boolean = runCatching {
+    override fun updateReconciliation(marker: ReminderReconciliation): Boolean = tryJournalWrite {
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
@@ -311,18 +317,18 @@ internal class SqliteReminderLedger(
         } finally {
             db.endTransaction()
         }
-    }.getOrDefault(false)
+    }
 
-    override fun removeReconciliation(operationKey: String): Boolean = runCatching {
+    override fun removeReconciliation(operationKey: String): Boolean = tryJournalWrite {
         helper.writableDatabase.delete(
             RECONCILIATION_TABLE,
             "$COLUMN_OPERATION_KEY = ?",
             arrayOf(operationKey)
         )
         true
-    }.getOrDefault(false)
+    }
 
-    override fun hasReconciliation(operationKey: String): Boolean {
+    override fun hasReconciliation(operationKey: String): Boolean = synchronized(localLock) {
         val db = helper.readableDatabase
         db.query(
             RECONCILIATION_TABLE,
@@ -330,10 +336,10 @@ internal class SqliteReminderLedger(
             "$COLUMN_OPERATION_KEY = ?",
             arrayOf(operationKey),
             null, null, null, "1"
-        ).use { return it.moveToFirst() }
+        ).use { it.moveToFirst() }
     }
 
-    override fun hasReconciliationForReminder(reminderId: String): Boolean {
+    override fun hasReconciliationForReminder(reminderId: String): Boolean = synchronized(localLock) {
         val db = helper.readableDatabase
         db.query(
             RECONCILIATION_TABLE,
@@ -341,13 +347,13 @@ internal class SqliteReminderLedger(
             "$COLUMN_REMINDER_ID = ?",
             arrayOf(reminderId),
             null, null, null, "1"
-        ).use { return it.moveToFirst() }
+        ).use { it.moveToFirst() }
     }
 
-    override fun listReconciliations(): List<ReminderReconciliation> {
+    override fun listReconciliations(): List<ReminderReconciliation> = synchronized(localLock) {
         val db = helper.readableDatabase
         db.query(RECONCILIATION_TABLE, null, null, null, null, null, "$COLUMN_CREATED_AT ASC").use { cursor ->
-            return buildList(cursor.count) {
+            buildList(cursor.count) {
                 val key = cursor.getColumnIndexOrThrow(COLUMN_OPERATION_KEY)
                 val op = cursor.getColumnIndexOrThrow(COLUMN_OPERATION)
                 val id = cursor.getColumnIndexOrThrow(COLUMN_REMINDER_ID)
