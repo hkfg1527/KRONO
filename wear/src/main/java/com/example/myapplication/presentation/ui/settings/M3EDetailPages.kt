@@ -2041,7 +2041,7 @@ private fun ModelNumericConfigRow(
                             expanded = false
                             onSave(null)
                         },
-                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = SettingsLayout.RowMinHeight),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                         label = {
                             Text(
@@ -2071,7 +2071,7 @@ private fun ModelNumericConfigRow(
                                 }
                             }
                         },
-                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = SettingsLayout.RowMinHeight),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                         label = {
                             Text(
@@ -2425,7 +2425,7 @@ internal fun M3EDiagExportPage(
                         logLines = DiagnosticLogBuffer.recentLines(DIAG_PREVIEW_LIMIT)
                         showLogs = !showLogs
                     },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                     label = {
                         Text(
                             text = stringResource(
@@ -2481,7 +2481,7 @@ internal fun M3EDiagExportPage(
                             showLogs = false
                         },
                         colors = dangerButtonColors(),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                         label = {
                             Text(
                                 text = stringResource(R.string.settings_diag_buffer_clear),
@@ -2607,7 +2607,7 @@ internal fun M3ENetDiagResult(reportText: String) {
             ) {
                 FilledTonalButton(
                     onClick = { expanded = !expanded },
-                    modifier = Modifier.heightIn(min = 40.dp).testTag(M3E_NET_DIAG_TOGGLE_TAG),
+                    modifier = Modifier.heightIn(min = SettingsLayout.RowMinHeight).testTag(M3E_NET_DIAG_TOGGLE_TAG),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 ) {
                     Text(
@@ -2729,7 +2729,7 @@ internal fun M3EMemoryEntryCard(
                             focusManager.clearFocus()
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 40.dp).testTag(M3E_MEMORY_ENTRY_CANCEL_TAG),
+                        modifier = Modifier.weight(1f).heightIn(min = SettingsLayout.RowMinHeight).testTag(M3E_MEMORY_ENTRY_CANCEL_TAG),
                     ) {
                         Text(
                             text = stringResource(R.string.settings_memory_cancel),
@@ -2741,7 +2741,7 @@ internal fun M3EMemoryEntryCard(
                     Button(
                         onClick = { saveEdit() },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 40.dp).testTag(M3E_MEMORY_ENTRY_SAVE_TAG),
+                        modifier = Modifier.weight(1f).heightIn(min = SettingsLayout.RowMinHeight).testTag(M3E_MEMORY_ENTRY_SAVE_TAG),
                     ) {
                         Text(
                             text = stringResource(R.string.settings_memory_save),
@@ -2778,7 +2778,7 @@ internal fun M3EMemoryEntryCard(
                             onClick = { expanded = !expanded },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             modifier = Modifier
-                                .heightIn(min = 40.dp)
+                                .heightIn(min = SettingsLayout.RowMinHeight)
                                 .testTag(M3E_MEMORY_ENTRY_EXPAND_TAG)
                                 .semantics {
                                     this.selected = expanded
@@ -2797,7 +2797,7 @@ internal fun M3EMemoryEntryCard(
                     OutlinedButton(
                         onClick = { editing = true; saveFailed = false },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.heightIn(min = 40.dp).testTag(M3E_MEMORY_ENTRY_EDIT_TAG),
+                        modifier = Modifier.heightIn(min = SettingsLayout.RowMinHeight).testTag(M3E_MEMORY_ENTRY_EDIT_TAG),
                     ) {
                         Text(
                             text = stringResource(R.string.settings_memory_edit),

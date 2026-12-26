@@ -31,6 +31,10 @@ import com.example.myapplication.agent.runtime.InvocationObservation
 import com.example.myapplication.agent.runtime.DurableHarnessEventRecorder
 import com.example.myapplication.agent.runtime.AgentRunIdentity
 import com.example.myapplication.agent.runtime.DelegationIdentity
+import com.example.myapplication.agent.runtime.RunLoopLimits
+import com.example.myapplication.agent.runtime.RunLoopPolicy
+import com.example.myapplication.agent.runtime.RunLoopSnapshot
+import com.example.myapplication.agent.runtime.RunStopReason
 import com.example.myapplication.agent.runtime.ToolInvocationContextElement
 import com.example.myapplication.agent.profile.ExecutionProfileContext
 import com.example.myapplication.agent.profile.ProfileSnapshot
@@ -909,6 +913,26 @@ class AgentDispatcher internal constructor(
         var energyHintInjected = false
         var spinNudgeSignature: String? = null
         val spinDetector = IdleSpinDetector(preferences.idleSpinStopAfter)
+        val initialProfileToolLimit = coroutineContext[ExecutionProfileContext]?.snapshot?.maxToolAttempts
+        val initialMaxSteps = minOf(
+            preferences.maxAgentSteps,
+            initialProfileToolLimit ?: preferences.maxAgentSteps,
+        ).coerceAtLeast(0)
+        val clockNowAtStart = taskBudget.clockMs()
+        val remainingMainMs = taskBudget.remainingMainModelMs()
+        val deadlineAtMs = if (clockNowAtStart >= 0L && remainingMainMs > Long.MAX_VALUE - clockNowAtStart) {
+            Long.MAX_VALUE
+        } else {
+            clockNowAtStart + remainingMainMs
+        }
+        val runLoopPolicy = RunLoopPolicy(
+            limits = RunLoopLimits(
+                maxSteps = initialMaxSteps,
+                deadlineAtMs = deadlineAtMs,
+                idleSpinLimit = preferences.idleSpinStopAfter,
+            ),
+            idleSpinDetector = spinDetector,
+        )
         fun recordNotRunInvocations(calls: List<ToolCall>, firstCallOrdinal: Int = 0) {
             calls.forEachIndexed { index, pendingCall ->
                 val invocationId = durableInvocationId(
@@ -932,13 +956,63 @@ class AgentDispatcher internal constructor(
             val profileToolLimit = coroutineContext[ExecutionProfileContext]?.snapshot?.maxToolAttempts
             val configuredMaxSteps = minOf(preferences.maxAgentSteps, profileToolLimit ?: preferences.maxAgentSteps)
             val maxSteps = configuredMaxSteps.coerceAtLeast(0)
-            if (maxSteps == 0 || StepBudgetGate.check(turn, maxSteps) == StepBudgetDecision.HALT) {
-                recordHarness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.BUDGET_EXHAUSTED, StepBudgetGate.ERROR_TOOL_BUDGET_EXCEEDED)
-                val haltText = if (maxSteps == 0) "已达到最大步数限制 (0/0)" else StepBudgetGate.haltMessage(turn, maxSteps)
-                Log.w(TAG, haltText)
-                blocks.add(ConversationBlock.Text(id = UUID.randomUUID().toString(), content = haltText))
-                mutateTurnHistory(turnGeneration) {
-                    conversationHistory.add(ChatMessage(role = AgentRole.ASSISTANT, content = haltText))
+            val loopDecision = runLoopPolicy.evaluateBeforeStep(
+                RunLoopSnapshot(
+                    stepsUsed = turn,
+                    consecutiveFailures = runLoopPolicy.consecutiveFailures,
+                    idleSpinRepeats = runLoopPolicy.idleSpinRepeats,
+                    cancelled = isCancelled,
+                    budgetExhausted = maxSteps == 0 ||
+                        (maxSteps != initialMaxSteps && StepBudgetGate.check(turn, maxSteps) == StepBudgetDecision.HALT),
+                    nowMs = taskBudget.clockMs(),
+                )
+            )
+            if (!loopDecision.shouldContinue) {
+                val (harnessStop, detailCode, haltText) = when (loopDecision.stopReason) {
+                    RunStopReason.CANCELLED -> Triple(HarnessStopReason.CANCELLED, "cancelled", null)
+                    RunStopReason.DEADLINE_EXCEEDED -> Triple(
+                        HarnessStopReason.BUDGET_EXHAUSTED,
+                        RunStopReason.DEADLINE_EXCEEDED.wire,
+                        "已超过本次任务时限",
+                    )
+                    RunStopReason.BUDGET_EXHAUSTED -> Triple(
+                        HarnessStopReason.BUDGET_EXHAUSTED,
+                        StepBudgetGate.ERROR_TOOL_BUDGET_EXCEEDED,
+                        if (maxSteps == 0) "已达到最大步数限制 (0/0)" else StepBudgetGate.haltMessage(turn, maxSteps),
+                    )
+                    RunStopReason.IDLE_SPIN -> Triple(
+                        HarnessStopReason.DUPLICATE_SPIN,
+                        "duplicate_spin",
+                        "同一调用已连续重复 ${preferences.idleSpinStopAfter} 次，已自动停止以避免空转。",
+                    )
+                    RunStopReason.REPEAT_FAILURE -> Triple(
+                        HarnessStopReason.ERROR,
+                        RunStopReason.REPEAT_FAILURE.wire,
+                        "连续工具失败次数已达上限 (${runLoopPolicy.consecutiveFailures}/${runLoopPolicy.effectiveMaxConsecutiveFailures})，已停止。",
+                    )
+                    RunStopReason.APPROVAL_REQUIRED -> Triple(
+                        HarnessStopReason.APPROVAL_REQUIRED,
+                        RunStopReason.APPROVAL_REQUIRED.wire,
+                        null,
+                    )
+                    RunStopReason.VERIFICATION_FAILED -> Triple(
+                        HarnessStopReason.ERROR,
+                        RunStopReason.VERIFICATION_FAILED.wire,
+                        null,
+                    )
+                    RunStopReason.COMPLETED, null -> Triple(
+                        HarnessStopReason.COMPLETED,
+                        RunStopReason.COMPLETED.wire,
+                        null,
+                    )
+                }
+                recordHarness(HarnessEventKind.TASK_STOPPED, harnessStop, detailCode)
+                if (haltText != null) {
+                    Log.w(TAG, haltText)
+                    blocks.add(ConversationBlock.Text(id = UUID.randomUUID().toString(), content = haltText))
+                    mutateTurnHistory(turnGeneration) {
+                        conversationHistory.add(ChatMessage(role = AgentRole.ASSISTANT, content = haltText))
+                    }
                 }
                 currentState = currentState.copy(
                     isThinking = false,
@@ -1024,7 +1098,7 @@ class AgentDispatcher internal constructor(
             if (currentCalls.isNotEmpty()) {
 
                 val currentSignature = AgentLoopPolicy.signatureOf(currentCalls)
-                val spin = spinDetector.observe(currentSignature)
+                val spin = runLoopPolicy.recordStep(currentSignature)
                 if (spin == IdleSpinDecision.CONTINUE) {
                     spinNudgeSignature = null
                 }
@@ -1741,6 +1815,13 @@ class AgentDispatcher internal constructor(
                     }
 
                     val receipt = receipts.receipt(result)
+                    when (receipt) {
+                        ToolTurnReceipts.Outcome.REPORTED_OK -> runLoopPolicy.recordToolOutcome(failed = false)
+                        ToolTurnReceipts.Outcome.FAILED -> runLoopPolicy.recordToolOutcome(failed = true)
+                        ToolTurnReceipts.Outcome.DECLINED,
+                        ToolTurnReceipts.Outcome.UNKNOWN,
+                        ToolTurnReceipts.Outcome.NOT_RUN -> Unit
+                    }
                     recordToolHarness(
                         HarnessEventKind.TOOL_RESULT_RECORDED,
                         call.name,
@@ -1857,9 +1938,15 @@ class AgentDispatcher internal constructor(
                 // 进入下一轮，将工具结果喂给模型二次反思与自主决策
                 delay(150)
             } else {
-                recordHarness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.COMPLETED, "completed")
-                // 模型自主判定任务结束，无后续工具
-                Log.d(TAG, "第 $turn 轮：Agent 自主判定长任务完成收口")
+                // A final assistant message ends generation. It cannot turn a failed
+                // tool result into a verified success or authorize another attempt.
+                val completion = runLoopPolicy.complete(verificationOk = runLoopPolicy.consecutiveFailures == 0)
+                if (completion.stopReason == RunStopReason.VERIFICATION_FAILED) {
+                    recordHarness(HarnessEventKind.TASK_FAILED, HarnessStopReason.ERROR, RunStopReason.VERIFICATION_FAILED.wire)
+                } else {
+                    recordHarness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.COMPLETED, RunStopReason.COMPLETED.wire)
+                }
+                Log.d(TAG, "第 $turn 轮：模型结束本次任务")
                 mutateTurnHistory(turnGeneration) {
                     conversationHistory.add(
                         ChatMessage(

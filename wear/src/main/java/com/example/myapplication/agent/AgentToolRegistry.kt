@@ -1081,7 +1081,21 @@ class AgentToolRegistry(
                 isError = true
             )
         }
-        val bounded = ToolOutputPolicy.boundedStoredReceipt(result)
+        val rawBounded = ToolOutputPolicy.boundedStoredReceipt(result)
+        val annotatedOutput = com.example.myapplication.agent.runtime.ToolOutcomeVerifier.annotateReceipt(
+            rawBounded.toolName,
+            rawBounded.output,
+        )
+        val bounded = if (
+            annotatedOutput !== rawBounded.output && (
+                annotatedOutput.length <= ToolOutputPolicy.MAX_STORED_RECEIPT_BYTES / 4 ||
+                    annotatedOutput.toByteArray(Charsets.UTF_8).size <= ToolOutputPolicy.MAX_STORED_RECEIPT_BYTES
+                )
+        ) {
+            rawBounded.copy(output = annotatedOutput)
+        } else {
+            rawBounded
+        }
         if (invocationIntent != null) {
             val status = runCatching { JSONObject(bounded.output).optString("status") }.getOrDefault("")
             val errorType = runCatching { JSONObject(bounded.output).optString("error_type") }.getOrDefault("")

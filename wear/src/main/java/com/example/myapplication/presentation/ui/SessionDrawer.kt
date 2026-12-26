@@ -405,25 +405,21 @@ fun SessionDrawer(
                                             )
                                         }
                                     } else {
-                                        Card(
+                                        FilledTonalButton(
                                             onClick = onBack,
-                                            shape = CircleShape,
-                                            colors = CardDefaults.cardColors(
-                                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                            ),
                                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                             modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text(
-                                                text = titleText,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                textAlign = TextAlign.Center,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
-                                        }
+                                            label = {
+                                                Text(
+                                                    text = titleText,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    textAlign = TextAlign.Center,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            },
+                                        )
                                     }
                                 }
 

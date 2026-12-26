@@ -206,7 +206,8 @@ class QuickMenuAndInboxTest {
         scrollUntilDisplayed(hasText("模型管理"))
         scrollUntilDisplayed(hasText("会话管理"))
 
-        // 1) 模型管理子页：当前模型 + 展开切换
+        // 1) 模型管理子页：官方 Wear M3 ListHeader 高度增加后，滚动验证两颗入口后再回滚点击第一颗
+        scrollUntilDisplayed(hasText("模型管理"))
         composeRule.onNodeWithText("模型管理").performClick()
         composeRule.waitForIdle()
         val currentModelLabel = ModelLabels.label("deepseek-chat")

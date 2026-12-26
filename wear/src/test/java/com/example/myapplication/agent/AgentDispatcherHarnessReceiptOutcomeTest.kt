@@ -202,6 +202,9 @@ class AgentDispatcherHarnessReceiptOutcomeTest {
             assertEquals("fs.read", result.detailCode)
             assertFalse(toolEvents.joinToString().contains("missing-private-path"))
             assertFalse(toolEvents.joinToString().contains("file_not_found"))
+            val terminal = dispatcher.harnessEventLog.checkpoint().events.last()
+            assertEquals(HarnessStopReason.ERROR, terminal.stopReason)
+            assertEquals("verification_failed", terminal.detailCode)
             assertTrue(states.last().isFinished)
         }
     }

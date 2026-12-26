@@ -12,6 +12,12 @@
 
 ## [未发布]
 
+- 工具调用失败后，若没有后续成功回执，模型的收尾解释会保留，任务记录会显示核验失败。
+
+- 新增统一工具结果核验器（`ToolOutcomeVerifier`）：保守区分 `requested`/`opened`/`accepted`/`succeeded`/`failed`/`unsupported`/`unknown` 并写入只读 `outcome_stage`/`outcome_verified` 字段，绝不将打开界面或未获投递保障的提醒标记为已完成；提供不含正文与参数的计数汇总。
+- 新增统一循环停止策略（`RunLoopPolicy`）并接入 `AgentDispatcher`：收敛取消、审批等待、墙钟超时、步数/预算耗尽、空转、连续失败与核验失败的结构化停止原因与固定优先级，保留现有审批、Root、MCP 与个人开关门禁。
+- 优化 `SessionDrawer` 二级页标题为垂直居中的官方 Wear M3 `FilledTonalButton`，统一 `M3EDetailPages` 剩余 9 处行内按钮高度至 `56dp`（`SettingsLayout.RowMinHeight`）。
+
 - 模型与会话管理抽屉（`SessionDrawer`）全面重写为 Google 官方 Wear Compose Material 3 组件（`ListHeader`、`TitleCard`、`Button`/`FilledTonalButton`/`OutlinedButton`、`RadioButton`、`SwitchButton`、`IconButton`、`AlertDialog`），移除厚粉描边胶囊与手绘圆点；统一模型中心、供应商档案与三级详情页控件宽度与最小高度（`56dp`）。
 - 提醒调度新增重复规则（`once`/`daily`/`weekdays`/`weekly`）与暂停/恢复（`pause`/`resume`），兼容旧提醒数据并跳过已暂停提醒的重启重排，同时接入 `reminder` 工具 schema 与执行分支。
 - 网页控制台新增多模型评审面板（`/api/review`、`/api/review/start`，零密钥暴露）与工作区脚本管理面板（`/api/scripts*`）。
