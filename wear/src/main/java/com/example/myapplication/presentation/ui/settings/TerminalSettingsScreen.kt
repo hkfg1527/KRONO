@@ -159,6 +159,24 @@ fun TerminalSettingsScreen(
         LegacyHistoryMaintenancePage(onBack = close)
         return
     }
+    if (overlay == SettingsKey.MODEL_REVIEW_OPEN) {
+        val close = { overlayState.value = null }
+        BackHandler(onBack = close)
+        OwnerToolsPage(onBack = close, initialPage = OwnerToolEntry.MODELS)
+        return
+    }
+    if (overlay == SettingsKey.EXTENSIONS_OPEN) {
+        val close = { overlayState.value = null }
+        BackHandler(onBack = close)
+        OwnerToolsPage(onBack = close, initialPage = OwnerToolEntry.EXTENSIONS)
+        return
+    }
+    if (overlay == SettingsKey.LOCAL_PTY_OPEN) {
+        val close = { overlayState.value = null }
+        BackHandler(onBack = close)
+        OwnerToolsPage(onBack = close, initialPage = OwnerToolEntry.TERMINAL)
+        return
+    }
     if (overlay == SettingsKey.ABOUT) {
         val close = {
             valuesState.value = store.uiSnapshot()
@@ -287,7 +305,10 @@ fun TerminalSettingsScreen(
                 }
                 // 动作行按 actionId 分发（与 M3E 页同一份判据）：终端没有子页，确认键就地执行。
                 is SettingControl.Action -> when {
-                    control.actionId == ACTION_ABOUT || control.actionId == ACTION_LEGACY_HISTORY_MIGRATION ||
+                    control.actionId == ACTION_MODEL_REVIEW ||
+                        control.actionId == ACTION_EXTENSIONS ||
+                        control.actionId == ACTION_LOCAL_PTY ||
+                        control.actionId == ACTION_ABOUT || control.actionId == ACTION_LEGACY_HISTORY_MIGRATION ||
                         control.actionId == ACTION_OWNER_ARTIFACTS || control.actionId == ACTION_CURRENT_CAPABILITIES ||
                         control.actionId == ACTION_LOCAL_TASK_DETAILS ||
                         control.actionId == ACTION_REMINDERS -> {

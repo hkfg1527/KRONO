@@ -9,7 +9,18 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
+import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.ApiProtocol
+import com.example.myapplication.agent.ModelConfigCodec
+import com.example.myapplication.agent.ProviderProfile
+import com.example.myapplication.agent.ProviderProfileBook
 import com.example.myapplication.agent.RuntimeDependencies
+import com.example.myapplication.agent.broker.BrokerProfile
+import com.example.myapplication.agent.broker.LocalModelReview
+import com.example.myapplication.agent.broker.PROFILE_ID
+import com.example.myapplication.agent.broker.ProfileModelTransport
+import com.example.myapplication.agent.broker.ReviewRoute
+import com.example.myapplication.agent.broker.TaskModelOptIn
 import com.example.myapplication.agent.runtime.AgentRuntime
 import com.example.myapplication.agent.runtime.RuntimeHistoryPaging
 import com.example.myapplication.agent.runtime.ipc.receipt.IpcReceiptCodec
@@ -17,6 +28,8 @@ import com.example.myapplication.agent.runtime.ipc.receipt.IpcReceiptClaimOutcom
 import com.example.myapplication.agent.runtime.ipc.receipt.IpcReceiptRecordOutcome
 import com.example.myapplication.agent.runtime.ipc.receipt.IpcReceiptEnvelope
 import com.example.myapplication.agent.runtime.ipc.receipt.PersistentIpcReceiptJournal
+import com.example.myapplication.presentation.ui.settings.OwnerActionRunner
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -391,6 +404,26 @@ class RuntimeWorkerService : Service() {
                     require(prompt.isNotBlank() && prompt.length <= 32_768)
                     return@request startAfterDecode(command, runtime, id, prompt)
                 }
+                if (operation == "start_review") {
+                    if (payload != null || FORBIDDEN_REVIEW_KEYS.any { arguments.containsKey(it) }) {
+                        return@request RuntimeWorkerReply.Immediate(ok(false))
+                    }
+                    val reviewRequest = DetachedModelReviewRequest(
+                        sessionId = id,
+                        prompt = arguments.getString("prompt").orEmpty(),
+                        firstProfileId = arguments.getString("firstProfileId").orEmpty(),
+                        secondProfileId = arguments.getString("secondProfileId").orEmpty(),
+                        synthesizerProfileId = arguments.getString("synthesizerProfileId"),
+                        rounds = arguments.getInt("rounds", -1),
+                        maxCalls = arguments.getInt("maxCalls", -1),
+                        retries = arguments.getInt("retries", -1),
+                        chinese = arguments.getBoolean("chinese", false),
+                    )
+                    if (!isValidDetachedModelReviewRequest(reviewRequest)) {
+                        return@request RuntimeWorkerReply.Immediate(ok(false))
+                    }
+                    return@request startReviewAfterGate(command, runtime, reviewRequest)
+                }
                 val result = when (operation) {
                     "stop" -> synchronized(guard) {
                         deferredStarts.cancel(id)
@@ -480,6 +513,63 @@ class RuntimeWorkerService : Service() {
         }
         result.invokeOnCompletion {
             runCatching { copy?.close() }
+            synchronized(guard) {
+                deferredStarts.release(ticket)
+                starting--
+            }
+            scheduleIdle()
+        }
+        return RuntimeWorkerReply.Pending { result.await() }
+    }
+
+    /** Resolve owner-pinned HTTPS profiles inside `:runtime`; credentials never cross Binder. */
+    private fun startReviewAfterGate(
+        command: Command,
+        runtime: AgentRuntime,
+        request: DetachedModelReviewRequest,
+    ): RuntimeWorkerReply<Bundle> {
+        val ticket = deferredStarts.reserve(request.sessionId) ?: return RuntimeWorkerReply.Immediate(
+            Bundle().apply { putBoolean("queueBusy", true) },
+        )
+        synchronized(guard) { starting++ }
+        val result = scope.async {
+            try {
+                if (stopping || !dependencies.detachedWorkerAllowed()) return@async ok(false)
+                val preferences = dependencies.preferences
+                val book = preferences.providerProfiles()
+                val active = book.active()
+                val optIn = buildDetachedModelReviewOptIn(
+                    book = book,
+                    activeRoute = active?.let { activeReviewRoute(preferences, it) },
+                    callBudget = preferences.modelCallBudget,
+                    requestRetries = preferences.requestRetries,
+                    request = request,
+                ) ?: return@async ok(false)
+                val started = synchronized(guard) {
+                    deferredStarts.commit(ticket) {
+                        if (stopping || engine !== runtime || SystemClock.elapsedRealtime() >= command.expiresAtMs ||
+                            !gate.authorized(command.uid, command.lease) || runtime.state.value.historyReadOnly ||
+                            !dependencies.detachedWorkerAllowed()
+                        ) false
+                        else {
+                            val kept = runCatching {
+                                startService(
+                                    Intent(this@RuntimeWorkerService, RuntimeWorkerService::class.java)
+                                        .setAction(HOLD),
+                                )
+                            }.getOrNull() != null
+                            kept && runtime.startTaskWithModels(request.sessionId, request.prompt, optIn)
+                        }
+                    }
+                }
+                ok(started)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                ok(false)
+            }
+        }
+        result.invokeOnCompletion {
             synchronized(guard) {
                 deferredStarts.release(ticket)
                 starting--
@@ -615,5 +705,100 @@ class RuntimeWorkerService : Service() {
         private const val HOLD = "krono.action.RUNTIME_HOLD"
         private const val IDLE_MS = 35_000L
         private val DURABLE_IDENTIFIER = Regex("^[A-Za-z0-9_.:-]{1,128}$")
+        private val FORBIDDEN_REVIEW_KEYS = setOf("apiKey", "apiKeys", "baseUrl", "route", "routes")
     }
 }
+
+internal data class DetachedModelReviewRequest(
+    val sessionId: String,
+    val prompt: String,
+    val firstProfileId: String,
+    val secondProfileId: String,
+    val synthesizerProfileId: String?,
+    val rounds: Int,
+    val maxCalls: Int,
+    val retries: Int,
+    val chinese: Boolean,
+)
+
+internal fun isValidDetachedModelReviewRequest(request: DetachedModelReviewRequest): Boolean {
+    if (request.sessionId.isBlank()) return false
+    if (request.prompt.isBlank() || request.prompt.length > OwnerActionRunner.MODEL_PROMPT_MAX) return false
+    if (!PROFILE_ID.matches(request.firstProfileId) || !PROFILE_ID.matches(request.secondProfileId)) return false
+    if (request.firstProfileId == request.secondProfileId) return false
+    if (request.synthesizerProfileId != null && !PROFILE_ID.matches(request.synthesizerProfileId)) return false
+    if (request.rounds !in 1..3 || request.retries !in 0..3) return false
+    val minCalls = request.rounds * 2 + if (request.synthesizerProfileId != null) 1 else 0
+    return request.maxCalls in minCalls..28
+}
+
+/** Pure resolver used by `:runtime` so multi-model credentials and URLs never cross Binder. */
+internal fun buildDetachedModelReviewOptIn(
+    book: ProviderProfileBook,
+    activeRoute: ReviewRoute?,
+    callBudget: Int,
+    requestRetries: Int,
+    request: DetachedModelReviewRequest,
+): TaskModelOptIn? {
+    if (!isValidDetachedModelReviewRequest(request)) return null
+    val minCalls = request.rounds * 2 + if (request.synthesizerProfileId != null) 1 else 0
+    val expectedMaxCalls = minOf(callBudget, minCalls * (request.retries + 1))
+    if (request.retries != requestRetries || callBudget < minCalls || request.maxCalls != expectedMaxCalls) {
+        return null
+    }
+    val selectedIds = (listOf(request.firstProfileId, request.secondProfileId) +
+        listOfNotNull(request.synthesizerProfileId)).distinct()
+    val routes = linkedMapOf<String, ReviewRoute>()
+    val labels = linkedMapOf<String, String>()
+    for (id in selectedIds) {
+        val profile = book.profiles.filter { it.id == id }.singleOrNull() ?: return null
+        val route = resolveProfileReviewRoute(profile) ?: return null
+        routes[id] = route
+        labels[id] = profile.name.ifBlank { profile.id }
+    }
+    if (request.synthesizerProfileId != null) {
+        val active = book.active() ?: return null
+        if (active.id != request.synthesizerProfileId) return null
+        if (activeRoute == null || routes[request.synthesizerProfileId] != activeRoute) return null
+    }
+    val review = runCatching {
+        LocalModelReview(
+            expected = routes,
+            reviewers = listOf(request.firstProfileId, request.secondProfileId),
+            synthesizer = request.synthesizerProfileId,
+            labels = labels,
+            rounds = request.rounds,
+            maxCalls = request.maxCalls,
+            retries = request.retries,
+            chinese = request.chinese,
+        )
+    }.getOrNull() ?: return null
+    return TaskModelOptIn(routes.keys, loopback = false, localReview = review, requireWorkspace = true)
+}
+
+private fun profileReviewKeys(profile: ProviderProfile): List<String> =
+    (listOf(profile.apiKey) + profile.apiKeys).map(String::trim).filter(String::isNotBlank).distinct()
+
+private fun resolveProfileReviewRoute(profile: ProviderProfile): ReviewRoute? = runCatching {
+    val candidate = BrokerProfile(
+        profile.id,
+        profile.modelName,
+        profile.baseUrl,
+        profileReviewKeys(profile),
+        profile.apiProtocol.trim().lowercase(Locale.ROOT),
+    )
+    ProfileModelTransport.reviewRoute(candidate)
+}.getOrNull()
+
+private fun activeReviewRoute(preferences: AgentPreferences, active: ProviderProfile): ReviewRoute? =
+    runCatching {
+        val key = preferences.apiKey.trim()
+        require(key.isNotEmpty() && key in profileReviewKeys(active))
+        val model = preferences.modelName
+        val protocol = ModelConfigCodec.decode(preferences.modelConfigsJson).findById(model)?.protocol
+            ?: ApiProtocol.OPENAI_CHAT
+        ProfileModelTransport.reviewRoute(
+            BrokerProfile(active.id, model, preferences.baseUrl, listOf(key),
+                protocol.name.lowercase(Locale.ROOT)),
+        )
+    }.getOrNull()

@@ -187,11 +187,13 @@
 
     <!-- ===== 分区 ===== -->
     <string name="settings_title">设置</string>
-    <string name="settings_section_connection">连接</string>
-    <string name="settings_section_mcp">MCP</string>
-    <string name="settings_section_generation">生成</string>
-    <string name="settings_section_context">上下文</string>
-    <string name="settings_section_tools">工具与安全</string>
+    <string name="settings_section_connection">模型与连接</string>
+    <string name="settings_section_models_agent">多模型与智能体</string>
+    <string name="settings_section_console">网页控制台</string>
+    <string name="settings_section_mcp">MCP 与扩展</string>
+    <string name="settings_section_reminders">提醒与日常</string>
+    <string name="settings_section_context">上下文与记忆</string>
+    <string name="settings_section_tools">工具与权限</string>
     <string name="settings_review_level">安全审查等级</string>
     <string name="settings_review_always_hint">当前全部确认。切到风险确认后按等级审查。</string>
     <string name="settings_review_never_hint">当前跳过普通审批。请先改为风险确认。</string>
@@ -204,9 +206,10 @@
     <string name="settings_review_always">全部确认</string>
     <string name="settings_review_risk">风险确认</string>
     <string name="settings_review_never">已关闭普通审批</string>
-    <string name="settings_section_voice">语音</string>
-    <string name="settings_section_appearance">外观与触感</string>
-    <string name="settings_section_memory">记忆与提示词</string>
+    <string name="settings_section_voice">语音与交互</string>
+    <string name="settings_section_appearance">外观与显示</string>
+    <string name="settings_section_diagnostics">诊断与终端</string>
+    <string name="settings_section_about">关于与安全</string>
 
     <string name="settings_section_items">%1$d 项</string>
 
@@ -318,7 +321,7 @@
     <string name="settings_console_code_missing">尚未生成</string>
 
     <!-- ===== 文本项提示 ===== -->
-    <string name="settings_text_web_hint">长文本建议在网页控制台改（设置 → 连接）</string>
+    <string name="settings_text_web_hint">长文本建议在网页控制台改（设置 → 网页控制台）</string>
     <string name="settings_text_chars">%1$d 字符</string>
 
     <!-- ===== 密钥清空二次确认 ===== -->
@@ -549,7 +552,11 @@
     <string name="settings_summary_prompt_preset">附加到系统提示词中的角色模板</string>
     <string name="settings_prompt_preset_none">不使用预设</string>
 
-    <string name="settings_section_runtime">运行模式与扩展</string>
+    <string name="settings_section_runtime">运行与分离内核</string>
+    <string name="settings_row_extensions_open">扩展包导入</string>
+    <string name="settings_summary_extensions_open">校验并导入 Python Lite 或 CLI 扩展包</string>
+    <string name="settings_summary_model_review">用两个已保存的 HTTPS 档案轮流评审</string>
+    <string name="settings_summary_local_pty">运行 PTY 自检或打开受限本机终端</string>
     <string name="settings_runtime_mode">运行模式</string>
     <string name="settings_runtime_mode_hint">标准模式在手表内运行。分离模式需通过 Root 验证并启用 CLI 扩展。</string>
     <string name="settings_runtime_standard">标准</string>

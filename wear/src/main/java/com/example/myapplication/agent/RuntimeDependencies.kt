@@ -9,6 +9,7 @@ import com.example.myapplication.agent.contract.AgentMemory
 import com.example.myapplication.agent.extensions.AndroidExtensions
 import com.example.myapplication.agent.extensions.DirectorySync
 import com.example.myapplication.agent.runtime.runtimeNotificationsAvailable
+import com.example.myapplication.agent.runtime.ipc.RuntimeLinkPhase
 import com.example.myapplication.agent.runtime.ipc.RuntimeLocalHandoff
 import com.example.myapplication.agent.runtime.ipc.RuntimeOwnedLocal
 import com.example.myapplication.agent.runtime.ipc.RuntimeWorkerClient
@@ -268,6 +269,14 @@ internal class RuntimeDependencies private constructor(private val app: Context)
         is RuntimeLocalHandoff -> current.ownedController as? AgentRuntime
         else -> null
     }
+
+    internal fun detachedWorkerClientOrNull(): RuntimeWorkerClient? =
+        if (worker || !detachedWorkerAllowed()) null
+        else (runtime as? RuntimeWorkerClient)?.takeIf {
+            it.linkPhase.value != RuntimeLinkPhase.REVOKED
+        }
+
+    internal fun isDetachedModeActive(): Boolean = detachedRequested()
 
     val runtime: RuntimeController by lazy {
         check(!worker) { "Use the service-owned runtime in the worker process" }

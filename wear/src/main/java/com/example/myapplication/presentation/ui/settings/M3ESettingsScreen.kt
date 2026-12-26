@@ -147,9 +147,18 @@ fun M3ESettingsScreen(
         // fresh runtime observations or profile edits made outside SettingsStore.
         when (current) {
             is M3ERoute.Section -> {
-                if (current.id == SettingsSectionId.RUNTIME || current.id == SettingsSectionId.CONNECTION) refresh()
-                store.refreshActionLabels(current.id)
-                values = store.withActionLabels(values)
+                if (current.id == SettingsSectionId.RUNTIME ||
+                    current.id == SettingsSectionId.CONNECTION ||
+                    current.id == SettingsSectionId.CONSOLE
+                ) refresh()
+                if (current.id == SettingsSectionId.DIAGNOSTICS ||
+                    current.id == SettingsSectionId.REMINDERS ||
+                    current.id == SettingsSectionId.RUNTIME
+                ) {
+                    // Refresh moved action labels via full read until SettingsStore updates its section filter.
+                    store.refreshActionLabels(null)
+                    values = store.withActionLabels(values)
+                }
             }
             is M3ERoute.Detail -> if (current.key == SettingsKey.EXECUTION_PROFILE ||
                 current.key == SettingsKey.CONSOLE) refresh()
@@ -436,6 +445,18 @@ fun M3ESettingsScreen(
                         // 动作行按 [SettingControl.Action.actionId] 分发：数据层（SettingsSpec）说明
                         // "这一行是什么动作"，外壳只决定"怎么跑"。加新动作是加一条分支，不是改行样式。
                         is SettingControl.Action -> when (control.actionId) {
+                            ACTION_MODEL_REVIEW -> OwnerToolsPage(
+                                onBack = back,
+                                initialPage = OwnerToolEntry.MODELS,
+                            )
+                            ACTION_EXTENSIONS -> OwnerToolsPage(
+                                onBack = back,
+                                initialPage = OwnerToolEntry.EXTENSIONS,
+                            )
+                            ACTION_LOCAL_PTY -> OwnerToolsPage(
+                                onBack = back,
+                                initialPage = OwnerToolEntry.TERMINAL,
+                            )
                             ACTION_ABOUT -> AboutPage(onBack = back)
                             ACTION_LEGACY_HISTORY_MIGRATION -> LegacyHistoryMaintenancePage(onBack = back)
                             ACTION_OWNER_ARTIFACTS -> OwnerArtifactsPage(onBack = back)
@@ -789,14 +810,17 @@ internal enum class MonetTonalRole {
 internal enum class SectionIcon {
     DEFAULT,
     CONNECTION,
-    MCP,
-    GENERATION,
-    CONTEXT,
+    MODELS_AGENT,
+    CONSOLE,
     TOOLS,
+    REMINDERS,
+    MCP,
+    CONTEXT,
+    RUNTIME,
     VOICE,
     APPEARANCE,
-    MEMORY,
-    RUNTIME,
+    DIAGNOSTICS,
+    ABOUT,
 }
 
 /** 分区卡片的视觉规格：图标 + Monet 色调角色。 */
@@ -805,17 +829,20 @@ internal data class SectionVisualSpec(
     val tonalRole: MonetTonalRole = MonetTonalRole.DEFAULT,
 )
 
-/** 8 个设置分区各自的独立图标与莫奈色阶映射。 */
+/** 12 个设置分区各自的独立图标与莫奈色阶映射。 */
 internal fun sectionVisualSpec(id: SettingsSectionId): SectionVisualSpec = when (id) {
     SettingsSectionId.CONNECTION -> SectionVisualSpec(SectionIcon.CONNECTION, MonetTonalRole.PRIMARY)
-    SettingsSectionId.MCP -> SectionVisualSpec(SectionIcon.MCP, MonetTonalRole.SECONDARY)
-    SettingsSectionId.GENERATION -> SectionVisualSpec(SectionIcon.GENERATION, MonetTonalRole.TERTIARY)
+    SettingsSectionId.MODELS_AGENT -> SectionVisualSpec(SectionIcon.MODELS_AGENT, MonetTonalRole.SECONDARY)
+    SettingsSectionId.CONSOLE -> SectionVisualSpec(SectionIcon.CONSOLE, MonetTonalRole.TERTIARY)
+    SettingsSectionId.TOOLS -> SectionVisualSpec(SectionIcon.TOOLS, MonetTonalRole.PRIMARY)
+    SettingsSectionId.REMINDERS -> SectionVisualSpec(SectionIcon.REMINDERS, MonetTonalRole.SECONDARY)
+    SettingsSectionId.MCP -> SectionVisualSpec(SectionIcon.MCP, MonetTonalRole.TERTIARY)
     SettingsSectionId.CONTEXT -> SectionVisualSpec(SectionIcon.CONTEXT, MonetTonalRole.PRIMARY)
-    SettingsSectionId.TOOLS -> SectionVisualSpec(SectionIcon.TOOLS, MonetTonalRole.SECONDARY)
+    SettingsSectionId.RUNTIME -> SectionVisualSpec(SectionIcon.RUNTIME, MonetTonalRole.SECONDARY)
     SettingsSectionId.VOICE -> SectionVisualSpec(SectionIcon.VOICE, MonetTonalRole.TERTIARY)
     SettingsSectionId.APPEARANCE -> SectionVisualSpec(SectionIcon.APPEARANCE, MonetTonalRole.PRIMARY)
-    SettingsSectionId.MEMORY -> SectionVisualSpec(SectionIcon.MEMORY, MonetTonalRole.SECONDARY)
-    SettingsSectionId.RUNTIME -> SectionVisualSpec(SectionIcon.RUNTIME, MonetTonalRole.TERTIARY)
+    SettingsSectionId.DIAGNOSTICS -> SectionVisualSpec(SectionIcon.DIAGNOSTICS, MonetTonalRole.SECONDARY)
+    SettingsSectionId.ABOUT -> SectionVisualSpec(SectionIcon.ABOUT, MonetTonalRole.TERTIARY)
 }
 
 @Composable
@@ -841,20 +868,16 @@ private fun resolveMonetColors(role: MonetTonalRole): Triple<Color, Color, Color
 private fun sectionSubtitle(id: SettingsSectionId, values: SettingsValues): String = when (id) {
     SettingsSectionId.CONNECTION -> values.modelAliases[values.modelName.lowercase()]
         ?: values.modelName.ifBlank { stringResource(R.string.settings_value_empty) }
-    SettingsSectionId.MCP -> stringResource(if (values.mcpEnabled) R.string.settings_status_on else R.string.settings_status_off)
-    SettingsSectionId.GENERATION -> "T=${formatNumber(values.temperature, 1)} · ${values.reasoningEffort.name}"
-    SettingsSectionId.CONTEXT -> stringResource(R.string.settings_turn_count, values.maxContextTurns)
+    SettingsSectionId.MODELS_AGENT -> "T=${formatNumber(values.temperature, 1)} · ${values.reasoningEffort.name}"
+    SettingsSectionId.CONSOLE -> values.consoleAddress.ifBlank { stringResource(R.string.settings_console_not_running) }
     // 分母由真实开关行数决定（toolsToggleSummary），不许在这里手写 4 个字段 + 字面量：
     // 0.0.0.323 加第 5 个开关时，手写版本会继续显示 "x/4"，静默说错话。
     SettingsSectionId.TOOLS -> toolsToggleSummary(buildSettingsSections(values), stringResource(R.string.settings_active_label))
-    SettingsSectionId.VOICE -> when {
-        values.asr && values.autoSpeak -> stringResource(R.string.settings_voice_both)
-        values.asr -> stringResource(R.string.settings_row_asr)
-        values.autoSpeak -> stringResource(R.string.settings_row_auto_speak)
-        else -> stringResource(R.string.settings_status_off)
-    }
-    SettingsSectionId.APPEARANCE -> "${values.fontScaleTier.percent} · ${values.accentPreset}"
-    SettingsSectionId.MEMORY -> stringResource(R.string.settings_section_items, values.memoryEntryCount)
+    SettingsSectionId.REMINDERS -> values.remindersStatus.toIntOrNull()
+        ?.let { stringResource(R.string.settings_section_items, it) }
+        .orEmpty()
+    SettingsSectionId.MCP -> stringResource(if (values.mcpEnabled) R.string.settings_status_on else R.string.settings_status_off)
+    SettingsSectionId.CONTEXT -> "${stringResource(R.string.settings_turn_count, values.maxContextTurns)} · ${stringResource(R.string.settings_section_items, values.memoryEntryCount)}"
     SettingsSectionId.RUNTIME -> stringResource(
         if (values.runtime.effectiveMode == com.example.myapplication.agent.RuntimeMode.DETACHED) {
             R.string.settings_runtime_detached
@@ -862,6 +885,15 @@ private fun sectionSubtitle(id: SettingsSectionId, values: SettingsValues): Stri
             R.string.settings_runtime_standard
         },
     )
+    SettingsSectionId.VOICE -> when {
+        values.asr && values.autoSpeak -> stringResource(R.string.settings_voice_both)
+        values.asr -> stringResource(R.string.settings_row_asr)
+        values.autoSpeak -> stringResource(R.string.settings_row_auto_speak)
+        else -> stringResource(R.string.settings_status_off)
+    }
+    SettingsSectionId.APPEARANCE -> "${values.fontScaleTier.percent} · ${values.accentPreset}"
+    SettingsSectionId.DIAGNOSTICS -> values.netDiagStatus
+    SettingsSectionId.ABOUT -> com.example.myapplication.BuildConfig.VERSION_NAME
 }
 
 @Composable
@@ -927,8 +959,8 @@ internal fun sectionIconVector(icon: SectionIcon): ImageVector = ImageVector.Bui
                 arcTo(3f, 3f, 0f, true, true, 15f, 12f)
             }
         }
-        SectionIcon.GENERATION -> {
-            // Spark / AI generation star
+        SectionIcon.MODELS_AGENT -> {
+            // Spark / multi-model agent star glyph
             path(stroke = stroke, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
                 moveTo(12f, 2.5f)
                 lineTo(14.4f, 9.6f)
@@ -939,6 +971,34 @@ internal fun sectionIconVector(icon: SectionIcon): ImageVector = ImageVector.Bui
                 lineTo(2.5f, 12f)
                 lineTo(9.6f, 9.6f)
                 close()
+            }
+        }
+        SectionIcon.CONSOLE -> {
+            // Browser / LAN console window glyph
+            path(stroke = stroke, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(4f, 6f)
+                lineTo(20f, 6f)
+                lineTo(20f, 18f)
+                lineTo(4f, 18f)
+                close()
+                moveTo(4f, 10f)
+                lineTo(20f, 10f)
+                moveTo(8f, 14f)
+                lineTo(12f, 14f)
+            }
+        }
+        SectionIcon.REMINDERS -> {
+            // Bell / reminder glyph
+            path(stroke = stroke, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(18f, 16f)
+                lineTo(6f, 16f)
+                lineTo(7.5f, 13.5f)
+                lineTo(7.5f, 10f)
+                arcTo(4.5f, 4.5f, 0f, true, true, 16.5f, 10f)
+                lineTo(16.5f, 13.5f)
+                close()
+                moveTo(10f, 19f)
+                arcTo(2f, 2f, 0f, false, false, 14f, 19f)
             }
         }
         SectionIcon.CONTEXT -> {
@@ -1018,15 +1078,31 @@ internal fun sectionIconVector(icon: SectionIcon): ImageVector = ImageVector.Bui
                 close()
             }
         }
-        SectionIcon.MEMORY -> {
-            // Bookmark / persistent memory glyph
+        SectionIcon.DIAGNOSTICS -> {
+            // Terminal prompt glyph (>_)
             path(stroke = stroke, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
-                moveTo(6f, 4f)
-                lineTo(18f, 4f)
-                lineTo(18f, 20f)
-                lineTo(12f, 16f)
-                lineTo(6f, 20f)
+                moveTo(4f, 6f)
+                lineTo(20f, 6f)
+                lineTo(20f, 18f)
+                lineTo(4f, 18f)
                 close()
+                moveTo(7.5f, 10f)
+                lineTo(10.5f, 12.5f)
+                lineTo(7.5f, 15f)
+                moveTo(12.5f, 15f)
+                lineTo(16.5f, 15f)
+            }
+        }
+        SectionIcon.ABOUT -> {
+            // Info circle glyph
+            path(stroke = stroke, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(21f, 12f)
+                arcTo(9f, 9f, 0f, true, true, 3f, 12f)
+                arcTo(9f, 9f, 0f, true, true, 21f, 12f)
+                moveTo(12f, 11f)
+                lineTo(12f, 16f)
+                moveTo(12f, 7.5f)
+                lineTo(12f, 8f)
             }
         }
     }

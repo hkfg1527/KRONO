@@ -61,6 +61,12 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+internal enum class OwnerToolEntry {
+    EXTENSIONS,
+    TERMINAL,
+    MODELS,
+}
+
 private enum class OwnerPage(val text: Int, val kind: ExtensionKind? = null) {
     Python(R.string.settings_owner_import_python, ExtensionKind.PYTHON),
     Cli(R.string.settings_owner_import_cli, ExtensionKind.CLI),
@@ -69,19 +75,37 @@ private enum class OwnerPage(val text: Int, val kind: ExtensionKind? = null) {
 }
 
 @Composable
-internal fun OwnerToolsPage(onBack: () -> Unit) {
+internal fun OwnerToolsPage(
+    onBack: () -> Unit,
+    initialPage: OwnerToolEntry? = null,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val operations = remember(context, scope) { AndroidOwnerOperations(context, scope) }
-    OwnerToolsPage(operations, onBack)
+    OwnerToolsPage(operations, onBack, initialPage)
 }
 
 @Composable
-internal fun OwnerToolsPage(operations: OwnerOperations, onBack: () -> Unit) {
+internal fun OwnerToolsPage(
+    operations: OwnerOperations,
+    onBack: () -> Unit,
+    initialPage: OwnerToolEntry? = null,
+) {
     val runner = remember(operations) { OwnerActionRunner(operations) }
-    var selected by remember { mutableStateOf<OwnerPage?>(null) }
+    val fixedPage = when (initialPage) {
+        OwnerToolEntry.TERMINAL -> OwnerPage.Terminal
+        OwnerToolEntry.MODELS -> OwnerPage.Models
+        OwnerToolEntry.EXTENSIONS, null -> null
+    }
+    var selected by remember(initialPage) { mutableStateOf<OwnerPage?>(fixedPage) }
     val current = selected
-    val back: () -> Unit = { if (selected != null) selected = null else onBack() }
+    val back: () -> Unit = {
+        if (selected != null && fixedPage == null) {
+            selected = null
+        } else {
+            onBack()
+        }
+    }
     BackHandler(onBack = back)
     if (current != null) {
         // A child page owns its I/O scope and picker selection. Leaving it revokes the PTY
@@ -92,11 +116,20 @@ internal fun OwnerToolsPage(operations: OwnerOperations, onBack: () -> Unit) {
         return
     }
 
+    val menuPages = when (initialPage) {
+        OwnerToolEntry.EXTENSIONS -> listOf(OwnerPage.Python, OwnerPage.Cli)
+        else -> OwnerPage.entries
+    }
+    val menuTitle = if (initialPage == OwnerToolEntry.EXTENSIONS) {
+        R.string.settings_row_extensions_open
+    } else {
+        R.string.settings_owner_tools
+    }
     SettingsScreenScaffold(state = rememberTransformingLazyColumnState(), onBack = back) { motion ->
         item(key = "owner-title") {
-            SettingsHeaderRow(stringResource(R.string.settings_owner_tools), motion = motion, onBack = back)
+            SettingsHeaderRow(stringResource(menuTitle), motion = motion, onBack = back)
         }
-        OwnerPage.entries.forEach { page ->
+        menuPages.forEach { page ->
             item(key = page.name) {
                 OwnerTonalButton(
                     text = stringResource(page.text),

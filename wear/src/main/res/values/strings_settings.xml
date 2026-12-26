@@ -187,11 +187,13 @@
 
     <!-- ===== 分区 ===== -->
     <string name="settings_title">Settings</string>
-    <string name="settings_section_connection">Connection</string>
-    <string name="settings_section_mcp">MCP</string>
-    <string name="settings_section_generation">Generation</string>
-    <string name="settings_section_context">Context</string>
-    <string name="settings_section_tools">Tools &amp; safety</string>
+    <string name="settings_section_connection">Models &amp; connection</string>
+    <string name="settings_section_models_agent">Agents &amp; review</string>
+    <string name="settings_section_console">Web console</string>
+    <string name="settings_section_mcp">MCP &amp; extensions</string>
+    <string name="settings_section_reminders">Reminders &amp; daily</string>
+    <string name="settings_section_context">Context &amp; memory</string>
+    <string name="settings_section_tools">Tools &amp; permissions</string>
     <string name="settings_review_level">Safety review</string>
     <string name="settings_review_always_hint">Always ask overrides the review level.</string>
     <string name="settings_review_never_hint">Normal review is off. Choose risk-based review first.</string>
@@ -204,9 +206,10 @@
     <string name="settings_review_always">Always ask</string>
     <string name="settings_review_risk">Risk-based</string>
     <string name="settings_review_never">Normal review off</string>
-    <string name="settings_section_voice">Voice</string>
-    <string name="settings_section_appearance">Look &amp; feel</string>
-    <string name="settings_section_memory">Memory &amp; prompt</string>
+    <string name="settings_section_voice">Voice &amp; input</string>
+    <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_section_diagnostics">Diagnostics &amp; PTY</string>
+    <string name="settings_section_about">About &amp; safety</string>
 
     <!-- 分区卡右下角的条目数：`6 items`。 -->
     <string name="settings_section_items">%1$d items</string>
@@ -323,7 +326,7 @@
 
     <!-- ===== 文本项提示 =====
          输入框保留（只有手表的人也得能改），只是把更长的编辑路径指出来。 -->
-    <string name="settings_text_web_hint">Long text is easier in the web console (Connection)</string>
+    <string name="settings_text_web_hint">Long text is easier in the web console (Web console)</string>
     <string name="settings_text_chars">%1$d chars</string>
 
     <!-- ===== 密钥清空二次确认 =====
@@ -559,7 +562,11 @@
     <string name="settings_summary_prompt_preset">Active role template appended to system prompt</string>
     <string name="settings_prompt_preset_none">None (default)</string>
 
-    <string name="settings_section_runtime">Runtime &amp; extensions</string>
+    <string name="settings_section_runtime">Runtime &amp; kernel</string>
+    <string name="settings_row_extensions_open">Extensions</string>
+    <string name="settings_summary_extensions_open">Verify and import Python Lite or CLI packages</string>
+    <string name="settings_summary_model_review">Compare two saved HTTPS profiles in turns</string>
+    <string name="settings_summary_local_pty">Run PTY check or open a restricted local terminal</string>
     <string name="settings_runtime_mode">Runtime mode</string>
     <string name="settings_runtime_mode_hint">Standard mode runs on the watch. Detached mode requires verified Root access and the CLI extension.</string>
     <string name="settings_runtime_standard">Standard</string>

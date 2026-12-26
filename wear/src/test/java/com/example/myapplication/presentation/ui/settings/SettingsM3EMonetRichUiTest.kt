@@ -85,12 +85,12 @@ class SettingsM3EMonetRichUiTest {
         assertEquals("非法容器宽退回 0", 0f, PillHeaderMorphMath.titleOffsetX(0f, 80f, 1f), 1e-3f)
     }
 
-    // ---- c) 9/9 分区图标与 Monet 色调角色映射 ----
+    // ---- c) 12/12 分区图标与 Monet 色调角色映射 ----
 
     @Test
     fun allNineSectionsMapToDistinctNonDefaultIconsAndMonetRoles() {
         val sections = SettingsSectionId.entries
-        assertEquals("应包含全部 9 个设置分区", 9, sections.size)
+        assertEquals("应包含全部 12 个设置分区", 12, sections.size)
 
         val specs = sections.map { it to sectionVisualSpec(it) }
         val tonalRoles = setOf(

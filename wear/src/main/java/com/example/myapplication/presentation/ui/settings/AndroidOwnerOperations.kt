@@ -19,10 +19,15 @@ import com.example.myapplication.agent.extensions.AndroidExtensions
 import com.example.myapplication.agent.extensions.InstallResult
 import com.example.myapplication.agent.extensions.TrustedExtensionRelease
 import com.example.myapplication.agent.runtime.AgentRuntime
+import com.example.myapplication.agent.runtime.RuntimeAccessRevoked
+import com.example.myapplication.agent.runtime.RuntimeNotSent
+import com.example.myapplication.agent.runtime.RuntimeQueueBusy
+import com.example.myapplication.agent.runtime.ipc.RuntimeLinkPhase
 import com.example.myapplication.agent.terminal.PtyTerminal
 import com.example.myapplication.agent.terminal.LocalTerminalInput
 import com.example.myapplication.agent.terminal.LocalTerminalEnd
 import com.example.myapplication.agent.terminal.runLocalTerminal
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.ReceiveChannel
 import java.net.URI
 import java.util.Locale
@@ -30,6 +35,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
@@ -41,8 +47,9 @@ internal class AndroidOwnerOperations(context: Context, private val pageScope: C
     private val extensions by lazy { AndroidExtensions.from(app) }
     private val runtime by lazy { RuntimeDependencies.from(app) }
     override val modelReports by lazy {
-        val owner = runtime.nativeRuntimeOwner()
-        owner?.state?.map { snapshot ->
+        val stateFlow = runtime.nativeRuntimeOwner()?.state
+            ?: runtime.detachedWorkerClientOrNull()?.state
+        stateFlow?.map { snapshot ->
             snapshot.activeSession.conversationBlocks.filterIsInstance<ConversationBlock.Text>()
                 .lastOrNull { it.id.startsWith(OWNER_REVIEW_PREFIX) }
                 ?.let { listOf(OwnerModelReport("", it.content)) }.orEmpty()
@@ -113,8 +120,23 @@ internal class AndroidOwnerOperations(context: Context, private val pageScope: C
     }
 
     override suspend fun modelChoices(): OwnerModelChoices = withContext(Dispatchers.IO) {
-        val owner = runtime.nativeRuntimeOwner() ?: return@withContext OwnerModelChoices(null, "", emptyList())
-        val session = owner.state.value.activeSession
+        val state = runtime.nativeRuntimeOwner()?.state?.value
+            ?: runtime.detachedWorkerClientOrNull()?.let { client ->
+                if (!client.acceptsCalls) {
+                    client.refreshSnapshotOnly()
+                    val phase = withTimeoutOrNull(900L) {
+                        client.linkPhase.first {
+                            it == RuntimeLinkPhase.READY || it == RuntimeLinkPhase.REVOKED
+                        }
+                    }
+                    if (phase != RuntimeLinkPhase.READY || !client.acceptsCalls) {
+                        return@withContext OwnerModelChoices(null, "", emptyList())
+                    }
+                }
+                client.state.value
+            }
+            ?: return@withContext OwnerModelChoices(null, "", emptyList())
+        val session = state.activeSession
         val preferences = runtime.preferences
         val book = preferences.providerProfiles()
         val active = book.active()
@@ -128,17 +150,44 @@ internal class AndroidOwnerOperations(context: Context, private val pageScope: C
         if (action.prompt.isBlank() || action.prompt.length > OwnerActionRunner.MODEL_PROMPT_MAX) {
             return@withContext OwnerOutcome.Refused
         }
-        val owner = runtime.nativeRuntimeOwner() ?: return@withContext OwnerOutcome.Unavailable
+        val owner = runtime.nativeRuntimeOwner()
+        if (owner != null) {
+            val choices = modelChoices()
+            if (!choices.accepts(action)) return@withContext OwnerOutcome.Refused
+            val profiles = (listOf(action.first, action.second) + listOfNotNull(action.synthesizer)).distinctBy { it.id }
+            val routes = profiles.associate { it.id to (it.route ?: return@withContext OwnerOutcome.Refused) }
+            val review = LocalModelReview(routes, listOf(action.first.id, action.second.id), action.synthesizer?.id,
+                profiles.associate { it.id to it.label }, action.rounds, action.maxCalls, action.retries,
+                chinese = app.resources.configuration.locales[0].language == "zh")
+            val optIn = TaskModelOptIn(routes.keys, loopback = false, localReview = review, requireWorkspace = true)
+            return@withContext if (owner.startTaskWithModels(action.session, action.prompt, optIn)) OwnerOutcome.ModelAccepted
+            else OwnerOutcome.Busy
+        }
+        val client = runtime.detachedWorkerClientOrNull() ?: return@withContext OwnerOutcome.Unavailable
         val choices = modelChoices()
         if (!choices.accepts(action)) return@withContext OwnerOutcome.Refused
-        val profiles = (listOf(action.first, action.second) + listOfNotNull(action.synthesizer)).distinctBy { it.id }
-        val routes = profiles.associate { it.id to (it.route ?: return@withContext OwnerOutcome.Refused) }
-        val review = LocalModelReview(routes, listOf(action.first.id, action.second.id), action.synthesizer?.id,
-            profiles.associate { it.id to it.label }, action.rounds, action.maxCalls, action.retries,
-            chinese = app.resources.configuration.locales[0].language == "zh")
-        val optIn = TaskModelOptIn(routes.keys, loopback = false, localReview = review, requireWorkspace = true)
-        if (owner.startTaskWithModels(action.session, action.prompt, optIn)) OwnerOutcome.ModelAccepted
-        else OwnerOutcome.Busy
+        val accepted = try {
+            client.startModelReview(
+                sessionId = action.session,
+                prompt = action.prompt,
+                firstProfileId = action.first.id,
+                secondProfileId = action.second.id,
+                synthesizerProfileId = action.synthesizer?.id,
+                rounds = action.rounds,
+                maxCalls = action.maxCalls,
+                retries = action.retries,
+                chinese = app.resources.configuration.locales[0].language == "zh",
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeNotSent) {
+            return@withContext OwnerOutcome.Unavailable
+        } catch (_: RuntimeAccessRevoked) {
+            return@withContext OwnerOutcome.Unavailable
+        } catch (_: RuntimeQueueBusy) {
+            return@withContext OwnerOutcome.Busy
+        }
+        if (accepted) OwnerOutcome.ModelAccepted else OwnerOutcome.Busy
     }
 
     /**

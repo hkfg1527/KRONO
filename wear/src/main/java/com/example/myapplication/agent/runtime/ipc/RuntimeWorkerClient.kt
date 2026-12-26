@@ -94,7 +94,7 @@ internal class RuntimeWorkerClient(
      * UNKNOWN after a lost reply instead of fabricating an incomplete result.
      */
     private val receiptRecoveryOperations = setOf(
-        "start", "stop", "approve", "remember", "deny", "switch",
+        "start", "start_review", "stop", "approve", "remember", "deny", "switch",
         "history_open", "delete", "compact", "prune",
     )
 
@@ -528,6 +528,44 @@ internal class RuntimeWorkerClient(
             if (bytes.size > RuntimeWire.MAX_IMAGES) return false
             writeRuntimePayload(app.cacheDir, bytes).use { request("start", args, it).getBoolean("ok") }
         }
+        if (accepted) onTaskAccepted()
+        return accepted
+    }
+    internal fun startModelReview(
+        sessionId: String,
+        prompt: String,
+        firstProfileId: String,
+        secondProfileId: String,
+        synthesizerProfileId: String?,
+        rounds: Int,
+        maxCalls: Int,
+        retries: Int,
+        chinese: Boolean,
+    ): Boolean {
+        requireWorkerThread()
+        val reviewRequest = DetachedModelReviewRequest(
+            sessionId = sessionId,
+            prompt = prompt,
+            firstProfileId = firstProfileId,
+            secondProfileId = secondProfileId,
+            synthesizerProfileId = synthesizerProfileId,
+            rounds = rounds,
+            maxCalls = maxCalls,
+            retries = retries,
+            chinese = chinese,
+        )
+        if (!isValidDetachedModelReviewRequest(reviewRequest)) return false
+        val args = session(sessionId).apply {
+            putString("prompt", prompt)
+            putString("firstProfileId", firstProfileId)
+            putString("secondProfileId", secondProfileId)
+            if (synthesizerProfileId != null) putString("synthesizerProfileId", synthesizerProfileId)
+            putInt("rounds", rounds)
+            putInt("maxCalls", maxCalls)
+            putInt("retries", retries)
+            putBoolean("chinese", chinese)
+        }
+        val accepted = request("start_review", args).getBoolean("ok")
         if (accepted) onTaskAccepted()
         return accepted
     }

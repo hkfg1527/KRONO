@@ -89,7 +89,7 @@ class SettingsStore(context: Context) {
     private var labels = ActionLabels()
 
     private fun readActionLabels(section: SettingsSectionId? = null, previous: ActionLabels = ActionLabels()): ActionLabels {
-        val netDiagStatus = if (section != null && section != SettingsSectionId.CONNECTION) previous.network
+        val netDiagStatus = if (section != null && section != SettingsSectionId.DIAGNOSTICS) previous.network
         else lastNetDiagStatus.ifEmpty {
             runCatching {
                 NetworkDiagnosisStore(appContext).lastSummary()?.let { summary ->
@@ -102,7 +102,7 @@ class SettingsStore(context: Context) {
                 }.orEmpty()
             }.getOrDefault("")
         }
-        val remindersStatus = if (section != null && section != SettingsSectionId.TOOLS) previous.reminders
+        val remindersStatus = if (section != null && section != SettingsSectionId.REMINDERS) previous.reminders
         else runCatching {
             val summary = ReminderReceiver.createReminderStore(appContext).statusSummary()
             if (summary.optString("status") == "ok") {
@@ -112,7 +112,7 @@ class SettingsStore(context: Context) {
                 ""
             }
         }.getOrDefault("")
-        val ownerArtifactsStatus = if (section != null && section != SettingsSectionId.CONTEXT) previous.artifacts
+        val ownerArtifactsStatus = if (section != null && section != SettingsSectionId.RUNTIME) previous.artifacts
         else runCatching {
             val count = runtime.ownerArtifacts.items().size
             if (count > 0) count.toString() else ""
@@ -122,8 +122,8 @@ class SettingsStore(context: Context) {
 
     // Read the ledger and artifact directory only on entry/return, never on each slider tick.
     internal suspend fun refreshActionLabels(section: SettingsSectionId? = null) {
-        if (section != null && section != SettingsSectionId.CONNECTION &&
-            section != SettingsSectionId.TOOLS && section != SettingsSectionId.CONTEXT) return
+        if (section != null && section != SettingsSectionId.DIAGNOSTICS &&
+            section != SettingsSectionId.REMINDERS && section != SettingsSectionId.RUNTIME) return
         val previous = labels
         labels = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             readActionLabels(section, previous)

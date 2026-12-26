@@ -3095,7 +3095,8 @@ internal fun settingValueText(item: SettingItem): String = when (val control = i
 internal fun actionValueText(control: SettingControl.Action): String = control.statusLabel.ifBlank {
     when (control.actionId) {
         ACTION_LOCAL_TASK_DETAILS, ACTION_CURRENT_CAPABILITIES, ACTION_OWNER_ARTIFACTS,
-        ACTION_REMINDERS, ACTION_ABOUT -> stringResource(R.string.settings_action_view_details)
+        ACTION_REMINDERS, ACTION_MODEL_REVIEW, ACTION_EXTENSIONS, ACTION_LOCAL_PTY,
+        ACTION_ABOUT -> stringResource(R.string.settings_action_view_details)
         else -> stringResource(R.string.settings_action_run)
     }
 }
