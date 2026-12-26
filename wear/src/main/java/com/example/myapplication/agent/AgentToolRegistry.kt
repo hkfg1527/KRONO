@@ -498,8 +498,8 @@ class AgentToolRegistry(
             rules[SearchToolGate.TOOL_LOCAL_SEARCH] == ToolPermissionRule.ASK) return ToolPermissionRule.ASK
         if (aliases.any { rules[it] == ToolPermissionRule.ASK }) return ToolPermissionRule.ASK
         if (name == "copy_to_clipboard") return ToolPermissionRule.ASK
-        if (name == "personal" && call.parseArgs().optString("action") != "list" ||
-            name == "plan" && call.parseArgs().optString("action") == "remove" ||
+        if (name == "personal" && call.parseArgs().optString("action") !in setOf("list", "search", "summary") ||
+            name == "plan" && call.parseArgs().optString("action") in setOf("remove", "merge_duplicates") ||
             name == "reminder" && call.parseArgs().optString("action") !in setOf("list", "status")) return ToolPermissionRule.ASK
         return resolveToolApproval(name, rules = rules)
     }

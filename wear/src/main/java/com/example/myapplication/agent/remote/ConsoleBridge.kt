@@ -68,8 +68,11 @@ import com.example.myapplication.agent.net.NetworkDiagnosisStore
 import com.example.myapplication.agent.net.NetworkDiagnostics
 import com.example.myapplication.agent.privilege.PrivilegeManager
 import com.example.myapplication.agent.toolbox.AndroidReminderNotifier
+import com.example.myapplication.agent.toolbox.PocketLists
 import com.example.myapplication.agent.toolbox.ReminderReceiver
+import com.example.myapplication.agent.toolbox.ReminderRepeat
 import com.example.myapplication.agent.toolbox.ReminderStatus
+import com.example.myapplication.agent.toolbox.ReminderStore
 import com.example.myapplication.agent.toolbox.ScriptArgSpec
 import com.example.myapplication.agent.toolbox.ScriptArgType
 import com.example.myapplication.agent.toolbox.WorkspaceScriptRegistry
@@ -636,11 +639,42 @@ internal class ReminderStoreConsolePort(
         )
     }
 
-    override fun add(title: String, dueAtMs: Long, zoneId: String, dedupeKey: String?): Map<String, Any?> {
+    override fun add(title: String, dueAtMs: Long, zoneId: String, dedupeKey: String?): Map<String, Any?> =
+        add(title, dueAtMs, zoneId, dedupeKey, ReminderRepeat.ONCE.wire)
+
+    override fun add(
+        title: String,
+        dueAtMs: Long,
+        zoneId: String,
+        dedupeKey: String?,
+        repeat: String,
+    ): Map<String, Any?> {
         val store = ReminderReceiver.createReminderStore(appContext)
         val raw = runCatching {
-            store.add(title = title, dueAtMs = dueAtMs, zoneId = zoneId, dedupeKey = dedupeKey)
+            store.add(
+                title = title,
+                dueAtMs = dueAtMs,
+                zoneId = zoneId,
+                dedupeKey = dedupeKey,
+                repeat = repeat,
+            )
         }.getOrElse {
+            return linkedMapOf("ok" to false, "status" to "error", "error" to "storage_unavailable")
+        }
+        return reminderResultMap(raw, setOf(ReminderStatus.SCHEDULED.wire))
+    }
+
+    override fun pause(id: String): Map<String, Any?> {
+        val store = ReminderReceiver.createReminderStore(appContext)
+        val raw = runCatching { store.pause(id = id) }.getOrElse {
+            return linkedMapOf("ok" to false, "status" to "error", "error" to "storage_unavailable")
+        }
+        return reminderResultMap(raw, setOf(ReminderStore.MODE_PAUSED))
+    }
+
+    override fun resume(id: String): Map<String, Any?> {
+        val store = ReminderReceiver.createReminderStore(appContext)
+        val raw = runCatching { store.resume(id = id) }.getOrElse {
             return linkedMapOf("ok" to false, "status" to "error", "error" to "storage_unavailable")
         }
         return reminderResultMap(raw, setOf(ReminderStatus.SCHEDULED.wire))
@@ -1539,6 +1573,10 @@ internal object ConsoleBridge {
                         sessionId = sessionId,
                     )
                 }
+            },
+            lists = object : ConsoleListsPort {
+                override fun execute(plan: Boolean, args: JSONObject): JSONObject =
+                    PocketLists.execute(appContext, plan, args)
             },
         )
     }

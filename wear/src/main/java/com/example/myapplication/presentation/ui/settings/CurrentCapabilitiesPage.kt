@@ -612,6 +612,8 @@ internal fun CurrentCapabilitiesPage(onBack: () -> Unit) {
     }
     var selectedFilter by remember { mutableStateOf(CapabilityDirectoryFilter.ALL) }
     var requestInFlight by remember { mutableStateOf(false) }
+    var showToolRules by remember { mutableStateOf(false) }
+    var refreshTick by remember { mutableStateOf(0) }
 
     suspend fun reloadCapabilities() {
         if (requestInFlight) return
@@ -632,7 +634,15 @@ internal fun CurrentCapabilitiesPage(onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(context) {
+    if (showToolRules) {
+        ToolRulesPage(onBack = {
+            showToolRules = false
+            refreshTick++
+        })
+        return
+    }
+
+    LaunchedEffect(context, refreshTick) {
         reloadCapabilities()
     }
 
@@ -642,6 +652,7 @@ internal fun CurrentCapabilitiesPage(onBack: () -> Unit) {
         onSelectFilter = { selectedFilter = it },
         onRefresh = { scope.launch { reloadCapabilities() } },
         onBack = onBack,
+        onOpenToolRules = { showToolRules = true },
     )
 }
 
@@ -652,6 +663,7 @@ internal fun CurrentCapabilitiesDirectoryContent(
     onSelectFilter: (CapabilityDirectoryFilter) -> Unit,
     onRefresh: () -> Unit,
     onBack: () -> Unit,
+    onOpenToolRules: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val isZh = remember(context) {
@@ -685,6 +697,24 @@ internal fun CurrentCapabilitiesDirectoryContent(
         }
         item(key = "status") {
             CurrentCapabilitiesStatusContent(uiState, onRefresh)
+        }
+        if (onOpenToolRules != null) {
+            item(key = "tool-rules") {
+                FilledTonalButton(
+                    onClick = onOpenToolRules,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = SettingsLayout.RowMinHeight)
+                        .testTag(TOOL_RULES_OPEN_BUTTON_TAG),
+                    label = {
+                        Text(
+                            text = localizedText(isZh, "工具策略管理", "Tool rules"),
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Center,
+                        )
+                    },
+                )
+            }
         }
         val data = uiState.snapshot
         if (data != null) when {

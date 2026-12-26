@@ -1,7 +1,10 @@
 package com.example.myapplication.agent.remote
 
 import com.example.myapplication.agent.contract.MemoryEntry
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.InputStream
+import java.math.BigDecimal
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -145,8 +148,24 @@ interface ConsoleTaskControlPort {
 interface ConsoleReminderPort {
     fun list(includeHistory: Boolean): Map<String, Any?>
     fun add(title: String, dueAtMs: Long, zoneId: String, dedupeKey: String?): Map<String, Any?>
+    fun add(
+        title: String,
+        dueAtMs: Long,
+        zoneId: String,
+        dedupeKey: String?,
+        repeat: String,
+    ): Map<String, Any?> = add(title, dueAtMs, zoneId, dedupeKey)
+    fun pause(id: String): Map<String, Any?> =
+        linkedMapOf("ok" to false, "status" to "error", "error" to "unsupported")
+    fun resume(id: String): Map<String, Any?> =
+        linkedMapOf("ok" to false, "status" to "error", "error" to "unsupported")
     fun cancel(id: String): Map<String, Any?>
     fun snooze(id: String, delayMs: Long): Map<String, Any?>
+}
+
+/** 私人/计划清单管理端口：直接委托给 PocketLists.execute，避免重复存储。 */
+interface ConsoleListsPort {
+    fun execute(plan: Boolean, args: JSONObject): JSONObject
 }
 
 /** 多模型交叉评审端口：纯接口，避免控制台 API 直接依赖 Android Context 或凭据细节。 */
@@ -416,6 +435,7 @@ class ConsoleApi(
     private val review: ConsoleModelReviewPort? = null,
     private val scripts: ConsoleScriptsPort? = null,
     private val evidence: ConsoleEvidencePort? = null,
+    private val lists: ConsoleListsPort? = null,
 ) {
     private val idempotency = ConsoleIdempotencyCache()
 
@@ -470,11 +490,23 @@ class ConsoleApi(
                     else -> errorJson(405, "method_not_allowed")
                 }
 
+                path == "/api/reminders/pause" ->
+                    if (method == "POST") pauseReminder(request) else errorJson(405, "method_not_allowed")
+
+                path == "/api/reminders/resume" ->
+                    if (method == "POST") resumeReminder(request) else errorJson(405, "method_not_allowed")
+
                 path == "/api/reminders/cancel" ->
                     if (method == "POST") cancelReminder(request) else errorJson(405, "method_not_allowed")
 
                 path == "/api/reminders/snooze" ->
                     if (method == "POST") snoozeReminder(request) else errorJson(405, "method_not_allowed")
+
+                path == "/api/lists" -> when (method) {
+                    "GET" -> getLists(request)
+                    "POST" -> mutateLists(request)
+                    else -> errorJson(405, "method_not_allowed")
+                }
 
                 path == "/api/review" ->
                     if (method == "GET") reviewStatus() else errorJson(405, "method_not_allowed")
@@ -754,8 +786,271 @@ class ConsoleApi(
                 trimmed
             }
         }
+        val repeat = if (!parsed.containsKey("repeat") || parsed["repeat"] == null) {
+            "once"
+        } else {
+            val rawRepeat = parsed["repeat"]
+            if (rawRepeat !is String) return errorJson(400, "bad_type", "repeat")
+            val normalized = rawRepeat.trim().lowercase(Locale.ROOT)
+            if (normalized.isEmpty()) {
+                "once"
+            } else if (normalized !in REMINDER_REPEATS) {
+                return jsonResponse(
+                    400,
+                    linkedMapOf<String, Any?>(
+                        "ok" to false,
+                        "error" to "bad_value",
+                        "field" to "repeat",
+                        "allowed" to REMINDER_REPEATS.toList(),
+                    ),
+                )
+            } else {
+                normalized
+            }
+        }
         val port = reminders ?: return errorJson(503, "reminders_unavailable")
-        return reminderResultResponse(port.add(title, dueAtMs, zoneId, dedupeKey))
+        return reminderResultResponse(port.add(title, dueAtMs, zoneId, dedupeKey, repeat))
+    }
+
+    private fun pauseReminder(request: ConsoleRequest): ConsoleResponse {
+        val parsed = parseControlRequest(request) ?: return controlPreflightError(request)
+        val rawId = parsed["id"]
+        if (rawId !is String) return errorJson(400, "bad_type", "id")
+        val id = validReminderId(rawId) ?: return errorJson(400, "bad_value", "id")
+        val port = reminders ?: return errorJson(503, "reminders_unavailable")
+        return reminderResultResponse(port.pause(id))
+    }
+
+    private fun resumeReminder(request: ConsoleRequest): ConsoleResponse {
+        val parsed = parseControlRequest(request) ?: return controlPreflightError(request)
+        val rawId = parsed["id"]
+        if (rawId !is String) return errorJson(400, "bad_type", "id")
+        val id = validReminderId(rawId) ?: return errorJson(400, "bad_value", "id")
+        val port = reminders ?: return errorJson(503, "reminders_unavailable")
+        return reminderResultResponse(port.resume(id))
+    }
+
+    private fun getLists(request: ConsoleRequest): ConsoleResponse {
+        if (!isAllowedControlOrigin(request)) return errorJson(403, "forbidden_origin")
+        val rawStore = request.queryParam("store")
+        val store = if (rawStore == null) {
+            "personal"
+        } else {
+            val normalized = rawStore.trim().lowercase(Locale.ROOT)
+            if (normalized !in LIST_STORES) return errorJson(400, "bad_value", "store")
+            normalized
+        }
+        val plan = store == "plan"
+        val list = request.queryParam("list")?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (plan) {
+            if (list.isNotEmpty() && list != "plan") return errorJson(400, "bad_value", "list")
+        } else if (list.isNotEmpty() && list !in PERSONAL_LIST_BUCKETS) {
+            return errorJson(400, "bad_value", "list")
+        }
+        val query = request.queryParam("query")?.trim().orEmpty()
+        if (query.length > MAX_LIST_QUERY_CHARS) return errorJson(400, "bad_value", "query")
+        val includeDone = when (request.queryParam("include_done")?.trim()?.lowercase(Locale.ROOT)) {
+            null, "", "true", "1" -> true
+            "false", "0" -> false
+            else -> return errorJson(400, "bad_value", "include_done")
+        }
+        val rawOffset = request.queryParam("offset")?.trim()
+        val offset = if (rawOffset.isNullOrEmpty()) {
+            0
+        } else {
+            rawOffset.toIntOrNull()?.takeIf { it >= 0 } ?: return errorJson(400, "bad_value", "offset")
+        }
+        val port = lists ?: return errorJson(503, "lists_unavailable")
+        val summaryArgs = JSONObject().put("action", "summary").apply {
+            if (!plan && list.isNotEmpty()) put("list", list)
+        }
+        val searchArgs = JSONObject()
+            .put("action", "search")
+            .put("query", query)
+            .put("include_done", includeDone)
+            .put("offset", offset)
+            .apply {
+                if (!plan && list.isNotEmpty()) put("list", list)
+            }
+        val summaryRaw = executeListsRaw(port, plan, summaryArgs) ?: return errorJson(409, "lists_rejected")
+        val searchRaw = when (summaryRaw) {
+            is ConsoleResponse -> return summaryRaw
+            is Map<*, *> -> executeListsRaw(port, plan, searchArgs)
+            else -> return errorJson(409, "lists_rejected")
+        }
+        val searchMap = when (searchRaw) {
+            is ConsoleResponse -> return searchRaw
+            is Map<*, *> -> searchRaw
+            else -> return errorJson(409, "lists_rejected")
+        }
+        val summaryMap = summaryRaw
+        val summary = linkedMapOf<String, Any?>(
+            "total_count" to (summaryMap["total_count"] ?: 0),
+            "open_count" to (summaryMap["open_count"] ?: 0),
+            "done_count" to (summaryMap["done_count"] ?: 0),
+            "duplicate_group_count" to (summaryMap["duplicate_group_count"] ?: 0),
+            "recent_open" to (summaryMap["recent_open"] ?: emptyList<Any?>()),
+        )
+        val items = (searchMap["items"] as? List<*>).orEmpty()
+        return jsonResponse(
+            200,
+            linkedMapOf<String, Any?>(
+                "ok" to true,
+                "status" to "success",
+                "store" to store,
+                "list" to if (plan) "plan" else list,
+                "query" to query,
+                "include_done" to includeDone,
+                "offset" to offset,
+                "total_count" to (searchMap["total_count"] ?: summary["total_count"] ?: 0),
+                "matched_count" to (searchMap["matched_count"] ?: items.size),
+                "summary" to summary,
+                "items" to items,
+            ),
+        )
+    }
+
+    private fun mutateLists(request: ConsoleRequest): ConsoleResponse {
+        val parsed = parseControlRequest(request) ?: return controlPreflightError(request)
+        val rawStore = parsed["store"]
+        if (rawStore !is String) return errorJson(400, "bad_type", "store")
+        val store = rawStore.trim().lowercase(Locale.ROOT)
+        if (store !in LIST_STORES) return errorJson(400, "bad_value", "store")
+        val rawAction = parsed["action"]
+        if (rawAction !is String) return errorJson(400, "bad_type", "action")
+        val action = rawAction.trim().lowercase(Locale.ROOT)
+        if (action !in LIST_ACTIONS) return errorJson(400, "bad_value", "action")
+        val plan = store == "plan"
+        val list = if (!parsed.containsKey("list") || parsed["list"] == null) {
+            ""
+        } else {
+            val rawList = parsed["list"]
+            if (rawList !is String) return errorJson(400, "bad_type", "list")
+            rawList.trim().lowercase(Locale.ROOT)
+        }
+        if (plan) {
+            if (list.isNotEmpty() && list != "plan") return errorJson(400, "bad_value", "list")
+        } else if (list.isNotEmpty() && list !in PERSONAL_LIST_BUCKETS) {
+            return errorJson(400, "bad_value", "list")
+        }
+        val args = JSONObject().put("action", action)
+        if (!plan && list.isNotEmpty()) args.put("list", list)
+        when (action) {
+            "add" -> {
+                val rawText = parsed["text"]
+                if (rawText !is String) return errorJson(400, "bad_type", "text")
+                val text = rawText.trim()
+                if (text.length !in 1..MAX_LIST_TEXT_CHARS) return errorJson(400, "bad_value", "text")
+                args.put("text", text)
+                if (!plan && list == "expenses") {
+                    val rawAmount = parsed["amount"]
+                    if (rawAmount !is String) return errorJson(400, "bad_type", "amount")
+                    val amount = rawAmount.trim()
+                    if (!LIST_AMOUNT_PATTERN.matches(amount) ||
+                        runCatching { BigDecimal(amount).signum() > 0 }.getOrDefault(false).not()
+                    ) {
+                        return errorJson(400, "bad_value", "amount")
+                    }
+                    args.put("amount", amount)
+                }
+            }
+            "complete", "reopen", "remove" -> {
+                val rawId = parsed["id"]
+                if (rawId !is String) return errorJson(400, "bad_type", "id")
+                val id = validReminderId(rawId) ?: return errorJson(400, "bad_value", "id")
+                args.put("id", id)
+            }
+            "search" -> {
+                val query = if (!parsed.containsKey("query") || parsed["query"] == null) {
+                    ""
+                } else {
+                    val rawQuery = parsed["query"]
+                    if (rawQuery !is String) return errorJson(400, "bad_type", "query")
+                    val trimmed = rawQuery.trim()
+                    if (trimmed.length > MAX_LIST_QUERY_CHARS) return errorJson(400, "bad_value", "query")
+                    trimmed
+                }
+                val includeDone = if (!parsed.containsKey("include_done") || parsed["include_done"] == null) {
+                    true
+                } else {
+                    parsed["include_done"] as? Boolean ?: return errorJson(400, "bad_type", "include_done")
+                }
+                val offset = if (!parsed.containsKey("offset") || parsed["offset"] == null) {
+                    0
+                } else {
+                    val rawOffset = parsed["offset"] as? Number ?: return errorJson(400, "bad_type", "offset")
+                    val parsedOffset = parseExactLong(rawOffset) ?: return errorJson(400, "bad_value", "offset")
+                    if (parsedOffset !in 0L..Int.MAX_VALUE.toLong()) return errorJson(400, "bad_value", "offset")
+                    parsedOffset.toInt()
+                }
+                args.put("query", query)
+                args.put("include_done", includeDone)
+                args.put("offset", offset)
+            }
+        }
+        val port = lists ?: return errorJson(503, "lists_unavailable")
+        val raw = executeListsRaw(port, plan, args)
+        val map = when (raw) {
+            is ConsoleResponse -> return raw
+            is Map<*, *> -> raw
+            else -> return errorJson(409, "lists_rejected")
+        }
+        val out = LinkedHashMap<String, Any?>()
+        out["ok"] = true
+        out["store"] = store
+        for ((k, v) in map) {
+            val key = k?.toString() ?: continue
+            out[key] = v
+        }
+        return jsonResponse(200, out)
+    }
+
+    private fun executeListsRaw(port: ConsoleListsPort, plan: Boolean, args: JSONObject): Any? {
+        val raw = try {
+            port.execute(plan, args)
+        } catch (e: IllegalArgumentException) {
+            val msg = e.message.orEmpty()
+            return when {
+                msg.contains("100") -> errorJson(409, "list_limit")
+                msg.contains("不属于") -> errorJson(409, "list_mismatch")
+                else -> errorJson(400, "bad_value")
+            }
+        } catch (e: IllegalStateException) {
+            val msg = e.message.orEmpty()
+            return when {
+                msg.contains("找不到") -> errorJson(404, "not_found")
+                msg.contains("无法保存") -> errorJson(503, "storage_unavailable")
+                else -> errorJson(409, "lists_rejected")
+            }
+        }
+        if (raw.optString("status") != "success") return errorJson(409, "lists_rejected")
+        return orgJsonObjectToMap(raw)
+    }
+
+    private fun orgJsonObjectToMap(obj: JSONObject): Map<String, Any?> {
+        val out = LinkedHashMap<String, Any?>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            out[key] = orgJsonValueToAny(obj.opt(key))
+        }
+        return out
+    }
+
+    private fun orgJsonArrayToList(arr: JSONArray): List<Any?> {
+        val out = ArrayList<Any?>(arr.length())
+        for (i in 0 until arr.length()) {
+            out += orgJsonValueToAny(arr.opt(i))
+        }
+        return out
+    }
+
+    private fun orgJsonValueToAny(value: Any?): Any? = when (value) {
+        null, JSONObject.NULL -> null
+        is JSONObject -> orgJsonObjectToMap(value)
+        is JSONArray -> orgJsonArrayToList(value)
+        is Boolean, is Int, is Long, is Short, is Byte, is Float, is Double, is String -> value
+        else -> value.toString()
     }
 
     private fun cancelReminder(request: ConsoleRequest): ConsoleResponse {
@@ -1330,7 +1625,7 @@ class ConsoleApi(
             "not_found" -> 404
             "reconciliation_required", "invalid_state", "reminder_limit" -> 409
             "storage_unavailable", "reminders_unavailable" -> 503
-            "invalid_title", "invalid_zone", "past_due_time", "invalid_snooze",
+            "invalid_title", "invalid_zone", "invalid_repeat", "past_due_time", "invalid_snooze",
             "bad_value", "bad_type", "bad_request" -> 400
             else -> 409
         }
@@ -1970,6 +2265,15 @@ class ConsoleApi(
         const val MAX_REMINDER_DEDUPE_KEY_CHARS = 128
         const val MIN_REMINDER_SNOOZE_MS = 60_000L
         const val MAX_REMINDER_SNOOZE_MS = 86_400_000L
+        private val REMINDER_REPEATS = setOf("once", "daily", "weekdays", "weekly")
+        private val LIST_STORES = setOf("personal", "plan")
+        private val PERSONAL_LIST_BUCKETS = setOf("todo", "shopping", "notes", "expenses")
+        private val LIST_ACTIONS = setOf(
+            "add", "complete", "reopen", "remove", "merge_duplicates", "search", "summary",
+        )
+        private const val MAX_LIST_TEXT_CHARS = 240
+        private const val MAX_LIST_QUERY_CHARS = 120
+        private val LIST_AMOUNT_PATTERN = Regex("^[0-9]{1,8}([.][0-9]{1,2})?$")
         const val MAX_REVIEW_PROMPT_CHARS = 2_000
         private const val MAX_REVIEW_ROUNDS = 3
         private const val MAX_REVIEW_CALLS = 28

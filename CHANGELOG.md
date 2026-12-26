@@ -12,6 +12,11 @@
 
 ## [未发布]
 
+- 网页控制台工具页新增「清单管理」面板（`GET/POST /api/lists`），复用手表端 `PocketLists` 支持个人/计划清单增删、完成/重开、检索、去重合并与摘要；「提醒管理」新增重复规则（`once`/`daily`/`weekdays`/`weekly`）及暂停/恢复（`/api/reminders/pause`、`/resume`）。
+- 手表「本地任务详情」升级为逐调用脱敏 `ToolOutcomeVerifier` 阶段与安全下一步引导（`LocalTaskDetailsPage`、`RunReceiptDetails`），保守保留 `REPORTED_OK` 未独立核验与 `UNKNOWN` 禁止盲重放提示。
+- 新增官方 Wear M3 逐工具策略页（`ToolRulesPage`，从「当前能力」直达），支持逐项切换默认/允许/询问/拒绝并安全保留其他覆盖项、二次确认重置；同步放行 `personal` 的 `search`/`summary` 为只读免审批，并将 `plan` 的 `merge_duplicates` 纳入审批。
+- 清理共享控件 `FrostedGlassComponents.kt` 与 `WearComponents.kt` 中的 `Wear.Palette.Border`（`#32363E`）细灰黑描边，统一改为官方 Material 3 色阶容器。
+
 - 恢复主界面白色语音球到审批滑条的连续弹性形变动画（`OrbApprovalMorphMath`），在滑轨与审批头双处恢复绿（放行）/红（拒绝）圆点指示及拖动联动；补全紧凑 `192dp` 与宽屏双档位的审批信息（工具名、改动说明、命令原文、最坏情况均完整可滚可读），移除生硬 `#32363E` 细灰边。
 - 输入框与选图弹窗（`TextInputDialog`、`ImageAttachmentPickerSheet`）全面迁移至官方 Wear Compose Material 3 组件，移除 `Wear.Palette.Border`、`outlineVariant` 细线、手绘关闭 `Canvas` 与 `34dp` 过扁按钮，选项按钮最小高度统一 `>=48dp`。
 - 设置三级详情页（`M3EDetailPages`）移除冗余嵌套底圆、标签底条与未聚焦硬描边，统一紧凑图标按钮至 `Wear.Size.Touch`；终端设置页（`TerminalSettingsScreen`）交互外壳全面迁移至官方 Wear M3（**保持设置一级、二级页面不变**）。

@@ -219,11 +219,16 @@
       if (e === 'reconciliation_required') return '存在未确认的提醒对账回执，请先检查后再操作（409）';
       if (e === 'invalid_title') return '提醒标题须为 1 至 120 字';
       if (e === 'invalid_zone') return '时区无效';
+      if (e === 'invalid_repeat') return '重复规则无效，仅支持 once / daily / weekdays / weekly';
       if (e === 'past_due_time') return '提醒时间必须晚于当前时刻';
       if (e === 'reminder_limit') return '待触发提醒已达上限，请先清理（409）';
       if (e === 'invalid_state') return '当前提醒状态不允许该操作（409）';
       if (e === 'invalid_snooze') return '稍后时间须在 1 至 1440 分钟之间';
-      if (e === 'storage_unavailable') return '提醒存储暂不可用（503）';
+      if (e === 'storage_unavailable') return '存储暂不可用（503）';
+      if (e === 'lists_unavailable') return '清单存储服务暂不可用（503）';
+      if (e === 'list_limit') return '清单已满 100 条，请先清理旧记录（409）';
+      if (e === 'list_mismatch') return '条目不属于指定清单（409）';
+      if (e === 'unsupported') return '当前服务不支持该操作（409）';
       if (e === 'review_unavailable') return '多模型评审暂不可用（503）';
       if (e === 'scripts_unavailable' || e === 'workspace_unavailable') return '工作区脚本服务暂不可用（503）';
       if (e === 'busy') return '当前会话正忙，请稍后重试（409）';
@@ -1494,6 +1499,15 @@
       class: 'input input--sm reminder-datetime-input', type: 'datetime-local',
       'aria-label': '指定时间（可选）'
     });
+    var repeatSel = h('select', {
+      class: 'input input--sm reminder-repeat-select', 'aria-label': '重复规则'
+    }, [
+      h('option', { value: 'once', text: '单次 (once)' }),
+      h('option', { value: 'daily', text: '每天 (daily)' }),
+      h('option', { value: 'weekdays', text: '工作日 (weekdays)' }),
+      h('option', { value: 'weekly', text: '每周 (weekly)' })
+    ]);
+    repeatSel.value = 'once';
     var addBtn = h('button', { type: 'button', class: 'btn btn--filled btn--sm reminder-add-btn', text: '添加提醒' });
 
     var listBox = h('div', { class: 'list reminder-list' });
@@ -1515,11 +1529,20 @@
 
     function statusLabel(raw) {
       if (raw === 'scheduled') return '待触发';
+      if (raw === 'paused') return '已暂停';
       if (raw === 'fired') return '已触发';
       if (raw === 'cancelled') return '已取消';
       if (raw === 'missed') return '已错过';
       if (raw === 'missed_no_permission') return '缺权限未送达';
       return String(raw || 'unknown');
+    }
+
+    function repeatLabel(raw) {
+      var v = String(raw || 'once').toLowerCase();
+      if (v === 'daily') return '每天';
+      if (v === 'weekdays') return '工作日';
+      if (v === 'weekly') return '每周';
+      return '单次';
     }
 
     function deliveryTone(mode, guaranteed) {
@@ -1600,7 +1623,7 @@
         }
         dueAtMs = Date.now() + Math.round(mins * 60000);
       }
-      var body = { title: title, dueAtMs: dueAtMs };
+      var body = { title: title, dueAtMs: dueAtMs, repeat: repeatSel.value || 'once' };
       var zoneId = detectZone();
       if (zoneId) body.zoneId = zoneId;
       addBtn.disabled = true;
@@ -1608,6 +1631,7 @@
         await api('/api/reminders', { method: 'POST', json: body });
         titleInp.value = '';
         dtInp.value = '';
+        repeatSel.value = 'once';
         showToast('已创建提醒');
         await fetchReminders();
       } catch (err) {
@@ -1615,6 +1639,28 @@
         statusEl.textContent = errorText(err);
       } finally {
         addBtn.disabled = false;
+      }
+    }
+
+    async function pauseReminder(id) {
+      try {
+        await api('/api/reminders/pause', { method: 'POST', json: { id: id } });
+        showToast('已暂停提醒');
+        await fetchReminders();
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      }
+    }
+
+    async function resumeReminder(id) {
+      try {
+        await api('/api/reminders/resume', { method: 'POST', json: { id: id } });
+        showToast('已恢复提醒');
+        await fetchReminders();
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
       }
     }
 
@@ -1656,12 +1702,23 @@
         var id = String(item.id || '');
         var rawStatus = String(item.status || 'unknown');
         var mode = String(item.delivery_mode || 'unscheduled');
+        var paused = item.paused === true || rawStatus === 'paused' || mode === 'paused';
+        var repeat = String(item.repeat || 'once').toLowerCase();
         var guaranteed = item.delivery_guaranteed === true;
         var dueText = item.due_local ? String(item.due_local) : (item.due_at_ms ? String(item.due_at_ms) : '—');
         var zoneText = String(item.zone_id || item.zone || '');
         var actions = h('div', { class: 'banner-actions' });
 
-        if (rawStatus === 'scheduled') {
+        if (rawStatus === 'scheduled' || rawStatus === 'paused') {
+          if (paused) {
+            var resumeBtn = h('button', { type: 'button', class: 'btn btn--tonal btn--sm reminder-resume-btn', text: '恢复' });
+            resumeBtn.addEventListener('click', function () { resumeReminder(id); });
+            actions.appendChild(resumeBtn);
+          } else {
+            var pauseBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm reminder-pause-btn', text: '暂停' });
+            pauseBtn.addEventListener('click', function () { pauseReminder(id); });
+            actions.appendChild(pauseBtn);
+          }
           var cancelBtn = h('button', { type: 'button', class: 'btn btn--danger btn--sm reminder-cancel-btn', text: '取消' });
           cancelBtn.addEventListener('click', function () { cancelReminder(id); });
           actions.appendChild(cancelBtn);
@@ -1682,8 +1739,18 @@
           actions.appendChild(customBtn);
         }
 
-        var badges = h('div', { class: 'banner-actions reminder-badges' }, [
-          h('span', { class: 'badge reminder-status-badge', text: statusLabel(rawStatus) }),
+        var badgeNodes = [
+          h('span', { class: 'badge reminder-status-badge', text: paused ? '已暂停' : statusLabel(rawStatus) }),
+          h('span', {
+            class: 'badge reminder-repeat-badge',
+            dataset: { repeat: repeat },
+            text: repeatLabel(repeat)
+          })
+        ];
+        if (paused) {
+          badgeNodes.push(h('span', { class: 'badge reminder-paused-badge', dataset: { tone: 'warn' }, text: '已暂停' }));
+        }
+        badgeNodes.push(
           h('span', {
             class: 'badge reminder-mode-badge',
             dataset: { tone: deliveryTone(mode, guaranteed) },
@@ -1693,7 +1760,8 @@
             class: 'badge reminder-guaranteed-badge',
             text: guaranteed ? '精确保障' : '非精确/未保障'
           })
-        ]);
+        );
+        var badges = h('div', { class: 'banner-actions reminder-badges' }, badgeNodes);
 
         listBox.appendChild(h('div', { class: 'memory-item reminder-item' }, [
           h('div', { class: 'memory-meta' }, [
@@ -1716,7 +1784,7 @@
     el.appendChild(h('div', { class: 'row-control' }, [
       readinessBox,
       h('div', { class: 'field' }, [historyLabel, reloadBtn]),
-      h('div', { class: 'field' }, [titleInp, minsInp, dtInp, addBtn]),
+      h('div', { class: 'field' }, [titleInp, minsInp, dtInp, repeatSel, addBtn]),
       listBox,
       statusEl
     ]));
@@ -1728,6 +1796,285 @@
         if (state.ready && !loadedOnce) {
           loadedOnce = true;
           fetchReminders();
+        }
+      }
+    });
+    return el;
+  }
+
+  /* ---------------- 专用面板：清单与计划 (/api/lists) ---------------- */
+  function renderListsManagerRow(row) {
+    var el = rowShell(row, 'row--block');
+    var personalBtn = h('button', { type: 'button', class: 'btn btn--filled btn--sm lists-store-personal', text: '个人清单' });
+    var planBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm lists-store-plan', text: '计划清单' });
+    var bucketSel = h('select', { class: 'input input--sm lists-bucket-select', 'aria-label': '清单分类' }, [
+      h('option', { value: '', text: '全部分类' }),
+      h('option', { value: 'todo', text: '待办 (todo)' }),
+      h('option', { value: 'shopping', text: '购物 (shopping)' }),
+      h('option', { value: 'notes', text: '笔记 (notes)' }),
+      h('option', { value: 'expenses', text: '记账 (expenses)' })
+    ]);
+    var summaryBox = h('div', { class: 'banner lists-summary', role: 'status' });
+    var searchInp = h('input', {
+      class: 'input input--sm lists-search-input', type: 'text', maxlength: '120',
+      placeholder: '搜索内容…', 'aria-label': '搜索清单'
+    });
+    var doneToggle = h('input', { class: 'lists-include-done-toggle', type: 'checkbox' });
+    doneToggle.checked = true;
+    var doneLabel = h('label', { class: 'lists-include-done-label' }, [
+      doneToggle,
+      h('span', { text: ' 显示已完成' })
+    ]);
+    var searchBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm lists-search-btn', text: '搜索' });
+    var reloadBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm lists-refresh-btn', text: '刷新' });
+    var mergeBtn = h('button', { type: 'button', class: 'btn btn--tonal btn--sm lists-merge-btn', text: '合并重复项' });
+
+    var addInp = h('input', {
+      class: 'input input--sm lists-add-input', type: 'text', maxlength: '240',
+      placeholder: '新增条目（1–240 字）', 'aria-label': '新增清单条目'
+    });
+    var amountInp = h('input', {
+      class: 'input input--sm lists-amount-input', type: 'text',
+      placeholder: '金额（如 12.50）', 'aria-label': '记账金额'
+    });
+    var addBtn = h('button', { type: 'button', class: 'btn btn--filled btn--sm lists-add-btn', text: '添加' });
+
+    var listBox = h('div', { class: 'list lists-items' });
+    var prevBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm lists-prev-btn', text: '上一页' });
+    var nextBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm lists-next-btn', text: '下一页' });
+    var pagerBox = h('div', { class: 'banner-actions lists-pager' }, [prevBtn, nextBtn]);
+    var statusEl = h('div', { class: 'action-result lists-status', role: 'status' });
+
+    var currentStore = 'personal';
+    var currentList = '';
+    var includeDone = true;
+    var queryText = '';
+    var offset = 0;
+    var summary = { total_count: 0, open_count: 0, done_count: 0, duplicate_group_count: 0 };
+    var items = [];
+    var matchedCount = 0;
+    var loadedOnce = false;
+
+    function paintStoreControls() {
+      var isPersonal = currentStore === 'personal';
+      personalBtn.className = 'btn btn--sm lists-store-personal ' + (isPersonal ? 'btn--filled' : 'btn--outlined');
+      planBtn.className = 'btn btn--sm lists-store-plan ' + (!isPersonal ? 'btn--filled' : 'btn--outlined');
+      bucketSel.disabled = !isPersonal;
+      bucketSel.hidden = !isPersonal;
+      var showAmount = isPersonal && currentList === 'expenses';
+      amountInp.disabled = !showAmount;
+      amountInp.hidden = !showAmount;
+    }
+
+    function paintSummary() {
+      summaryBox.textContent = '';
+      var total = Number(summary.total_count || 0);
+      var open = Number(summary.open_count || 0);
+      var done = Number(summary.done_count || 0);
+      var dups = Number(summary.duplicate_group_count || 0);
+      summaryBox.className = 'banner lists-summary' + (dups > 0 ? ' banner--warn' : '');
+      summaryBox.appendChild(h('div', { class: 'banner-body' }, [
+        h('b', { text: currentStore === 'plan' ? '计划清单汇总' : ('个人清单汇总' + (currentList ? ' · ' + currentList : '')) }),
+        h('span', { text: '总计 ' + String(total) + ' · 未完成 ' + String(open) + ' · 已完成 ' + String(done) + ' · 重复组 ' + String(dups) })
+      ]));
+    }
+
+    function paintPager() {
+      pagerBox.hidden = matchedCount <= 10 && offset === 0;
+      prevBtn.disabled = offset <= 0;
+      nextBtn.disabled = offset + 10 >= matchedCount;
+    }
+
+    function paintItems() {
+      listBox.textContent = '';
+      if (!items.length) {
+        listBox.appendChild(h('p', { class: 'list-empty', text: '暂无清单条目。' }));
+        paintPager();
+        return;
+      }
+      items.forEach(function (item) {
+        var id = String(item.id || '');
+        var done = item.done === true;
+        var bucket = String(item.list || (currentStore === 'plan' ? 'plan' : 'todo'));
+        var actions = h('div', { class: 'banner-actions' });
+        var toggleBtn = h('button', {
+          type: 'button',
+          class: 'btn btn--sm ' + (done ? 'btn--outlined lists-reopen-btn' : 'btn--tonal lists-complete-btn'),
+          text: done ? '重开' : '完成'
+        });
+        toggleBtn.addEventListener('click', function () {
+          mutateList(done ? 'reopen' : 'complete', { id: id }, done ? '已重开条目' : '已完成条目');
+        });
+        var removeBtn = h('button', { type: 'button', class: 'btn btn--danger btn--sm lists-remove-btn', text: '删除' });
+        removeBtn.addEventListener('click', function () {
+          mutateList('remove', { id: id }, '已删除条目');
+        });
+        actions.appendChild(toggleBtn);
+        actions.appendChild(removeBtn);
+
+        var badges = [
+          h('span', { class: 'badge lists-item-bucket', text: bucket }),
+          h('span', { class: 'badge lists-item-status', text: done ? '已完成' : '待办' })
+        ];
+        if (item.amount !== undefined && item.amount !== null && String(item.amount) !== '') {
+          badges.push(h('span', { class: 'badge lists-item-amount', text: '¥' + String(item.amount) }));
+        }
+
+        listBox.appendChild(h('div', { class: 'memory-item lists-item' }, [
+          h('div', { class: 'memory-meta' }, [
+            h('b', { class: 'lists-item-text', text: String(item.text || '') }),
+            actions
+          ]),
+          h('div', { class: 'banner-actions lists-item-badges' }, badges)
+        ]));
+      });
+      paintPager();
+    }
+
+    async function fetchLists() {
+      statusEl.dataset.tone = 'running';
+      statusEl.textContent = '正在加载清单…';
+      try {
+        var params = ['store=' + encodeURIComponent(currentStore), 'include_done=' + (includeDone ? 'true' : 'false')];
+        if (currentStore === 'personal' && currentList) params.push('list=' + encodeURIComponent(currentList));
+        if (queryText) params.push('query=' + encodeURIComponent(queryText));
+        if (offset > 0) params.push('offset=' + String(offset));
+        var res = await api('/api/lists?' + params.join('&'));
+        summary = res.summary && typeof res.summary === 'object'
+          ? res.summary
+          : { total_count: 0, open_count: 0, done_count: 0, duplicate_group_count: 0 };
+        items = Array.isArray(res.items) ? res.items : [];
+        matchedCount = typeof res.matched_count === 'number' ? res.matched_count : items.length;
+        paintSummary();
+        paintItems();
+        statusEl.dataset.tone = 'ok';
+        statusEl.textContent = '匹配 ' + String(matchedCount) + ' 条';
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '加载失败：' + errorText(err);
+      }
+    }
+
+    async function mutateList(action, extra, okMsg) {
+      var body = { store: currentStore, action: action };
+      if (currentStore === 'personal' && currentList) body.list = currentList;
+      if (extra) {
+        for (var k in extra) {
+          if (Object.prototype.hasOwnProperty.call(extra, k)) body[k] = extra[k];
+        }
+      }
+      try {
+        var res = await api('/api/lists', { method: 'POST', json: body });
+        if (action === 'merge_duplicates') {
+          var merged = Number(res.merged_count || 0);
+          showToast('已合并 ' + String(merged) + ' 条重复项');
+        } else {
+          showToast(okMsg);
+        }
+        await fetchLists();
+        return true;
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+        return false;
+      }
+    }
+
+    async function addItem() {
+      var text = addInp.value.trim();
+      if (!text || text.length > 240) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '条目内容须为 1 至 240 字';
+        return;
+      }
+      var extra = { text: text };
+      if (currentStore === 'personal' && currentList === 'expenses') {
+        var amt = amountInp.value.trim();
+        if (!/^[0-9]{1,8}(\.[0-9]{1,2})?$/.test(amt) || !(Number(amt) > 0)) {
+          statusEl.dataset.tone = 'bad';
+          statusEl.textContent = '请输入正数金额，最多两位小数';
+          return;
+        }
+        extra.amount = amt;
+      }
+      addBtn.disabled = true;
+      try {
+        var ok = await mutateList('add', extra, '已添加条目');
+        if (ok) {
+          addInp.value = '';
+          amountInp.value = '';
+        }
+      } finally {
+        addBtn.disabled = false;
+      }
+    }
+
+    personalBtn.addEventListener('click', function () {
+      if (currentStore === 'personal') return;
+      currentStore = 'personal';
+      offset = 0;
+      paintStoreControls();
+      fetchLists();
+    });
+    planBtn.addEventListener('click', function () {
+      if (currentStore === 'plan') return;
+      currentStore = 'plan';
+      currentList = '';
+      bucketSel.value = '';
+      offset = 0;
+      paintStoreControls();
+      fetchLists();
+    });
+    bucketSel.addEventListener('change', function () {
+      currentList = bucketSel.value || '';
+      offset = 0;
+      paintStoreControls();
+      fetchLists();
+    });
+    doneToggle.addEventListener('change', function () {
+      includeDone = !!doneToggle.checked;
+      offset = 0;
+      fetchLists();
+    });
+    searchBtn.addEventListener('click', function () {
+      queryText = searchInp.value.trim();
+      offset = 0;
+      fetchLists();
+    });
+    reloadBtn.addEventListener('click', fetchLists);
+    mergeBtn.addEventListener('click', function () {
+      mutateList('merge_duplicates', null, '已合并重复项');
+    });
+    addBtn.addEventListener('click', addItem);
+    prevBtn.addEventListener('click', function () {
+      offset = Math.max(0, offset - 10);
+      fetchLists();
+    });
+    nextBtn.addEventListener('click', function () {
+      if (offset + 10 < matchedCount) {
+        offset += 10;
+        fetchLists();
+      }
+    });
+
+    el.appendChild(h('div', { class: 'row-control' }, [
+      h('div', { class: 'banner-actions' }, [personalBtn, planBtn, bucketSel]),
+      summaryBox,
+      h('div', { class: 'field' }, [searchInp, doneLabel, searchBtn, reloadBtn, mergeBtn]),
+      h('div', { class: 'field' }, [addInp, amountInp, addBtn]),
+      listBox,
+      pagerBox,
+      statusEl
+    ]));
+
+    paintStoreControls();
+    paintSummary();
+    paintItems();
+    registry.push({
+      sync: function () {
+        if (state.ready && !loadedOnce) {
+          loadedOnce = true;
+          fetchLists();
         }
       }
     });
@@ -2482,7 +2829,11 @@
         ]
       }, {
         title: '提醒管理', rows: [
-          { id: 'reminderManager', type: 'reminderManager', label: '提醒列表与调度 (/api/reminders)', hint: '查看权限就绪与待对账计数，快速新建、取消或延后提醒', kw: 'reminder 提醒 闹钟 稍后 snooze cancel' }
+          { id: 'reminderManager', type: 'reminderManager', label: '提醒列表与调度 (/api/reminders)', hint: '查看权限就绪与待对账计数，快速新建、暂停/恢复、取消或延后提醒', kw: 'reminder 提醒 闹钟 重复 暂停 恢复 稍后 snooze cancel pause resume repeat' }
+        ]
+      }, {
+        title: '清单与计划', rows: [
+          { id: 'listsManager', type: 'listsManager', label: '清单与计划管理 (/api/lists)', hint: '切换个人清单与计划账本，搜索、新增、完成/重开、删除及合并重复项', kw: 'lists checklist todo shopping notes expenses plan 清单 计划 待办 购物 笔记 记账 去重 merge_duplicates' }
         ]
       }, {
         title: '工作区脚本管理', rows: [
@@ -2724,6 +3075,7 @@
       case 'toolRules': el = renderToolRulesRow(row); break;
       case 'memoryManager': el = renderMemoryManagerRow(row); break;
       case 'reminderManager': el = renderReminderManagerRow(row); break;
+      case 'listsManager': el = renderListsManagerRow(row); break;
       case 'modelReviewManager': el = renderModelReviewManagerRow(row); break;
       case 'scriptsManager': el = renderScriptsManagerRow(row); break;
       case 'imagePush': el = renderImagePushRow(row); break;

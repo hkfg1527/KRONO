@@ -150,8 +150,7 @@ fun ThoughtPill(
         Row(
             modifier = Modifier
                 .clip(pillShape)
-                .background(Wear.Palette.SurfaceAlt)
-                .border(1.dp, Wear.Palette.Border, pillShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .height(pillHeight)
                 .clickable { onToggle() }
                 .animateContentSize(motionSpec(animate, Wear.Motion.scaleSafe()))
@@ -203,8 +202,7 @@ fun ThoughtPill(
                     .padding(top = Wear.Space.Xs)
                     .heightIn(max = ThoughtBodyMaxHeight)
                     .clip(RoundedCornerShape(Wear.Radius.Control))
-                    .background(Wear.Palette.SurfaceAlt)
-                    .border(1.dp, Wear.Palette.Border, RoundedCornerShape(Wear.Radius.Control))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .padding(Wear.Space.Md)
                     .verticalScroll(bodyScroll)
             ) {
@@ -357,8 +355,7 @@ fun SpringColoredToolPill(
                     .fillMaxWidth()
                     .padding(top = Wear.Space.Xs)
                     .clip(shape)
-                    .background(Wear.Palette.SurfaceAlt)
-                    .border(1.dp, tagColor.copy(alpha = 0.3f), shape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .padding(Wear.Space.Md)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(Wear.Space.Xs)) {
@@ -492,7 +489,7 @@ fun UserChatBubble(
 @Composable
 fun AgentSquareBlurBox(
     modifier: Modifier = Modifier,
-    borderColor: Color = Wear.Palette.Border,
+    borderColor: Color = Color.Unspecified,
     groupedWithPrevious: Boolean = false,
     groupedWithNext: Boolean = false,
     approvalVisualState: ApprovalVisualState = ApprovalVisualState.NONE,
@@ -508,10 +505,15 @@ fun AgentSquareBlurBox(
         bottomStart = if (groupedWithNext) seam else cardRadius,
         bottomEnd = if (groupedWithNext) seam else cardRadius
     )
+    val resolvedBorderColor = if (borderColor == Color.Unspecified) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+    } else {
+        borderColor
+    }
     val approvalBorder = if (approvalVisualState == ApprovalVisualState.NONE) {
         null
     } else {
-        BorderStroke(1.dp, borderColor)
+        BorderStroke(1.dp, resolvedBorderColor)
     }
     val containerColor = lerp(
         MaterialTheme.colorScheme.surfaceContainer,

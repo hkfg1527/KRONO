@@ -131,6 +131,7 @@ internal fun localTaskEvidenceLabel(evidence: LocalTaskEvidence): Int = when (ev
 @Composable
 internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
     val context = LocalContext.current
+    val isZh = isChineseLocale(context)
     val dependencies = remember(context) { RuntimeDependencies.from(context) }
     val controller = remember(dependencies) { dependencies.runtime }
     val nativeOwner = dependencies.nativeRuntimeOwner()
@@ -172,6 +173,25 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
                     val saved = dependencies.taskCheckpoints.load(sessionId)
                     savedRunReceipts(sessionId, saved, dependencies.auditLogStore)
                 }.getOrElse { SavedRunReceipts(failed = true) }
+            }
+        }
+    }
+    val completedToolResults = task?.agentState?.completedToolResults.orEmpty()
+    val savedReceiptRows = receipts?.rows.orEmpty()
+    var invocationEvidence by remember(sessionId) {
+        mutableStateOf<Pair<List<InvocationEvidenceRow>, InvocationEvidenceSummary>?>(null)
+    }
+    LaunchedEffect(isCurrent, history, completedToolResults, savedReceiptRows) {
+        if (!isCurrent) {
+            invocationEvidence = emptyList<InvocationEvidenceRow>() to InvocationEvidenceSummary()
+        } else {
+            invocationEvidence = withContext(Dispatchers.Default) {
+                val rows = buildInvocationEvidenceRows(
+                    history = history.orEmpty(),
+                    completedToolResults = completedToolResults,
+                    savedReceipts = savedReceiptRows,
+                )
+                rows to summarizeInvocationEvidence(rows)
             }
         }
     }
@@ -223,6 +243,33 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
                 Button(modifier = Modifier.fillMaxWidth(), onClick = {
                     nativeOwner.stopFromLocalDetails(sessionId, snapshot.tasks[sessionId]?.terminalOrder ?: 0L)
                 }) { Text(stringResource(R.string.settings_task_stop)) }
+            }
+            item(key = "invocation-evidence-header") {
+                ListHeader {
+                    Text(if (isZh) "调用证据" else "Invocation evidence")
+                }
+            }
+            val evidenceState = invocationEvidence
+            if (evidenceState == null) {
+                item(key = "invocation-evidence-loading") {
+                    LocalTaskInfoCard(stringResource(R.string.settings_task_checking_history))
+                }
+            } else {
+                val (allRows, summary) = evidenceState
+                val displayRows = if (showReceipts) {
+                    allRows.filterNot { it.source == InvocationEvidenceSource.SAVED_RECEIPT }
+                } else {
+                    allRows
+                }
+                item(key = "invocation-evidence-summary") {
+                    InvocationEvidenceSummaryCard(summary = summary)
+                }
+                items(count = displayRows.size, key = { "invocation-evidence-$it" }) { index ->
+                    InvocationEvidenceCard(
+                        row = displayRows[index],
+                        ordinal = displayRows.size - index,
+                    )
+                }
             }
         }
         if (projection.isCurrentSession) {

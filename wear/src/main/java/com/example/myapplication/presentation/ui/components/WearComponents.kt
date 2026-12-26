@@ -2,7 +2,6 @@ package com.example.myapplication.presentation.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +18,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.wear.compose.material3.MaterialTheme
 import com.example.myapplication.presentation.ui.theme.Wear
 
 /** 语义色调，供 [WearBadge] 与 [WearBanner] 使用。 */
@@ -75,11 +75,15 @@ fun WearBadge(
     }
 }
 
-/** 单条提示条：底 + 描边 + 按 [Tone] 上色的说明文字，最多两行。 */
+/** 单条提示条：纯色容器 + 按 [Tone] 上色的说明文字，最多两行。 */
 @Composable
 fun WearBanner(text: String, tone: Tone, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(Wear.Radius.Control)
-    val container = if (tone == Tone.DANGER) Wear.Palette.DangerSurface else Wear.Palette.Surface
+    val container = if (tone == Tone.DANGER) {
+        Wear.Palette.DangerSurface
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
     val content = when (tone) {
         Tone.ACCENT -> Wear.Accent
         Tone.DANGER -> Wear.Palette.Danger
@@ -91,7 +95,6 @@ fun WearBanner(text: String, tone: Tone, modifier: Modifier = Modifier) {
             .fillMaxWidth()
             .clip(shape)
             .background(container)
-            .border(1.dp, Wear.Palette.Border, shape)
             .padding(horizontal = Wear.Space.Md, vertical = Wear.Space.Sm),
     ) {
         BasicText(
@@ -111,6 +114,6 @@ fun WearDivider(modifier: Modifier = Modifier) {
             .fillMaxWidth()
             .padding(horizontal = Wear.Space.Sm)
             .height(1.dp)
-            .background(Wear.Palette.Border),
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)),
     )
 }
