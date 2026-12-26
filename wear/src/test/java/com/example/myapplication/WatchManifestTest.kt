@@ -25,7 +25,12 @@ class WatchManifestTest {
         assertEquals("false", reminder.getAttribute("android:exported"))
         val actions = reminder.getElementsByTagName("action")
         assertEquals(
-            setOf("android.intent.action.BOOT_COMPLETED", "android.intent.action.TIME_SET", "android.intent.action.TIMEZONE_CHANGED"),
+            setOf(
+                "android.intent.action.BOOT_COMPLETED",
+                "android.intent.action.TIME_SET",
+                "android.intent.action.TIMEZONE_CHANGED",
+                "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED",
+            ),
             (0 until actions.length).map { (actions.item(it) as Element).getAttribute("android:name") }.toSet()
         )
     }
