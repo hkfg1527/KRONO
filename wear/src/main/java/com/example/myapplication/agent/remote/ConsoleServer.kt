@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import fi.iki.elonen.NanoHTTPD
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -181,44 +182,34 @@ class ConsoleServer(
         val declared = headers["content-length"]?.trim()?.toLongOrNull() ?: -1L
         val chunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
         val hasBody = method == "POST" || method == "PUT" || method == "PATCH"
-        if (declared > maxBodyBytes) {
-            tooLarge = true
-        } else if (hasBody && (chunked || declared < 0)) {
+        if (hasBody && (chunked || declared < 0)) {
             // 没有 Content-Length（或用了 chunked）：NanoHTTPD 会先把整段 body 物化成字符串再交给我们，
             // 64K 闸门根本来不及生效 —— 而且这一步发生在 token 校验之前，局域网里任何未鉴权主机
             // 都能让手表把任意大的 body 读进内存。这类请求直接拒掉，不做"先收再判"。
             return errorResponse(411, "length_required")
-        } else if (hasBody) {
-            val files = HashMap<String, String>()
-            val restoreHeaders = forceUtf8Charset(session)
-            try {
-                session.parseBody(files)
-            } catch (e: NanoHTTPD.ResponseException) {
-                if (e.status?.requestStatus != 413) return errorResponse(400, "bad_request")
-                tooLarge = true
-            } catch (_: IOException) {
-                return errorResponse(400, "bad_request")
-            } finally {
-                restoreHeaders()
-            }
-            // NanoHTTPD 的 postData 是**正文文本**（只有 PUT 才落临时文件并给路径，而上游
-            // parseBody 的 saveTmpFile 分支我们不接受）。曾经这里把正文当路径去 File(raw).isFile
-            // 读一遍再 delete —— 于是任何无令牌客户端只要 POST 一个真实路径，就能让服务端
-            // 把该文件读进内存并删除：未鉴权任意文件删除，且发生在鉴权之前。
-            val raw = files["postData"]
-            if (raw != null) {
-                val bytes = raw.toByteArray(StandardCharsets.UTF_8)
-                if (bytes.size > maxBodyBytes) {
-                    tooLarge = true
-                } else {
-                    bodyBytes = bytes.size
-                    body = raw
-                }
-            }
         }
 
         // 对端 IP 只用于失败限流分桶，不写进任何响应
         val client = runCatching { session.remoteIpAddress }.getOrNull().orEmpty()
+        // 鉴权先于正文读取：未鉴权请求即使声明了合法的 2 MiB Content-Length 也不读流、不分配正文缓冲。
+        val preflight = ConsoleRequest(method, uri, query, headers, body = null, bodyBytes = 0, bodyTooLarge = false, client = client)
+        api.authorizeApi(preflight)?.let { return it }
+
+        val normalizedPath = uri.trim().substringBefore('?').trimEnd('/').ifEmpty { "/" }
+        val isApiPath = normalizedPath == "/api" || normalizedPath.startsWith("/api/")
+        if (declared > maxBodyBytes) {
+            tooLarge = true
+        } else if (hasBody && isApiPath && declared > 0L) {
+            val input = session.inputStream ?: return errorResponse(400, "bad_request")
+            val readResult = try {
+                readBoundedBody(input, declared, maxBodyBytes)
+            } catch (_: IOException) {
+                return errorResponse(400, "bad_request")
+            } ?: return errorResponse(400, "bad_request")
+            body = readResult.body
+            bodyBytes = readResult.bodyBytes
+        }
+
         val response = api.handle(ConsoleRequest(method, uri, query, headers, body, bodyBytes, tooLarge, client))
         return if (response.isStream) registerSse(response) else response
     }
@@ -251,24 +242,6 @@ class ConsoleServer(
             return errorResponse(429, "too_many_streams")
         }
         return ConsoleResponse.stream(response.status, response.contentType, tracked)
-    }
-
-    /**
-     * NanoHTTPD 按 Content-Type 里的 charset 解 body，缺省 US-ASCII —— 中文会被换成 U+FFFD 再落库，不可逆。
-     * 提交前补 charset=utf-8，解析完立刻还原，避免下游读到的请求头被改动。
-     */
-    private fun forceUtf8Charset(session: NanoHTTPD.IHTTPSession): () -> Unit {
-        val headers = runCatching { session.headers }.getOrNull() ?: return {}
-        val original = headers["content-type"] ?: return {}
-        val patched = ConsoleCharset.withUtf8(original) ?: return {}
-        if (patched == original) return {}
-        val mutable = headers as? MutableMap<String, String> ?: return {}
-        return try {
-            mutable["content-type"] = patched
-            { mutable["content-type"] = original }
-        } catch (_: RuntimeException) {
-            {}
-        }
     }
 
     private fun errorResponse(status: Int, error: String): ConsoleResponse =
@@ -396,6 +369,30 @@ class ConsoleServer(
 
         /** SSE 实时流最大并发连接数，避免长连接耗尽 worker 线程池。 */
         const val MAX_SSE_CLIENTS = 4
+
+        private const val BODY_READ_CHUNK_BYTES = 8 * 1024
+
+        internal data class BodyReadResult(val body: String?, val bodyBytes: Int)
+
+        /** 按声明长度直接从流分块读入 UTF-8 正文，避免 NanoHTTPD 落盘/mmap 及解码后再转 byte[] 的双份副本。 */
+        internal fun readBoundedBody(input: InputStream, declaredBytes: Long, maxBodyBytes: Int): BodyReadResult? {
+            if (declaredBytes <= 0L) return BodyReadResult(null, 0)
+            if (declaredBytes > maxBodyBytes.toLong()) return null
+            val target = declaredBytes.toInt()
+            val initial = minOf(target, BODY_READ_CHUNK_BYTES)
+            val out = ByteArrayOutputStream(initial)
+            val chunk = ByteArray(initial)
+            var total = 0
+            while (total < target) {
+                val toRead = minOf(chunk.size, target - total)
+                val read = input.read(chunk, 0, toRead)
+                if (read <= 0) return null
+                total += read
+                if (total > maxBodyBytes) return null
+                out.write(chunk, 0, read)
+            }
+            return BodyReadResult(out.toString(StandardCharsets.UTF_8.name()), total)
+        }
 
         /** 对 /api/chat/draft-image 放开至 2MB，其它路由保持 64KB 闸门。 */
         internal fun maxBodyBytesFor(path: String): Int {

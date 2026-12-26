@@ -1003,4 +1003,80 @@ class ReminderStoreTest {
         assertEquals("daily", current.getString("repeat"))
         assertEquals(1, current.getInt("revision"))
     }
+
+    @Test
+    fun rescheduleAllAdvancesOverdueRecurringRemindersAndMarksOnceMissed() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("test_reminders_reschedule_recurring", Context.MODE_PRIVATE).apply {
+            edit().clear().commit()
+        }
+        val t0 = Instant.parse("2026-12-25T08:00:00Z").toEpochMilli() // Friday
+        val dueFri = Instant.parse("2026-12-25T09:00:00Z").toEpochMilli()
+        val now = AtomicLong(t0)
+        val scheduler = RecordingScheduler(ScheduleOutcome.EXACT)
+        val notifier = RecordingNotifier()
+        val store = ReminderStore(prefs, scheduler, notifier, { true }, now::get)
+
+        val dailyId = store.add("每日喝水", dueFri, zoneId = "UTC", repeat = "daily").getString("id")
+        val weekdaysId = store.add("工作日站会", dueFri, zoneId = "UTC", repeat = "weekdays").getString("id")
+        val onceId = store.add("一次性提醒", dueFri, zoneId = "UTC", repeat = "once").getString("id")
+
+        // Jump past Friday into Saturday afternoon
+        now.set(Instant.parse("2026-12-26T15:00:00Z").toEpochMilli())
+        scheduler.scheduled.clear()
+        val rearmed = store.rescheduleAll()
+        assertEquals(2, rearmed)
+
+        val items = store.list(includeHistory = true).getJSONArray("items")
+            .let { arr -> (0 until arr.length()).map { arr.getJSONObject(it) } }
+            .associateBy { it.getString("id") }
+
+        val daily = items.getValue(dailyId)
+        assertEquals("scheduled", daily.getString("status"))
+        assertEquals(2, daily.getInt("revision"))
+        assertEquals(Instant.parse("2026-12-27T09:00:00Z").toEpochMilli(), daily.getLong("due_at_ms"))
+        assertEquals("exact", daily.getString("delivery_mode"))
+
+        val weekdays = items.getValue(weekdaysId)
+        assertEquals("scheduled", weekdays.getString("status"))
+        assertEquals(2, weekdays.getInt("revision"))
+        assertEquals(Instant.parse("2026-12-28T09:00:00Z").toEpochMilli(), weekdays.getLong("due_at_ms"))
+
+        val once = items.getValue(onceId)
+        assertEquals("missed", once.getString("status"))
+        assertFalse(once.getBoolean("delivery_guaranteed"))
+        assertEquals(setOf(dailyId, weekdaysId), scheduler.scheduled.map { it.id }.toSet())
+    }
+
+    @Test
+    fun onTriggerAvoidsFullTableReconciliationScans() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("test_reminders_no_scan", Context.MODE_PRIVATE).apply {
+            edit().clear().commit()
+        }
+        val base = SharedPreferencesReminderLedger(prefs)
+        var listCalls = 0
+        val countingLedger = object : ReminderLedger {
+            override fun <T> transaction(block: (MutableList<ReminderRecord>) -> T): T = base.transaction(block)
+            override fun recordReconciliation(marker: ReminderReconciliation) = base.recordReconciliation(marker)
+            override fun reserveReconciliation(marker: ReminderReconciliation) = base.reserveReconciliation(marker)
+            override fun updateReconciliation(marker: ReminderReconciliation) = base.updateReconciliation(marker)
+            override fun removeReconciliation(operationKey: String) = base.removeReconciliation(operationKey)
+            override fun findReconciliation(operationKey: String) = base.listReconciliations().firstOrNull { it.operationKey == operationKey }
+            override fun hasReconciliation(operationKey: String) = base.hasReconciliation(operationKey)
+            override fun hasReconciliationForReminder(reminderId: String) = base.hasReconciliationForReminder(reminderId)
+            override fun hasOtherReconciliationForReminder(reminderId: String, excludedOperationKey: String) =
+                base.hasOtherReconciliationForReminder(reminderId, excludedOperationKey)
+            override fun listReconciliations(): List<ReminderReconciliation> {
+                listCalls++
+                return base.listReconciliations()
+            }
+        }
+        val now = AtomicLong(100L)
+        val store = ReminderStore(prefs, RecordingScheduler(), RecordingNotifier(), { true }, now::get, countingLedger)
+        val id = store.add("测试提醒", 200L, zoneId = "UTC").getString("id")
+        now.set(200L)
+        assertTrue(store.onTrigger(id, revision = 1))
+        assertEquals("onTrigger must use targeted marker lookups instead of listReconciliations()", 0, listCalls)
+    }
 }

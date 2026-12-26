@@ -83,6 +83,11 @@ class ChatViewModel(
     ) else null
     private val controller: RuntimeController = runtime ?: checkNotNull(legacyRuntime)
     private val remoteCommands = if (controller.requiresAsyncCommands) RuntimeCommandQueue(workScope, uptimeMs) else null
+    private val asyncStandardStart = ioDispatcher !== Dispatchers.Unconfined
+    private val standardStartLock = Any()
+    private val standardStartInFlight = mutableMapOf<String, Long>()
+    private val standardStopSeq = mutableMapOf<String, Long>()
+    private var standardStartSeq = 0L
     private var lastObservedSnapshot: AgentRuntimeSnapshot? = null
     private val draftVault = SessionDraftVault.forOwner(controller)
     private val historyRequests = HistoryDrawerRequests()
@@ -399,8 +404,13 @@ class ChatViewModel(
     fun triggerAgent(prompt: String, imageDataUrls: List<String> = emptyList()): Boolean =
         submitPrompt(prompt, imageDataUrls) {}
 
-    private fun submitPrompt(prompt: String, imageDataUrls: List<String>, targetSession: String? = null,
-        accepted: () -> Unit): Boolean {
+    private fun submitPrompt(
+        prompt: String,
+        imageDataUrls: List<String>,
+        targetSession: String? = null,
+        onRejected: () -> Unit = {},
+        accepted: () -> Unit,
+    ): Boolean {
         if (controller.state.value.historyReadOnly) {
             showNotice(R.string.ui_history_read_only, isError = false)
             return false
@@ -414,6 +424,7 @@ class ChatViewModel(
         fun receive(started: Boolean) {
             if (started) accepted()
             else {
+                onRejected()
                 val busy = controller.state.value.tasks[activeId]?.isExecuting == true
                 showNotice(when {
                     controller.state.value.historyReadOnly -> R.string.ui_history_read_only
@@ -426,6 +437,48 @@ class ChatViewModel(
         if (remoteCommands != null) {
             return runtimeCommand("send:$activeId",
                 { controller.startTask(activeId, prompt, imageDataUrls) }, reply = ::receive)
+        }
+        if (asyncStandardStart) {
+            val startGen = synchronized(standardStartLock) {
+                if (activeId in standardStartInFlight) return@synchronized null
+                val gen = ++standardStartSeq
+                standardStartInFlight[activeId] = gen
+                gen
+            }
+            if (startGen == null) {
+                showNotice(R.string.ui_send_busy, isError = false)
+                return false
+            }
+            fun isSupersededByStop(): Boolean = synchronized(standardStartLock) {
+                (standardStopSeq[activeId] ?: 0L) > startGen
+            }
+            workScope.launch {
+                var superseded = false
+                val started = try {
+                    withContext(ioDispatcher) {
+                        if (isSupersededByStop()) {
+                            superseded = true
+                            return@withContext false
+                        }
+                        val ok = controller.startTask(activeId, prompt, imageDataUrls)
+                        if (ok && isSupersededByStop()) {
+                            superseded = true
+                            controller.stopTask(activeId)
+                            return@withContext false
+                        }
+                        ok
+                    }
+                } finally {
+                    synchronized(standardStartLock) {
+                        if (standardStartInFlight[activeId] == startGen) {
+                            standardStartInFlight.remove(activeId)
+                        }
+                    }
+                }
+                refreshLegacyProjection()
+                if (superseded) onRejected() else receive(started)
+            }
+            return true
         }
         val started = controller.startTask(activeId, prompt, imageDataUrls)
         refreshLegacyProjection()
@@ -485,6 +538,11 @@ class ChatViewModel(
     }
 
     private fun requestStop(id: String) {
+        if (remoteCommands == null && asyncStandardStart) {
+            synchronized(standardStartLock) {
+                standardStopSeq[id] = ++standardStartSeq
+            }
+        }
         val approval = controller.state.value.tasks[id]?.pendingApproval?.requestId
         val supersedes = setOf("send:$id") + listOfNotNull(approval?.let { "approval:$it" })
         runtimeCommand("stop:$id", { controller.stopTask(id) }, urgentSupersedes = supersedes)
@@ -993,11 +1051,16 @@ class ChatViewModel(
         }
         val candidate = prompt!!
         if (!draftVault.claimExternal(candidate.seq)) return false
-        val queued = submitPrompt(candidate.text.trim(), emptyList()) {
-            if (remoteCommands != null) onAsyncConsumed(candidate.seq)
+        val asyncSubmit = remoteCommands != null || asyncStandardStart
+        val queued = submitPrompt(
+            prompt = candidate.text.trim(),
+            imageDataUrls = emptyList(),
+            onRejected = { if (asyncSubmit) draftVault.releaseUnsent(candidate.seq) },
+        ) {
+            if (asyncSubmit) onAsyncConsumed(candidate.seq)
         }
         if (!queued) draftVault.releaseUnsent(candidate.seq)
-        return queued && remoteCommands == null
+        return queued && !asyncSubmit
     }
 
     companion object {

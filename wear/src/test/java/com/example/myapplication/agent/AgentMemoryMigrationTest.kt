@@ -178,4 +178,33 @@ class AgentMemoryMigrationTest {
         open().clearLongTermMemory()
         assertFalse(store.contains("memory_entries_json"))
     }
+
+    @Test
+    fun bloatedLegacyNotesAndStructuredEntriesAreBoundedOnDecodeAndPersisted() {
+        val manyLegacy = (1..300).joinToString("\n") { "旧条目 $it" }
+        store.edit().putString("long_term_notes", manyLegacy).commit()
+
+        val loaded = open().listEntries()
+        assertEquals(AgentMemory.MAX_LEGACY_ENTRIES, loaded.size)
+        assertFalse("迁移后应移除膨胀的 legacy 键", store.contains("long_term_notes"))
+        assertEquals(AgentMemory.MAX_LEGACY_ENTRIES, open().listEntries().size)
+
+        // Oversized single line and oversized structured v1 payload stay strictly within total byte budget.
+        val hugeLine = "长".repeat(AgentMemory.MAX_LEGACY_TOTAL_BYTES)
+        val entriesJson = (0 until 80).joinToString(",") { i ->
+            """{"id":"e$i","content":"${"汉".repeat(400)}-$i"}"""
+        }
+        store.edit()
+            .putString("memory_entries_json", """{"version":1,"entries":[{"id":"huge","content":"$hugeLine"},$entriesJson]}""")
+            .commit()
+
+        val bounded = open().listEntries()
+        val totalUtf8Bytes = bounded.sumOf { it.content.toByteArray(Charsets.UTF_8).size }
+        assertTrue("解码结果必须非空（跳过单条超限保留后续小条）", bounded.isNotEmpty())
+        assertTrue("解码条数不得超过 MAX_LEGACY_ENTRIES", bounded.size <= AgentMemory.MAX_LEGACY_ENTRIES)
+        assertTrue("解码总字节不得超过 MAX_LEGACY_TOTAL_BYTES: $totalUtf8Bytes", totalUtf8Bytes <= AgentMemory.MAX_LEGACY_TOTAL_BYTES)
+        assertFalse("巨型单条必须被丢弃", bounded.any { it.id == "huge" })
+        // Persisted payload is now bounded too, so subsequent reads do not re-parse bloat.
+        assertEquals(bounded, open().listEntries())
+    }
 }

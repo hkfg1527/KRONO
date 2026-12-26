@@ -88,6 +88,7 @@
   var dom = {};
   var registry = [];
   var disposePage = null;
+  var resumeTaskSync = null;
   var taskAutoRefresh = true;
   var dirty = {};
   var dirtyTimer = 0;
@@ -263,8 +264,13 @@
       body = JSON.stringify(opts.json);
     }
     var controller = opts.controller || (typeof AbortController === 'function' ? new AbortController() : null);
-    var timer = controller ? setTimeout(function () { controller.abort(); }, opts.timeout || 9000) : 0;
+    var timedOut = false;
+    var timer = controller ? setTimeout(function () {
+      timedOut = true;
+      controller.abort();
+    }, opts.timeout || 9000) : 0;
     var res;
+    var raw = '';
     try {
       res = await fetch(path, {
         method: opts.method || 'GET',
@@ -274,14 +280,19 @@
         credentials: 'same-origin',
         signal: controller ? controller.signal : undefined
       });
+      try {
+        raw = await res.text();
+      } catch (e2) {
+        if (timedOut || (e2 && e2.name === 'AbortError') || (controller && controller.signal && controller.signal.aborted)) {
+          throw e2;
+        }
+        raw = '';
+      }
     } catch (e) {
+      throw ApiError('network', (timedOut || (e && e.name === 'AbortError')) ? '请求超时，服务无响应' : '无法连接控制台服务');
+    } finally {
       clearTimeout(timer);
-      throw ApiError('network', e && e.name === 'AbortError' ? '请求超时，服务无响应' : '无法连接控制台服务');
     }
-    clearTimeout(timer);
-
-    var raw = '';
-    try { raw = await res.text(); } catch (e2) { raw = ''; }
     var data = null;
     if (raw) { try { data = JSON.parse(raw); } catch (e3) { data = null; } }
 
@@ -3476,6 +3487,7 @@
     var streamDeadline = 0;
     var streamRevision = 0;
     var sseUnsupported = false;
+    var authFailed = false;
     var controlBusy = false;
     var reqSeq = 0;
     var board = h('section', { class: 'task-workbench', 'aria-label': '任务工作台', 'aria-busy': 'false' });
@@ -3707,6 +3719,7 @@
       var approvals = data.filter(function (task) { return task && task.waitingApproval === true; }).length;
       active = running + approvals > 0;
       failed = false;
+      authFailed = false;
       totalValue.textContent = String(taskCount(payload.total));
       runningValue.textContent = String(running);
       approvalValue.textContent = String(approvals);
@@ -3774,6 +3787,20 @@
       stop();
       failed = true;
       paintSummary(null, ApiError('network', '网络已断开'));
+    }
+
+    function restartUpdates(allowAuthRecovery) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (authFailed && !allowAuthRecovery) return;
+      failed = false;
+      if (allowAuthRecovery) authFailed = false;
+      if (document.hidden || !board.isConnected || streamController || request) return;
+      clearTimeout(timer);
+      resumeUpdates();
+    }
+
+    function onOnline() {
+      restartUpdates(false);
     }
 
     function resumeUpdates() {
@@ -3851,6 +3878,7 @@
         if (res && (res.status === 401 || res.status === 403)) {
           stop();
           failed = true;
+          authFailed = true;
           if (res.status === 403) {
             paintSummary(null, ApiError('forbidden', '请求来源被拒绝', { status: 403 }));
             return;
@@ -3923,8 +3951,10 @@
         if (taskAutoRefresh && !sseUnsupported && !streamController) startStream();
       } catch (err) {
         if (request !== current || !board.isConnected) return;
-        if (err.kind === 'unauthorized' || err.kind === 'forbidden') stopStream();
-        else if (revision !== streamRevision) return;
+        if (err.kind === 'unauthorized' || err.kind === 'forbidden') {
+          authFailed = true;
+          stopStream();
+        } else if (revision !== streamRevision) return;
         failed = true;
         paintSummary(null, err);
         if (!loaded) paintList();
@@ -3955,13 +3985,17 @@
     window.addEventListener('pagehide', onPageHide);
     window.addEventListener('pageshow', onPageShow);
     window.addEventListener('offline', offline);
+    window.addEventListener('online', onOnline);
+    resumeTaskSync = function () { restartUpdates(true); };
     disposePage = function () {
       stop();
+      resumeTaskSync = null;
       evidenceController.dispose();
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
       window.removeEventListener('offline', offline);
+      window.removeEventListener('online', onOnline);
     };
     refreshButton.addEventListener('click', refresh);
     board.appendChild(h('div', { class: 'task-workbench-head' }, [
@@ -4861,8 +4895,10 @@
     state.tokenStatus = 'ok';
     applyAccentPreset();
     setStatus('ok');
-    if (opts.keepPage && state.rendered) syncAll();
-    else renderPage();
+    if (opts.keepPage && state.rendered) {
+      syncAll();
+      if (state.page === 'tasks' && resumeTaskSync) resumeTaskSync();
+    } else renderPage();
 
     try {
       state.ping = await api('/api/ping', { timeout: 6000 });

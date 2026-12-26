@@ -391,6 +391,10 @@ internal class RuntimeWorkerClient(
             } catch (failure: RuntimeResultUnknown) {
                 rememberUnresolved(token)
                 throw RuntimeResultUnknown(failure, token.requestId)
+            } catch (interrupted: InterruptedException) {
+                rememberUnresolved(token)
+                Thread.currentThread().interrupt()
+                throw RuntimeResultUnknown(interrupted, token.requestId)
             }.also {
                 if (it.getBoolean("queueBusy")) throw RuntimeQueueBusy()
             }
@@ -497,6 +501,10 @@ internal class RuntimeWorkerClient(
             throw e
         }
         catch (e: RuntimeResultUnknown) {
+            if (e.cause is InterruptedException) {
+                invalidations.trySend(Unit)
+                throw e
+            }
             drop(link.binding, ownerDied = false)
             // queryReceipt waits for a fresh authenticated snapshot before reading
             // the journal. A lost reply must never cause a second dispatch.

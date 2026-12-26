@@ -397,8 +397,10 @@ class MainActivity : ComponentActivity() {
         }
         handleIntent(intent)
         // 监听失败（端口全占）时 start() 不抛异常、port 保持 -1，App 照常可用
-        // 走前台服务：Activity 销毁不再带走控制台
-        ConsoleService.start(this)
+        // 走前台服务：Activity 销毁不再带走控制台；用户显式停止后不再自动拉起
+        if (ConsoleService.shouldAutoStart(this)) {
+            ConsoleService.start(this)
+        }
     }
 
     /**

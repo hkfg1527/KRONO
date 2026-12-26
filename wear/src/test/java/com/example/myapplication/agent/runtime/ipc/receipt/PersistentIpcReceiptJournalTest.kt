@@ -97,6 +97,50 @@ class PersistentIpcReceiptJournalTest {
     }
 
     @Test
+    fun capacityEvictsOldestCompletedTerminalWhilePreservingPendingAndMostRecentTerminal() {
+        val file = File(temp.root, "ipc-receipts-compact.bin")
+        val journal = PersistentIpcReceiptJournal(file, "owner-g1", maxEntries = 3)
+        assertEquals(IpcReceiptClaimOutcome.CLAIMED, journal.claim("owner-g1", 1, "req-1").outcome)
+        assertEquals(IpcReceiptClaimOutcome.CLAIMED, journal.claim("owner-g1", 2, "req-2").outcome)
+        assertEquals(IpcReceiptClaimOutcome.CLAIMED, journal.claim("owner-g1", 3, "req-pending").outcome)
+        // Complete req-2 first, then req-1: req-2 is oldest completed terminal and must be evicted first.
+        assertEquals(
+            IpcReceiptRecordOutcome.RECORDED,
+            journal.recordTerminal("owner-g1", 2, "req-2", "done", byteArrayOf(2)),
+        )
+        assertEquals(
+            IpcReceiptRecordOutcome.RECORDED,
+            journal.recordTerminal("owner-g1", 1, "req-1", "done", byteArrayOf(1)),
+        )
+
+        assertEquals(IpcReceiptClaimOutcome.CLAIMED, journal.claim("owner-g1", 4, "req-4").outcome)
+        val reopened = PersistentIpcReceiptJournal(file, "owner-g1", maxEntries = 3)
+        assertEquals(null, reopened.query("owner-g1", 2, "req-2"))
+        val keptTerminal = reopened.claim("owner-g1", 1, "req-1")
+        assertEquals(IpcReceiptClaimOutcome.TERMINAL, keptTerminal.outcome)
+        assertArrayEquals(byteArrayOf(1), keptTerminal.receipt?.response)
+        assertEquals(IpcReceiptClaimOutcome.PENDING, reopened.claim("owner-g1", 3, "req-pending").outcome)
+        assertEquals(IpcReceiptClaimOutcome.PENDING, reopened.claim("owner-g1", 4, "req-4").outcome)
+
+        // With 1 most-recent terminal + 2 pending, capacity refuses to drop either pending or the last replay key.
+        assertEquals(IpcReceiptClaimOutcome.CAPACITY_REACHED, reopened.claim("owner-g1", 5, "req-5").outcome)
+    }
+
+    @Test
+    fun capacityRefusesNewClaimsWhenAllEntriesArePending() {
+        val file = File(temp.root, "ipc-receipts-all-pending.bin")
+        val journal = PersistentIpcReceiptJournal(file, "owner-g1", maxEntries = 2)
+        assertEquals(IpcReceiptClaimOutcome.CLAIMED, journal.claim("owner-g1", 1, "pending-1").outcome)
+        assertEquals(IpcReceiptClaimOutcome.CLAIMED, journal.claim("owner-g1", 2, "pending-2").outcome)
+        val before = file.readBytes()
+
+        assertEquals(IpcReceiptClaimOutcome.CAPACITY_REACHED, journal.claim("owner-g1", 3, "pending-3").outcome)
+        assertArrayEquals(before, file.readBytes())
+        assertEquals(IpcReceiptClaimOutcome.PENDING, journal.claim("owner-g1", 1, "pending-1").outcome)
+        assertEquals(IpcReceiptClaimOutcome.PENDING, journal.claim("owner-g1", 2, "pending-2").outcome)
+    }
+
+    @Test
     fun concurrentClaimsOfOneSequenceHaveOneOwnerAndOnlyReplaysForMatchingIdentity() {
         val journal = PersistentIpcReceiptJournal(File(temp.root, "ipc-receipts.bin"), "owner-g1")
         val pool = Executors.newFixedThreadPool(8)

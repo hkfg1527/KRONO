@@ -9,6 +9,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.URL
 
 internal data class ModelListResponse(val status: Int, val contentType: String?, val body: String)
@@ -61,8 +63,14 @@ internal object HttpModelListTransport : ModelListTransport {
                 val status = conn.responseCode
                 val contentType = conn.contentType
                 // 失败响应体也要读：511 登录页 / 劫持页的正文形态是归类依据
-                val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val isSuccess = status in 200..299
+                val stream = if (isSuccess) conn.inputStream else conn.errorStream
+                val maxBytes = if (isSuccess) {
+                    ModelCatalogFetcher.MAX_RESPONSE_BYTES
+                } else {
+                    ModelCatalogFetcher.MAX_ERROR_BYTES
+                }
+                val body = stream?.use { readBoundedUtf8(it, maxBytes) }.orEmpty()
                 ModelListResponse(status, contentType, body)
             } finally {
                 conn.disconnect()
@@ -70,9 +78,23 @@ internal object HttpModelListTransport : ModelListTransport {
         }
 }
 
+internal fun readBoundedUtf8(stream: InputStream, maxBytes: Int): String {
+    if (maxBytes <= 0) return ""
+    val buffer = ByteArray(minOf(8192, maxBytes))
+    val out = ByteArrayOutputStream(minOf(4096, maxBytes))
+    var remaining = maxBytes
+    while (remaining > 0) {
+        val read = stream.read(buffer, 0, minOf(buffer.size, remaining))
+        if (read <= 0) break
+        out.write(buffer, 0, read)
+        remaining -= read
+    }
+    return String(out.toByteArray(), Charsets.UTF_8)
+}
+
 internal object JsonModelListParser : ModelListParser {
     override fun parse(body: String): List<String> =
-        RemoteModelCatalogParser.parse(body).map { it.id }
+        RemoteModelCatalogParser.parse(body).take(ModelCatalogFetcher.MAX_MODELS).map { it.id }
 }
 
 /**
@@ -87,7 +109,7 @@ internal fun mergeFetchedCapabilities(
     val configs = book.configs.toMutableList()
     val indices = mutableMapOf<String, Int>()
     configs.forEachIndexed { index, config -> indices.putIfAbsent(config.id.lowercase(), index) }
-    fetchedEntries.forEach { entry ->
+    fetchedEntries.take(ModelCatalogFetcher.MAX_MODELS).forEach { entry ->
         val caps = entry.capabilities ?: return@forEach
         val id = entry.id.trim()
         if (id.isEmpty()) return@forEach
@@ -166,14 +188,14 @@ internal class ModelCatalogFetcher(
                 statusCode = response.status
                 if (failure == null) {
                     val entries = if (parseModels === JsonModelListParser) {
-                        RemoteModelCatalogParser.parse(response.body)
+                        RemoteModelCatalogParser.parse(response.body).take(MAX_MODELS)
                     } else {
                         emptyList()
                     }
                     val ids = if (parseModels === JsonModelListParser) {
                         entries.map { it.id }
                     } else {
-                        parseModels.parse(response.body)
+                        parseModels.parse(response.body).take(MAX_MODELS)
                     }
                     if (ids.isNotEmpty()) {
                         return ModelFetchOutcome.Success(
@@ -205,6 +227,9 @@ internal class ModelCatalogFetcher(
     companion object {
         const val FETCH_TIMEOUT_MS = 3000L
         const val FETCH_MAX_ATTEMPTS = 2
+        const val MAX_RESPONSE_BYTES = 1024 * 1024
+        const val MAX_ERROR_BYTES = 64 * 1024
+        const val MAX_MODELS = 500
 
         internal fun modelsUrl(baseUrl: String): String {
             val trimmed = baseUrl.trim()

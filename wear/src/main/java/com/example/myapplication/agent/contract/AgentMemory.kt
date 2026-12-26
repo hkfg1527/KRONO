@@ -88,7 +88,8 @@ data class MemoryEntry(
 
 private data class MemoryRecords(
     val entries: List<MemoryEntry> = emptyList(),
-    val candidates: List<MemoryEntry> = emptyList()
+    val candidates: List<MemoryEntry> = emptyList(),
+    val truncated: Boolean = false
 ) {
     /** 显式保存过的偏好无需再次询问。 */
     fun withEntries(next: List<MemoryEntry>): MemoryRecords {
@@ -110,27 +111,49 @@ private data class MemoryRecords(
 
     companion object {
         // 遇到损坏或更高版本时保留原文。忽略坏条目再保存会永久丢失数据。
-        fun decode(root: Map<String, Any?>): MemoryRecords? {
+        fun decode(
+            root: Map<String, Any?>,
+            maxEntries: Int = AgentMemory.MAX_LEGACY_ENTRIES,
+            maxTotalBytes: Int = AgentMemory.MAX_LEGACY_TOTAL_BYTES
+        ): MemoryRecords? {
             if (root["version"] !in listOf(1, 2)) return null
             val ids = mutableSetOf<String>()
+            var truncated = false
             fun readEntries(value: Any?): List<MemoryEntry>? {
                 val items = value as? List<*> ?: return null
-                return items.mapIndexed { index, item ->
+                val out = mutableListOf<MemoryEntry>()
+                var totalBytes = 0
+                for (item in items) {
                     val map = item as? Map<*, *> ?: return null
                     val id = (map["id"] as? String)?.trim().orEmpty()
                     val content = (map["content"] as? String).orEmpty()
                     if (id.isEmpty() || !ids.add(id) || content.isBlank()) return null
+                    if (out.size >= maxEntries) {
+                        truncated = true
+                        break
+                    }
+                    val entryBytes = if (content.length > maxTotalBytes) {
+                        Int.MAX_VALUE
+                    } else {
+                        content.toByteArray(Charsets.UTF_8).size
+                    }
+                    if (entryBytes > maxTotalBytes - totalBytes) {
+                        truncated = true
+                        continue
+                    }
+                    totalBytes += entryBytes
                     val createdAt = (map["createdAt"] as? Number)?.toLong() ?: 0L
-                    MemoryEntry(
-                        id, content, index, createdAt,
+                    out += MemoryEntry(
+                        id, content, out.size, createdAt,
                         updatedAt = (map["updatedAt"] as? Number)?.toLong() ?: createdAt,
                         category = (map["category"] as? String).orEmpty()
                     )
                 }
+                return out
             }
             val entries = readEntries(root["entries"]) ?: return null
             val pending = if ("candidates" in root) readEntries(root["candidates"]) ?: return null else emptyList()
-            return MemoryRecords(entries, pending)
+            return MemoryRecords(entries, pending, truncated)
         }
     }
 }
@@ -143,6 +166,8 @@ class AgentMemory(
 ) {
 
     companion object {
+        internal const val MAX_LEGACY_ENTRIES = AgentPreferences.MAX_MEMORY_FACTS * 2
+        internal const val MAX_LEGACY_TOTAL_BYTES = 64 * 1024
         private const val KEY_LONG_TERM_NOTES = "long_term_notes"
         private const val KEY_MEMORY_ENTRIES = "memory_entries_json"
         private const val KEY_WRITE_EPOCH = "memory_write_epoch"
@@ -287,15 +312,29 @@ class AgentMemory(
         val root = if (raw != null) ConsoleJson.parseObject(raw) ?: return null else null
         val current = if (root != null) MemoryRecords.decode(root) ?: return null else MemoryRecords()
         val legacy = prefs.getString(KEY_LONG_TERM_NOTES, null)
-        if (legacy == null && root?.get("version") != 1) return current
-        // 保留已有条目及元数据，旧库合计超过上限时也不截断，只限制后续新增。
+        if (legacy == null && root?.get("version") != 1 && !current.truncated) return current
+        // 保留已有条目及元数据，允许旧库略超新上限（如迁移重叠的 51 条）以继续读取/清理，但限制异常膨胀的总条数与总字节数。
         val entries = current.entries.toMutableList()
         val keys = entries.mapTo(mutableSetOf()) { MemoryFactBook.key(it.content) }
-        for (fact in MemoryFactBook.facts(legacy.orEmpty())) {
-            if (keys.add(MemoryFactBook.key(fact))) entries += newEntry(fact, entries.size)
+        var totalBytes = entries.sumOf { utf8Size(it.content) }
+        if (legacy != null) {
+            for (rawLine in legacy.lineSequence()) {
+                if (entries.size >= MAX_LEGACY_ENTRIES || totalBytes >= MAX_LEGACY_TOTAL_BYTES) break
+                if (rawLine.isBlank() || rawLine.length > MAX_LEGACY_TOTAL_BYTES) continue
+                val fact = MemoryFactBook.normalize(rawLine)
+                if (fact.isEmpty()) continue
+                val factBytes = utf8Size(fact)
+                if (factBytes > MAX_LEGACY_TOTAL_BYTES - totalBytes) continue
+                if (keys.add(MemoryFactBook.key(fact))) {
+                    entries += newEntry(fact, entries.size)
+                    totalBytes += factBytes
+                }
+            }
         }
-        return current.withEntries(entries).also(::save)
+        return current.copy(truncated = false).withEntries(entries).also(::save)
     }
+
+    private fun utf8Size(text: String): Int = text.toByteArray(Charsets.UTF_8).size
 
     private fun save(records: MemoryRecords, invalidatePendingWrites: Boolean = false) {
         val editor = prefs.edit().remove(KEY_LONG_TERM_NOTES)

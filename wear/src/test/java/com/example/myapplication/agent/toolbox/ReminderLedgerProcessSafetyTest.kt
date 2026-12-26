@@ -283,11 +283,85 @@ class ReminderLedgerProcessSafetyTest {
                     arrayOf(SqliteReminderLedger.RECONCILIATION_MIGRATION_KEY),
                 ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
                 assertEquals("1", metaValue)
+                val indexes = mutableSetOf<String>()
+                db.rawQuery("SELECT name FROM sqlite_master WHERE type='index'", null).use { c ->
+                    while (c.moveToNext()) indexes += c.getString(0)
+                }
+                assertTrue(indexes.contains(SqliteReminderLedger.INDEX_RECONCILIATION_REMINDER_ID))
+                assertTrue(indexes.contains(SqliteReminderLedger.INDEX_RECONCILIATION_CREATED_AT))
             }
         } finally {
             ledger.close()
             app.deleteDatabase(dbName)
         }
+    }
+
+    @Test
+    fun reconciliationIndexesAndBoundedPruningPreserveActiveAndUnknownMarkers() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val dbName = "rem-prune-${UUID.randomUUID()}.db"
+        val dbFile = app.getDatabasePath(dbName)
+        val prefs = app.getSharedPreferences("rem-prune-prefs-${UUID.randomUUID()}", Context.MODE_PRIVATE)
+        val ledger = SqliteReminderLedger(app, prefs, dbName)
+        try {
+            val activePending = ReminderReconciliation("op-pending", "trigger", "r1", 1, 10L, "notification_outbox_pending")
+            val activeUnknown = ReminderReconciliation("op-unknown", "trigger", "r1", 2, 11L, "notification_outcome_unknown")
+            val activeCommitFailed = ReminderReconciliation("op-failed", "add", "r2", 1, 12L, "ledger_commit_failed")
+            val oldResolved = ReminderReconciliation("op-old-resolved", "trigger", "r3", 1, 20L, "resolved")
+            val newerCompleted = ReminderReconciliation("op-new-completed", "trigger", "r4", 1, 90L, "completed")
+            val newestCancelled = ReminderReconciliation("op-new-cancelled", "cancel", "r5", 1, 95L, "cancelled")
+
+            listOf(activePending, activeUnknown, activeCommitFailed, oldResolved, newerCompleted, newestCancelled)
+                .forEach { assertTrue(ledger.recordReconciliation(it)) }
+
+            android.database.sqlite.SQLiteDatabase.openDatabase(
+                dbFile.path,
+                null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+            ).use { db ->
+                val indexes = mutableSetOf<String>()
+                db.rawQuery("SELECT name FROM sqlite_master WHERE type='index'", null).use { c ->
+                    while (c.moveToNext()) indexes += c.getString(0)
+                }
+                assertTrue(indexes.contains(SqliteReminderLedger.INDEX_RECONCILIATION_REMINDER_ID))
+                assertTrue(indexes.contains(SqliteReminderLedger.INDEX_RECONCILIATION_CREATED_AT))
+            }
+
+            assertEquals(activeUnknown, ledger.findReconciliation("op-unknown"))
+            assertEquals(null, ledger.findReconciliation("missing"))
+            assertTrue(ledger.hasOtherReconciliationForReminder("r1", "op-pending"))
+            assertTrue(!ledger.hasOtherReconciliationForReminder("r2", "op-failed"))
+
+            // Age cutoff = 100 - 50 = 50 deletes oldResolved (20); maxTerminalCount = 1 deletes newerCompleted (90).
+            val removed = ledger.pruneReconciliations(maxAgeMs = 50L, maxTerminalCount = 1, nowMs = 100L)
+            assertEquals(2, removed)
+            assertEquals(
+                setOf("op-pending", "op-unknown", "op-failed", "op-new-cancelled"),
+                ledger.listReconciliations().map { it.operationKey }.toSet()
+            )
+        } finally {
+            ledger.close()
+            app.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun sharedPreferencesLedgerPrunesOnlyOldOrExcessTerminalMarkers() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("rem-sp-prune-${UUID.randomUUID()}", Context.MODE_PRIVATE)
+        val ledger = SharedPreferencesReminderLedger(prefs)
+        ledger.recordReconciliation(ReminderReconciliation("a", "trigger", "r1", 1, 1L, "notification_outbox_pending"))
+        ledger.recordReconciliation(ReminderReconciliation("b", "trigger", "r2", 1, 2L, "ledger_commit_failed"))
+        ledger.recordReconciliation(ReminderReconciliation("c", "trigger", "r3", 1, 10L, "resolved"))
+        ledger.recordReconciliation(ReminderReconciliation("d", "trigger", "r4", 1, 80L, "superseded"))
+        ledger.recordReconciliation(ReminderReconciliation("e", "trigger", "r5", 1, 90L, "completed"))
+
+        val removed = ledger.pruneReconciliations(maxAgeMs = 50L, maxTerminalCount = 1, nowMs = 100L)
+        assertEquals(2, removed)
+        assertEquals(
+            setOf("a", "b", "e"),
+            ledger.listReconciliations().map { it.operationKey }.toSet()
+        )
     }
 
     private class NoopScheduler : ReminderScheduler {

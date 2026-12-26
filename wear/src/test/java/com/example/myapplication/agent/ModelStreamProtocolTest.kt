@@ -186,4 +186,142 @@ class ModelStreamProtocolTest {
             RetryBackoffPolicy.delayMs(attempt = 0, retryAfterHeader = "not-a-date", baseDelayMs = 1_000L, nowMs = now),
         )
     }
+
+    @Test
+    fun responsesRefusalFailedAndIncompleteParseAsExplicitErrors() {
+        val accRefusal = StreamAccumulator()
+        accRefusal.applyLine("""data: {"type":"response.refusal.delta","delta":"Sorry, "}""")
+        accRefusal.applyLine("""data: {"type":"response.refusal.done","refusal":"Sorry, I cannot do that."}""")
+        accRefusal.applyLine("""data: {"type":"response.completed"}""")
+        assertTrue(terminalModelFailure(accRefusal)?.contains("Sorry, I cannot do that.") == true)
+
+        val accItemRefusal = StreamAccumulator()
+        accItemRefusal.applyLine(
+            """data: {"type":"response.output_item.done","item":{"type":"message","content":[{"type":"refusal","refusal":"Policy refusal"}]}}"""
+        )
+        assertTrue(terminalModelFailure(accItemRefusal)?.contains("Policy refusal") == true)
+
+        val accFailed = StreamAccumulator()
+        val failedDeltas = accFailed.applyLine(
+            """data: {"type":"response.failed","response":{"error":{"code":"server_error","message":"backend down"}}}"""
+        )
+        assertTrue(failedDeltas.contains(StreamDelta.Done))
+        assertEquals("backend down", terminalModelFailure(accFailed))
+
+        val accIncomplete = StreamAccumulator()
+        accIncomplete.applyLine("""data: {"type":"response.output_text.delta","delta":"cut"}""")
+        accIncomplete.applyLine(
+            """data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"""
+        )
+        assertTrue(terminalModelFailure(accIncomplete)?.contains("max_output_tokens") == true)
+
+        val accCompletedFailed = StreamAccumulator()
+        accCompletedFailed.applyLine(
+            """data: {"type":"response.completed","response":{"status":"failed","error":{"code":"rate_limit","message":"limited"}}}"""
+        )
+        assertEquals("limited", terminalModelFailure(accCompletedFailed))
+
+        // Whole-body Responses refusal / failed / incomplete
+        val wholeRefusal = StreamAccumulator().apply {
+            applyAll(
+                parseProtocolWholeBodyEvents(
+                    """{"status":"completed","output":[{"type":"message","content":[{"type":"refusal","refusal":"Nope"}]}]}""",
+                    ApiProtocol.OPENAI_RESPONSES,
+                )
+            )
+        }
+        assertTrue(terminalModelFailure(wholeRefusal)?.contains("Nope") == true)
+
+        val wholeFailed = StreamAccumulator().apply {
+            applyAll(
+                parseProtocolWholeBodyEvents(
+                    """{"status":"failed","error":{"code":"err_x","message":"boom"}}""",
+                    ApiProtocol.OPENAI_RESPONSES,
+                )
+            )
+        }
+        assertEquals("boom", terminalModelFailure(wholeFailed))
+
+        val wholeIncomplete = StreamAccumulator().apply {
+            applyAll(
+                parseProtocolWholeBodyEvents(
+                    """{"status":"incomplete","incomplete_details":{"reason":"content_filter"},"output_text":"partial"}""",
+                    ApiProtocol.OPENAI_RESPONSES,
+                )
+            )
+        }
+        assertTrue(terminalModelFailure(wholeIncomplete)?.contains("content_filter") == true)
+    }
+
+    @Test
+    fun anthropicSseErrorAndWholeBodyErrorParseAsTerminalFailure() {
+        val overloaded = StreamAccumulator()
+        val deltas = overloaded.applyLine(
+            """data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"""
+        )
+        assertTrue(deltas.any { it is StreamDelta.Error })
+        assertTrue(deltas.contains(StreamDelta.Done))
+        assertEquals("Overloaded", terminalModelFailure(overloaded))
+
+        val invalidReq = ModelStreamParser.parseAnthropicLine(
+            """data: {"type":"error","error":{"type":"invalid_request_error","message":"Bad prompt"}}"""
+        )
+        val accInvalid = StreamAccumulator().apply { applyAll(invalidReq) }
+        assertEquals("Bad prompt", terminalModelFailure(accInvalid))
+
+        val wholeErr = StreamAccumulator().apply {
+            applyAll(
+                parseProtocolWholeBodyEvents(
+                    """{"type":"error","error":{"type":"overloaded_error","message":"Try later"}}""",
+                    ApiProtocol.ANTHROPIC_MESSAGES,
+                )
+            )
+        }
+        assertEquals("Try later", terminalModelFailure(wholeErr))
+    }
+
+    @Test
+    fun geminiPromptFeedbackAndBlockFinishReasonsParseAsFailuresWhenNoUsableText() {
+        val promptBlock = StreamAccumulator()
+        promptBlock.applyLine("""data: {"promptFeedback":{"blockReason":"SAFETY"}}""")
+        assertTrue(terminalModelFailure(promptBlock)?.contains("SAFETY") == true)
+
+        for (reason in listOf("SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION")) {
+            val acc = StreamAccumulator()
+            acc.applyLine("""data: {"candidates":[{"content":{"parts":[]},"finishReason":"$reason"}]}""")
+            assertTrue("$reason 必须被识别为拦截失败", terminalModelFailure(acc)?.contains(reason) == true)
+        }
+
+        val normal = StreamAccumulator()
+        normal.applyLine("""data: {"candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}]}""")
+        assertEquals("hello", normal.content)
+        assertEquals(null, terminalModelFailure(normal))
+    }
+
+    @Test
+    fun openAiChatRefusalAndErrorPayloadsParseAsFailures() {
+        val refusal = StreamAccumulator()
+        refusal.applyLine("""data: {"choices":[{"index":0,"delta":{"refusal":"blocked"},"finish_reason":"stop"}]}""")
+        assertTrue(terminalModelFailure(refusal)?.contains("blocked") == true)
+
+        val wholeRefusal = StreamAccumulator().apply {
+            applyAll(
+                parseProtocolWholeBodyEvents(
+                    """{"choices":[{"message":{"role":"assistant","content":null,"refusal":"refused"},"finish_reason":"stop"}]}""",
+                    ApiProtocol.OPENAI_CHAT,
+                )
+            )
+        }
+        assertTrue(terminalModelFailure(wholeRefusal)?.contains("refused") == true)
+
+        val wholeErr = StreamAccumulator().apply {
+            applyAll(
+                parseProtocolWholeBodyEvents(
+                    """{"error":{"code":"bad_request","message":"invalid payload"}}""",
+                    ApiProtocol.OPENAI_CHAT,
+                )
+            )
+        }
+        assertEquals("invalid payload", terminalModelFailure(wholeErr))
+    }
 }

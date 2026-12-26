@@ -69,20 +69,23 @@ object ImageAttachmentProcessor {
         return w to h
     }
 
-    /** 计算 2 的幂次 BitmapFactory.inSampleSize。 */
+    /**
+     * 计算 2 的幂次 BitmapFactory.inSampleSize。
+     * 以 1.5x 目标边长为降采样阈值（例如 1535px -> 768px 直接按 2x 采样），避免略小于 2x 的图片按原图全尺寸解码造成内存峰值。
+     */
     fun calculateInSampleSize(
         srcWidth: Int,
         srcHeight: Int,
         maxEdgePx: Int = DEFAULT_MAX_EDGE_PX
     ): Int {
         if (srcWidth <= 0 || srcHeight <= 0 || maxEdgePx <= 0) return 1
-        var inSampleSize = 1
-        val halfW = srcWidth / 2
-        val halfH = srcHeight / 2
-        while (halfW / inSampleSize >= maxEdgePx || halfH / inSampleSize >= maxEdgePx) {
-            inSampleSize *= 2
+        val longest = maxOf(srcWidth, srcHeight).toLong()
+        val threshold = maxEdgePx.toLong() * 3L
+        var inSampleSize = 1L
+        while (inSampleSize < (1L shl 30) && (longest * 2L) / inSampleSize >= threshold) {
+            inSampleSize *= 2L
         }
-        return inSampleSize
+        return inSampleSize.toInt()
     }
 
     /** 将 JPEG 字节编码为 data:image/jpeg;base64,...；空字节或超字节上限时返回 null。 */

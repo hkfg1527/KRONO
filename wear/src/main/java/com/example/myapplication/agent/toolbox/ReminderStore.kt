@@ -659,7 +659,7 @@ class ReminderStore(
             if (racedMarker?.detailCode != NOTIFICATION_OUTBOX_PENDING) return false
         }
         if (runCatching {
-                ledger.listReconciliations().any { it.reminderId == id && it.operationKey != operationKey }
+                ledger.hasOtherReconciliationForReminder(id, operationKey)
             }.getOrElse { true }) return false
 
         var ownsPendingMarker = false
@@ -672,7 +672,7 @@ class ReminderStore(
                 if (ledger.findReconciliation(operationKey)?.detailCode != NOTIFICATION_OUTBOX_PENDING) {
                     return@transaction false
                 }
-                if (ledger.listReconciliations().any { it.reminderId == id && it.operationKey != operationKey }) {
+                if (ledger.hasOtherReconciliationForReminder(id, operationKey)) {
                     return@transaction false
                 }
                 ownsPendingMarker = true
@@ -754,16 +754,36 @@ class ReminderStore(
 
     fun rescheduleAll(): Int {
         val attempted = mutableListOf<ReminderRecord>()
+        val now = clock()
+        runCatching { ledger.pruneReconciliations(nowMs = now) }
         val unresolvedIds = runCatching { ledger.listReconciliations().mapNotNull { it.reminderId }.toSet() }
             .getOrElse { return 0 }
         return try {
             ledger.transaction { records ->
-                val now = clock()
                 var rescheduled = 0
                 for (i in records.indices) {
                     val item = records[i]
                     if (item.status != ReminderStatus.SCHEDULED || item.paused || item.id in unresolvedIds) continue
                     if (item.dueAtMs <= now) {
+                        val repeatMode = ReminderRepeat.fromWire(item.repeat) ?: ReminderRepeat.ONCE
+                        val nextDue = if (repeatMode != ReminderRepeat.ONCE) {
+                            nextOccurrenceMs(item.dueAtMs, item.zoneId, repeatMode, now)
+                        } else null
+                        if (nextDue != null) {
+                            val advanced = item.copy(
+                                dueAtMs = nextDue,
+                                dedupeKey = defaultDedupeKey(item.title, nextDue),
+                                revision = item.revision + 1,
+                                deliveryMode = ScheduleOutcome.UNSCHEDULED.wire,
+                                deliveryGuaranteed = false,
+                                updatedAtMs = now
+                            )
+                            val next = applySchedule(advanced)
+                            attempted += advanced
+                            records[i] = next
+                            if (next.isArmed()) rescheduled += 1
+                            continue
+                        }
                         records[i] = item.copy(
                             status = ReminderStatus.MISSED,
                             deliveryGuaranteed = false,

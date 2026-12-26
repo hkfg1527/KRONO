@@ -72,13 +72,56 @@ class PersistentHarnessEventStore(
                 if (existing.event != safeEvent) throw IllegalStateException("conflicting harness event identity")
                 return@locked existing
             }
-            if (rows.size >= maxEntries) throw IllegalStateException("harness event store capacity exceeded")
-            val cursor = (rows.lastOrNull()?.cursor ?: 0L) + 1L
-            val stored = StoredHarnessEvent(cursor, eventId, safeEvent)
-            rows += stored
-            atomicWrite(encode(rows))
+            val nextCursor = Math.addExact(rows.lastOrNull()?.cursor ?: 0L, 1L)
+            val candidateRows = if (rows.size >= maxEntries) {
+                compactTerminalRuns(rows, incomingScopeKey = eventId.substringBefore(':'))
+                    ?: throw IllegalStateException("harness event store capacity exceeded")
+            } else {
+                rows
+            }
+            val stored = StoredHarnessEvent(nextCursor, eventId, safeEvent)
+            atomicWrite(encode(candidateRows + stored))
             stored
         }
+    }
+
+    /**
+     * Evicts whole oldest-completed terminal runs when at capacity so completed history
+     * cannot permanently block new tasks, while keeping active runs untouched.
+     */
+    private fun compactTerminalRuns(
+        rows: List<StoredHarnessEvent>,
+        incomingScopeKey: String,
+    ): List<StoredHarnessEvent>? {
+        val countByScope = HashMap<String, Int>()
+        val latestKindByScope = HashMap<String, HarnessEventKind>()
+        val latestCursorByScope = HashMap<String, Long>()
+        for (row in rows) {
+            val scope = row.eventId.substringBefore(':')
+            countByScope[scope] = (countByScope[scope] ?: 0) + 1
+            latestKindByScope[scope] = row.event.kind
+            latestCursorByScope[scope] = row.cursor
+        }
+        val evictableScopes = latestKindByScope.entries
+            .asSequence()
+            .filter { (scope, kind) ->
+                scope != incomingScopeKey &&
+                    (kind == HarnessEventKind.TASK_STOPPED || kind == HarnessEventKind.TASK_FAILED)
+            }
+            .map { it.key }
+            .sortedBy { latestCursorByScope.getValue(it) }
+            .toList()
+        if (evictableScopes.isEmpty()) return null
+
+        val evicted = HashSet<String>()
+        var remaining = rows.size
+        for (scope in evictableScopes) {
+            evicted += scope
+            remaining -= countByScope.getValue(scope)
+            if (remaining < maxEntries) break
+        }
+        if (remaining >= maxEntries) return null
+        return rows.filterNot { it.eventId.substringBefore(':') in evicted }
     }
 
     override fun readRun(runId: String, afterCursor: Long, limit: Int): Result<StoredHarnessEventPage> = runCatching {

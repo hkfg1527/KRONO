@@ -158,6 +158,8 @@ class SubAgentRunner(
         var energyHinted = false
         var lastNudgeSig: String? = null
         var contextRevision = 0L
+        var historyNeedsBound = true
+        val receipts = ToolTurnReceipts()
         // Apply the same fail-closed clamp used by the public/effective setting. Passing the
         // raw value here lets 0/1 bypass the minimum and stop a child after the first call,
         // even though the effective setting (and the report message) says the minimum is 2.
@@ -176,7 +178,15 @@ class SubAgentRunner(
             stopIfNeeded()?.let { return it }
             var exposedToolNames: Set<String> = emptySet()
             val turn = try {
-                val boundedHistory = ConversationWindow.boundSubAgentHistory(history)
+                val boundedHistory = if (historyNeedsBound) {
+                    ConversationWindow.boundSubAgentHistory(history).also {
+                        history.clear()
+                        history.addAll(it)
+                        historyNeedsBound = false
+                    }
+                } else {
+                    history.toList()
+                }
                 val projection = DispatchContextProjection.build(
                     sessionId = "subagent-$contextRunId",
                     runId = contextRunId,
@@ -266,7 +276,8 @@ class SubAgentRunner(
                             role = AgentRole.TOOL,
                             content = depthRefusalJson(),
                             toolCallId = call.id,
-                            name = call.name
+                            name = call.name,
+                            toolError = true
                         )
                     )
                     continue
@@ -300,12 +311,14 @@ class SubAgentRunner(
                 executed += 1
                 executedCounter[0] = executed
                 stopIfNeeded()?.let { return it }
+                val receipt = receipts.receipt(result)
                 history.add(
                     ChatMessage(
                         role = AgentRole.TOOL,
                         content = result.output,
                         toolCallId = result.toolCallId,
-                        name = result.toolName
+                        name = result.toolName,
+                        toolError = result.isError || receipt != ToolTurnReceipts.Outcome.REPORTED_OK
                     )
                 )
             }
@@ -349,6 +362,7 @@ class SubAgentRunner(
             val bounded = ConversationWindow.boundSubAgentHistory(history)
             history.clear()
             history.addAll(bounded)
+            historyNeedsBound = false
         }
     }
 

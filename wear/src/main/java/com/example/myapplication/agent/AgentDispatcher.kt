@@ -56,12 +56,17 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.IOException
+import java.io.InputStream
 import java.io.InputStreamReader
-import java.io.OutputStreamWriter
+import java.io.OutputStream
+import java.io.Reader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.charset.CodingErrorAction
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -2365,9 +2370,9 @@ class AgentDispatcher internal constructor(
             )
             val payload = mapToJsonObject(spec.body).toString()
             val remaining = mainModelRemainingMs()
-            val payloadBytes = if (shared != null) payload.toByteArray(Charsets.UTF_8) else null
-            if (shared != null && payloadBytes != null) {
-                shared.subModelCalls.consume(shared.subModelCalls.fingerprint(spec.endpoint, payloadBytes))
+            val payloadMeta = if (shared != null) streamPayloadMeta(spec.endpoint, payload) else null
+            if (shared != null && payloadMeta != null) {
+                shared.subModelCalls.consume(payloadMeta.fingerprint)
             }
             conn = NetworkGate.openConnection(URL(spec.endpoint), activeProxyUrl(preferences)).apply {
                 requestMethod = "POST"
@@ -2375,9 +2380,13 @@ class AgentDispatcher internal constructor(
                 setRequestProperty("Accept", "application/json")
                 connectTimeout = NARRATION_SOCKET_TIMEOUT_MS.coerceAtMost(remaining)
                 readTimeout = NARRATION_SOCKET_TIMEOUT_MS.coerceAtMost(remaining)
-                if (payloadBytes != null) {
+                if (payloadMeta != null) {
                     instanceFollowRedirects = false
-                    setFixedLengthStreamingMode(payloadBytes.size)
+                    if (payloadMeta.byteLength <= Int.MAX_VALUE) {
+                        setFixedLengthStreamingMode(payloadMeta.byteLength.toInt())
+                    } else {
+                        setFixedLengthStreamingMode(payloadMeta.byteLength)
+                    }
                 }
                 doOutput = true
             }
@@ -2386,10 +2395,17 @@ class AgentDispatcher internal constructor(
             if (isCancelled) return@withContext null
             mainModelRemainingMs()
             coroutineContext[TaskBudgetElement]?.budget?.dispatches?.mark(ModelDispatchRoute.RISK_NARRATION, false)
-            OutputStreamWriter(conn.outputStream, "UTF-8").use { it.write(payload) }
+            conn.outputStream.use { writeUtf8Chunked(it, payload) }
             if (conn.responseCode !in 200..299) return@withContext null
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val events = parseProtocolWholeBodyEvents(body, effective.protocol)
+            val riskBudget = coroutineContext[TaskBudgetElement]?.takeIf { it.shareMainModelTime }?.budget
+            val bounded = InputStreamReader(conn.inputStream, Charsets.UTF_8).use { reader ->
+                readBoundedText(reader, MAX_RESPONSE_CHARS) {
+                    if (isCancelled) throw CancellationException("cancelled")
+                    riskBudget?.requireMainModelTime()
+                }
+            }
+            if (bounded.truncated) return@withContext null
+            val events = parseProtocolWholeBodyEvents(bounded.text, effective.protocol)
             events.filterIsInstance<StreamDelta.Content>()
                 .joinToString("") { it.text }
                 .takeIf { it.isNotBlank() }
@@ -2480,7 +2496,7 @@ class AgentDispatcher internal constructor(
 
             fun currentApiKey(): String = apiKeys.getOrNull(apiKeyIndex) ?: preferences.apiKey.trim()
 
-            fun buildSpec(): ProtocolRequestSpec = buildProtocolRequestSpec(
+            fun buildSpec(includeBody: Boolean): ProtocolRequestSpec = buildProtocolRequestSpec(
                 preferences = preferences,
                 history = outboundHistory,
                 toolDefinitions = selectedTools,
@@ -2492,24 +2508,29 @@ class AgentDispatcher internal constructor(
                 apiKeyOverride = currentApiKey(),
                 preprojectedContext = true,
                 allowParallelToolCalls = allowParallelToolCalls,
+                includeBody = includeBody,
             )
 
-            fun buildRequestBody(): JSONObject = if (effective.protocol == ApiProtocol.OPENAI_CHAT) {
-                buildMainRequestBody(
-                    preferences = preferences,
-                    history = outboundHistory,
-                    toolDefinitions = selectedTools,
-                    reasoningEffort = reasoningEffortValue,
-                    supportsToolCall = effective.capabilities.supportsToolCall,
-                    effectiveSettings = effective,
-                    preprojectedContext = true,
-                    allowParallelToolCalls = allowParallelToolCalls,
-                )
-            } else {
-                mapToJsonObject(buildSpec().body)
-            }
+            fun buildRequestSpecAndPayload(): Pair<ProtocolRequestSpec, String> =
+                if (effective.protocol == ApiProtocol.OPENAI_CHAT) {
+                    val spec = buildSpec(includeBody = false)
+                    val payload = buildMainRequestBody(
+                        preferences = preferences,
+                        history = outboundHistory,
+                        toolDefinitions = selectedTools,
+                        reasoningEffort = reasoningEffortValue,
+                        supportsToolCall = effective.capabilities.supportsToolCall,
+                        effectiveSettings = effective,
+                        preprojectedContext = true,
+                        allowParallelToolCalls = allowParallelToolCalls,
+                    ).toString()
+                    spec to payload
+                } else {
+                    val spec = buildSpec(includeBody = true)
+                    spec to mapToJsonObject(spec.body).toString()
+                }
 
-            fun openConnection(spec: ProtocolRequestSpec, remaining: Int, bodyLength: Int?): HttpURLConnection {
+            fun openConnection(spec: ProtocolRequestSpec, remaining: Int, bodyLength: Long?): HttpURLConnection {
                 return NetworkGate.openConnection(URL(spec.endpoint), proxyUrl).apply {
                     requestMethod = "POST"
                     spec.headers.forEach { (k, v) -> setRequestProperty(k, v) }
@@ -2523,7 +2544,11 @@ class AgentDispatcher internal constructor(
                     connectTimeout = 15000.coerceAtMost(remaining)
                     if (bodyLength != null) {
                         instanceFollowRedirects = false
-                        setFixedLengthStreamingMode(bodyLength)
+                        if (bodyLength <= Int.MAX_VALUE) {
+                            setFixedLengthStreamingMode(bodyLength.toInt())
+                        } else {
+                            setFixedLengthStreamingMode(bodyLength)
+                        }
                     }
                     // 读超时跟着设置走：表上网络抖动比手机大，默认给到 40s
                     readTimeout = (preferences.requestTimeoutSeconds * 1000).coerceAtMost(remaining)
@@ -2552,14 +2577,13 @@ class AgentDispatcher internal constructor(
                 conn?.disconnect()
                 requestStartedAtMs = System.currentTimeMillis()
                 coroutineContext.ensureActive()
-                val spec = buildSpec()
-                val payload = buildRequestBody().toString()
+                val (spec, payload) = buildRequestSpecAndPayload()
                 val remaining = mainModelRemainingMs()
-                val payloadBytes = if (shared != null) payload.toByteArray(Charsets.UTF_8) else null
-                if (shared != null && payloadBytes != null) {
-                    shared.subModelCalls.consume(shared.subModelCalls.fingerprint(spec.endpoint, payloadBytes))
+                val payloadMeta = if (shared != null) streamPayloadMeta(spec.endpoint, payload) else null
+                if (shared != null && payloadMeta != null) {
+                    shared.subModelCalls.consume(payloadMeta.fingerprint)
                 }
-                val activeConn = openConnection(spec, remaining, payloadBytes?.size)
+                val activeConn = openConnection(spec, remaining, payloadMeta?.byteLength)
                 conn = activeConn
                 // 取消要能打断阻塞读：把在途连接挂到可被 cancelCurrentExecution() 找到的地方
                 activeConnection = activeConn
@@ -2567,8 +2591,7 @@ class AgentDispatcher internal constructor(
                 val responseCode = try {
                     coroutineContext[TaskBudgetElement]?.budget?.dispatches?.mark(ModelDispatchRoute.MAIN,
                         dispatchedAttempts++ > 0)
-                    OutputStreamWriter(activeConn.outputStream, "UTF-8")
-                        .use { it.write(payload) }
+                    activeConn.outputStream.use { writeUtf8Chunked(it, payload) }
                     activeConn.responseCode
                 } catch (e: IOException) {
                     // 取消引起的 disconnect 不是网络故障，既不重试也不算失败
@@ -2593,7 +2616,7 @@ class AgentDispatcher internal constructor(
                 }
                 if (responseCode in 200..299) break
 
-                val errorBody = activeConn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                val errorBody = readBoundedErrorStream(activeConn.errorStream)
                 if (responseCode in setOf(401, 403, 429) && apiKeyIndex + 1 < apiKeys.size && retriesLeft > 0) {
                     apiKeyIndex++
                     retriesLeft--
@@ -2633,6 +2656,8 @@ class AgentDispatcher internal constructor(
             val showReasoning = preferences.showThoughtChain
             val thoughtFrames = StreamFrameGate(preferences.streamEmitIntervalMs.toLong(), preferences.streamEmitChars)
             val textFrames = StreamFrameGate(preferences.streamEmitIntervalMs.toLong(), preferences.streamEmitChars)
+            var lastPublishedReasoningLength = -1
+            var lastPublishedContentLength = -1
 
             // 首个真实正文和胶囊终态须在同一份快照，后续正文不再启动思考计时。
             fun finishThought(): Boolean {
@@ -2646,11 +2671,14 @@ class AgentDispatcher internal constructor(
              * 工具或正文边界和结束时仍使用完整累加结果。
              */
             fun publishReasoning(force: Boolean = false) {
+                val reasoningLength = accumulator.reasoningLength
+                if (thoughtTimeline.id != null && reasoningLength == lastPublishedReasoningLength) return
                 if (!showReasoning || !thoughtFrames.allow(
-                        accumulator.reasoningLength, android.os.SystemClock.elapsedRealtime(), structural = force
+                        reasoningLength, android.os.SystemClock.elapsedRealtime(), structural = force
                     )) return
                 val reasoning = accumulator.reasoning
                 if (!thoughtTimeline.onReasoning(blocks, reasoning)) return
+                lastPublishedReasoningLength = reasoningLength
                 Log.d(
                     TAG,
                     "思考增量 #${thoughtTimeline.incrementCount} +" +
@@ -2666,7 +2694,11 @@ class AgentDispatcher internal constructor(
 
             /** 正文块：与思考胶囊同一套增量上屏节奏。 */
             fun publishContent(force: Boolean = false) {
-                if (!textFrames.allow(accumulator.contentLength, android.os.SystemClock.elapsedRealtime(),
+                val contentLength = accumulator.contentLength
+                if (textBlockId != null && contentLength == lastPublishedContentLength && !currentStateProvider().isThinking) {
+                    return
+                }
+                if (!textFrames.allow(contentLength, android.os.SystemClock.elapsedRealtime(),
                         structural = force || textBlockId == null)) return
                 val content = accumulator.content
                 if (textBlockId == null && content.isBlank()) return
@@ -2690,6 +2722,7 @@ class AgentDispatcher internal constructor(
                         )
                     }
                 }
+                lastPublishedContentLength = contentLength
                 onStateUpdate(
                     currentStateProvider().copy(
                         isThinking = false,
@@ -2713,6 +2746,7 @@ class AgentDispatcher internal constructor(
                     }
                 }
                 if (changed) {
+                    lastPublishedContentLength = accumulator.contentLength
                     onStateUpdate(currentStateProvider().copy(isThinking = false,
                         finalResponse = accumulator.content,
                         thoughtChain = if (showReasoning) accumulator.reasoning else "",
@@ -2736,6 +2770,10 @@ class AgentDispatcher internal constructor(
                             processed.addAll(thinkExtractor.flush())
                             processed.add(event)
                         }
+                        is StreamDelta.Error -> {
+                            if (event.terminal) processed.addAll(thinkExtractor.flush())
+                            processed.add(event)
+                        }
                         else -> processed.add(event)
                     }
                 }
@@ -2750,6 +2788,7 @@ class AgentDispatcher internal constructor(
                                 onStateUpdate(currentStateProvider().copy(isThinking = false, conversationBlocks = blocks.toList()))
                             }
                             is StreamDelta.Finish -> finalizeStreamingVisuals()
+                            is StreamDelta.Error -> if (event.terminal) finalizeStreamingVisuals()
                             StreamDelta.Done, is StreamDelta.Usage -> Unit
                         }
                     }
@@ -2766,29 +2805,48 @@ class AgentDispatcher internal constructor(
                 }
             }
 
+            val streamTimeBudget = coroutineContext[TaskBudgetElement]?.takeIf { it.shareMainModelTime }?.budget
             if (preferences.streamMode) {
-                // 真正的 SSE 实时流式读取 (零 delay 字节到达即刻上屏)
-                val reader = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8"))
+                // 真正的 SSE 实时流式读取：按字符封顶（单行与累计均受 MAX_RESPONSE_CHARS 约束），
+                // 并在每个数据块/心跳帧上持续检查绝对主模型 deadline。
+                val lineReader = BoundedLineReader(
+                    reader = InputStreamReader(conn.inputStream, Charsets.UTF_8),
+                    maxLineChars = MAX_RESPONSE_CHARS,
+                    maxTotalChars = MAX_RESPONSE_CHARS,
+                    onProgress = {
+                        if (isCancelled) throw CancellationException("cancelled")
+                        streamTimeBudget?.requireMainModelTime()
+                    },
+                )
                 val ndjson = conn.contentType?.substringBefore(';')?.trim()?.lowercase() in
                     setOf("application/x-ndjson", "application/ndjson", "application/jsonl")
-                var line: String?
-                // 顺手留一份原始文本：网关忽略 Accept 直接回整段 JSON 时，靠它兜底
+                // 顺手留一份有界原始文本：网关忽略 Accept 直接回整段 JSON 时，靠它兜底
                 val rawForFallback = java.lang.StringBuilder()
+                var streamTooLarge = false
                 try {
                     while (true) {
+                        coroutineContext.ensureActive()
+                        if (isCancelled) break
+                        mainModelRemainingMs()
                         // Flush a coalesced tail before blocking for the next network chunk.
-                        if (!reader.ready()) {
+                        if (!lineReader.hasBufferedOrReady()) {
                             if (textBlockId != null && textFrames.hasPending(accumulator.contentLength)) publishContent(true)
                             else if (currentStateProvider().isThinking && thoughtFrames.hasPending(accumulator.reasoningLength)) publishReasoning(true)
                         }
-                        line = reader.readLine() ?: break
+                        val nextLine = lineReader.readLine()
                         if (isCancelled) break
-                        val rawLine = line ?: continue
+                        mainModelRemainingMs()
+                        val rawLine = when (nextLine) {
+                            BoundedLine.Eof -> break
+                            is BoundedLine.TooLarge -> {
+                                streamTooLarge = true
+                                break
+                            }
+                            is BoundedLine.Line -> nextLine.text
+                        }
                         val currentLine = rawLine.trim()
                         if (currentLine.isEmpty()) continue
-                        if (rawForFallback.length < FALLBACK_RAW_LIMIT) {
-                            rawForFallback.append(rawLine).append('\n')
-                        }
+                        appendFallbackLine(rawForFallback, rawLine, FALLBACK_RAW_LIMIT)
                         // 兼容网关逐行裸发增量 JSON。逐行交给同一套解析器，避免一直等到 EOF。
                         val eventLine = if (ndjson && currentLine.startsWith("{")) "data: $currentLine" else currentLine
                         val parsedEvents = if (effective.protocol == ApiProtocol.ANTHROPIC_MESSAGES) {
@@ -2801,11 +2859,17 @@ class AgentDispatcher internal constructor(
                     }
                 } catch (e: Exception) {
                     finalizeStreamingVisuals()
-                    // 取消时是**我们主动 disconnect** 打断 readLine 的：这不是网络故障，
+                    // 取消时是**我们主动 disconnect** 打断阻塞读的：这不是网络故障，
                     // 当成正常收尾（继续走下面的翻牌），否则用户点了取消却看到"网络通信异常"
                     if (!isCancelled || e !is IOException) throw e
                 } finally {
-                    runCatching { reader.close() }
+                    runCatching { lineReader.close() }
+                }
+                if (streamTooLarge) {
+                    finalizeStreamingVisuals()
+                    return@withContext Result.failure(
+                        IOException("流式响应体超过 " + (MAX_RESPONSE_CHARS / 1024) + "K 字符，已中止解析")
+                    )
                 }
                 if (!isCancelled) {
                     flushThinkTail()
@@ -2813,7 +2877,7 @@ class AgentDispatcher internal constructor(
                 // 兜底：服务端回了 200 但根本没走 SSE（整段 JSON），此时所有行都不以 data: 开头，
                 // 累加器一个字都没收到 —— 不兜的话界面表现是"模型回了空消息"，而且没有任何错误提示。
                 if (!isCancelled && accumulator.content.isEmpty() && accumulator.reasoning.isEmpty() &&
-                    accumulator.toolCalls().isEmpty()
+                    accumulator.toolCalls().isEmpty() && accumulator.error == null && accumulator.finishReason == null
                 ) {
                     val fallbackEvents = parseProtocolWholeBodyEvents(rawForFallback.toString(), effective.protocol)
                     if (fallbackEvents.isNotEmpty()) {
@@ -2822,38 +2886,28 @@ class AgentDispatcher internal constructor(
                     }
                 }
             } else {
-                // 非流式分支以前把整段响应无上限读进 StringBuilder，随后 JSONObject 再复制一份 ——
-                // 网关回一个大响应（或恶意端点）在手表数百 MB 堆上直接 OOM。
-                // 这里按字符封顶；超出就中止并如实报错，不要把半截 JSON 丢给解析器。
-                val reader = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8"))
-                val sb = java.lang.StringBuilder()
-                var l: String?
-                var tooLarge = false
-                try {
-                    while (reader.readLine().also { l = it } != null) {
-                        if (isCancelled) break
-                        val current = l ?: continue
-                        if (sb.length + current.length > MAX_RESPONSE_CHARS) {
-                            tooLarge = true
-                            break
+                // 非流式分支按字符封顶；超出就中止并如实报错，不在检查前调用无上限 readLine/readText。
+                val bounded = try {
+                    InputStreamReader(conn.inputStream, Charsets.UTF_8).use { reader ->
+                        readBoundedText(reader, MAX_RESPONSE_CHARS) {
+                            if (isCancelled) throw CancellationException("cancelled")
+                            streamTimeBudget?.requireMainModelTime()
                         }
-                        sb.append(current)
                     }
                 } catch (e: IOException) {
                     if (!isCancelled) throw e
-                } finally {
-                    runCatching { reader.close() }
+                    null
                 }
-                if (isCancelled) {
+                if (isCancelled || bounded == null) {
                     return@withContext Result.failure(CancellationException("cancelled"))
                 }
-                if (tooLarge) {
+                if (bounded.truncated) {
                     return@withContext Result.failure(
                         IOException("响应体超过 " + (MAX_RESPONSE_CHARS / 1024) + "K 字符，已中止解析")
                     )
                 }
 
-                val rootJson by lazy { JSONObject(sb.toString()) }
+                val rootJson by lazy { JSONObject(bounded.text) }
                 when (effective.protocol) {
                     ApiProtocol.ANTHROPIC_MESSAGES -> {
                         val events = parseAnthropicWholeBody(rootJson)
@@ -2864,7 +2918,7 @@ class AgentDispatcher internal constructor(
                     }
                     ApiProtocol.GEMINI_NATIVE -> {
                         val events = ModelStreamParser.geminiEvents(
-                            com.example.myapplication.agent.remote.ConsoleJson.parseObject(sb.toString()).orEmpty()
+                            com.example.myapplication.agent.remote.ConsoleJson.parseObject(bounded.text).orEmpty()
                         )
                         if (events.isNotEmpty()) {
                             dispatchAccumulatedEvents(events)
@@ -2879,25 +2933,30 @@ class AgentDispatcher internal constructor(
                         }
                     }
                     ApiProtocol.OPENAI_CHAT, ApiProtocol.AZURE_OPENAI -> {
-                        val firstChoice = rootJson.optJSONArray("choices")?.optJSONObject(0)
-                        val message = firstChoice?.optJSONObject("message")
-                        if (message != null) {
-                            val events = ModelStreamParser.messageEvents(message)
-                            dispatchAccumulatedEvents(events)
-                            flushThinkTail()
-                            val finishReason = firstChoice.optString("finish_reason").takeIf { it.isNotBlank() }
-                            if (finishReason != null) accumulator.applyAll(listOf(StreamDelta.Finish(finishReason)))
-                            val usageObj = rootJson.optJSONObject("usage")
-                            if (usageObj != null) {
-                                accumulator.applyAll(
-                                    listOf(
-                                        StreamDelta.Usage(
-                                            promptTokens = usageObj.optInt("prompt_tokens", 0),
-                                            completionTokens = usageObj.optInt("completion_tokens", 0),
-                                            totalTokens = usageObj.optInt("total_tokens", 0)
+                        val errObj = rootJson.optJSONObject("error")
+                        if (errObj != null) {
+                            dispatchAccumulatedEvents(ModelStreamParser.parseErrorObjectDeltas(errObj))
+                        } else {
+                            val firstChoice = rootJson.optJSONArray("choices")?.optJSONObject(0)
+                            val message = firstChoice?.optJSONObject("message")
+                            if (message != null) {
+                                val events = ModelStreamParser.messageEvents(message)
+                                dispatchAccumulatedEvents(events)
+                                flushThinkTail()
+                                val finishReason = firstChoice.optString("finish_reason").takeIf { it.isNotBlank() }
+                                if (finishReason != null) accumulator.applyAll(listOf(StreamDelta.Finish(finishReason)))
+                                val usageObj = rootJson.optJSONObject("usage")
+                                if (usageObj != null) {
+                                    accumulator.applyAll(
+                                        listOf(
+                                            StreamDelta.Usage(
+                                                promptTokens = usageObj.optInt("prompt_tokens", 0),
+                                                completionTokens = usageObj.optInt("completion_tokens", 0),
+                                                totalTokens = usageObj.optInt("total_tokens", 0)
+                                            )
                                         )
                                     )
-                                )
+                                }
                             }
                         }
                     }
@@ -2919,6 +2978,10 @@ class AgentDispatcher internal constructor(
             }
 
             finalizeStreamingVisuals()
+
+            terminalModelFailure(accumulator)?.let { failure ->
+                return@withContext Result.failure(IllegalStateException(failure))
+            }
 
             val finalToolCalls = accumulator.toolCalls()
 
@@ -3292,8 +3355,8 @@ class AgentDispatcher internal constructor(
                 requestHeaders = spec.headers + ("Accept" to "application/json")
                 requestPayload = mapToJsonObject(spec.body)
             }
-            val payloadBytes = requestPayload.toString().toByteArray(Charsets.UTF_8)
-            val fingerprint = budget.fingerprint(endpoint, payloadBytes)
+            val payload = requestPayload.toString()
+            val payloadMeta = streamPayloadMeta(endpoint, payload)
             var dispatchedAttempts = 0
             while (true) {
                 if (isCancelled) throw CancellationException("cancelled")
@@ -3301,7 +3364,7 @@ class AgentDispatcher internal constructor(
                 runCatching { conn?.disconnect() }
                 coroutineContext.ensureActive()
                 val remainingMs = taskBudget.requireModelTime()
-                budget.consume(fingerprint)
+                budget.consume(payloadMeta.fingerprint)
                 val activeConn = NetworkGate.openConnection(URL(endpoint), activeProxyUrl(preferences)).apply {
                     requestMethod = "POST"
                     requestHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
@@ -3309,7 +3372,11 @@ class AgentDispatcher internal constructor(
                     readTimeout = preferences.subagentReadTimeoutMs.toInt().coerceAtMost(remainingMs)
                     if (shared) {
                         instanceFollowRedirects = false
-                        setFixedLengthStreamingMode(payloadBytes.size)
+                        if (payloadMeta.byteLength <= Int.MAX_VALUE) {
+                            setFixedLengthStreamingMode(payloadMeta.byteLength.toInt())
+                        } else {
+                            setFixedLengthStreamingMode(payloadMeta.byteLength)
+                        }
                     }
                     doOutput = true
                 }
@@ -3319,7 +3386,7 @@ class AgentDispatcher internal constructor(
                 taskBudget.requireModelTime()
                 val responseCode = try {
                     taskBudget.dispatches.mark(ModelDispatchRoute.SUB_AGENT, dispatchedAttempts++ > 0)
-                    activeConn.outputStream.use { it.write(payloadBytes) }
+                    activeConn.outputStream.use { writeUtf8Chunked(it, payload) }
                     activeConn.responseCode
                 } catch (e: IOException) {
                     if (isCancelled) throw CancellationException("cancelled")
@@ -3341,7 +3408,7 @@ class AgentDispatcher internal constructor(
                 coroutineContext.ensureActive()
                 taskBudget.requireModelTime()
                 if (responseCode in 200..299) break
-                val errorBody = activeConn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                val errorBody = readBoundedErrorStream(activeConn.errorStream)
                 taskBudget.requireModelTime()
                 if ((responseCode >= 500 || RetryBackoffPolicy.isRetryableStatus(responseCode)) && retriesLeft > 0) {
                     val attempt = preferences.requestRetries - retriesLeft
@@ -3357,46 +3424,44 @@ class AgentDispatcher internal constructor(
                 }
                 throw IllegalStateException("HTTP " + responseCode + if (shared) "" else ": " + errorBody.take(200))
             }
-            val reader = BufferedReader(InputStreamReader(conn!!.inputStream, "UTF-8"))
-            val sb = java.lang.StringBuilder()
-            var line: String?
-            var tooLarge = false
-            try {
-                while (reader.readLine().also { line = it } != null) {
-                    if (isCancelled) throw CancellationException("cancelled")
-                    coroutineContext.ensureActive()
-                    taskBudget.requireModelTime()
-                    val current = line ?: continue
-                    if (sb.length + current.length > MAX_RESPONSE_CHARS) {
-                        tooLarge = true
-                        break
+            val bounded = try {
+                InputStreamReader(conn!!.inputStream, Charsets.UTF_8).use { reader ->
+                    readBoundedText(reader, MAX_RESPONSE_CHARS) {
+                        if (isCancelled) throw CancellationException("cancelled")
+                        taskBudget.requireModelTime()
                     }
-                    sb.append(current)
                 }
             } catch (e: IOException) {
                 if (isCancelled) throw CancellationException("cancelled")
                 throw e
-            } finally {
-                runCatching { reader.close() }
             }
-            if (tooLarge) {
+            coroutineContext.ensureActive()
+            if (bounded.truncated) {
                 throw IOException("子代理响应体超过 " + (MAX_RESPONSE_CHARS / 1024) + "K 字符")
             }
-            val payload = sb.toString()
+            val payloadText = bounded.text
             val events = if (usesLegacySubAgentBody) {
-                val message = JSONObject(payload)
-                    .optJSONArray("choices")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("message")
-                    ?: throw IllegalStateException("响应缺少 choices[0].message")
-                ModelStreamParser.messageEvents(message)
+                val root = JSONObject(payloadText)
+                val errObj = root.optJSONObject("error")
+                if (errObj != null) {
+                    ModelStreamParser.parseErrorObjectDeltas(errObj)
+                } else {
+                    val choice = root.optJSONArray("choices")?.optJSONObject(0)
+                    val message = choice?.optJSONObject("message")
+                        ?: throw IllegalStateException("响应缺少 choices[0].message")
+                    buildList {
+                        addAll(ModelStreamParser.messageEvents(message))
+                        choice.optString("finish_reason").takeIf { it.isNotBlank() }?.let { add(StreamDelta.Finish(it)) }
+                    }
+                }
             } else {
-                parseProtocolWholeBodyEvents(payload, effective.protocol)
+                parseProtocolWholeBodyEvents(payloadText, effective.protocol)
             }
 
             // 复用主链路的同一套解析器与累加器：非流式回包的分片拼装规则不需要第二份实现
             val accumulator = StreamAccumulator()
             accumulator.applyAll(events)
+            terminalModelFailure(accumulator)?.let { throw IllegalStateException(it) }
             SubAgentTurn(
                 content = accumulator.content,
                 reasoning = accumulator.reasoning,
@@ -3470,8 +3535,11 @@ class AgentDispatcher internal constructor(
                 val code = conn.responseCode
                 val latency = System.currentTimeMillis() - startTime
                 if (code in 200..299) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    val json = JSONObject(body)
+                    val bounded = InputStreamReader(conn.inputStream, Charsets.UTF_8).use { reader ->
+                        readBoundedText(reader, MAX_RESPONSE_CHARS)
+                    }
+                    if (bounded.truncated) return@withContext -1L to emptyList()
+                    val json = JSONObject(bounded.text)
                     val dataArr = json.optJSONArray("data")
                     val result = mutableListOf<String>()
                     if (dataArr != null) {
@@ -3511,11 +3579,223 @@ class AgentDispatcher internal constructor(
         }
 
         /** SSE 兜底最多留多少原始字符：够装一整段 chat completion，又不至于让内存跟着响应体涨。 */
-        private const val FALLBACK_RAW_LIMIT = 512 * 1024
+        internal const val FALLBACK_RAW_LIMIT = 512 * 1024
 
-        /** 非流式响应体上限（字符）。超过就中止，不把半截 JSON 交给解析器。 */
-        private const val MAX_RESPONSE_CHARS = 4 * 1024 * 1024
+        /** 非流式与流式响应体上限（字符）。超过就中止，不把半截或巨型响应交给解析器。 */
+        internal const val MAX_RESPONSE_CHARS = 4 * 1024 * 1024
+
+        /** HTTP 错误响应体上限（字符）。超出时截断并附带标记。 */
+        internal const val MAX_ERROR_CHARS = 64 * 1024
+        internal const val ERROR_TRUNCATION_MARKER = "\n...[truncated]"
     }
+}
+
+internal data class BoundedReadResult(val text: String, val truncated: Boolean)
+
+internal sealed class BoundedLine {
+    data class Line(val text: String) : BoundedLine()
+    object Eof : BoundedLine()
+    data class TooLarge(val limitChars: Int, val cumulative: Boolean) : BoundedLine()
+}
+
+/**
+ * Character-bounded line reader for SSE/NDJSON streams. Enforces both per-line and cumulative
+ * character limits while reading into a fixed buffer, so a single giant line without newlines
+ * never allocates an unbounded String first. [onProgress] runs before blocking reads and after
+ * each buffer fill so callers can enforce wall-clock deadlines even on heartbeat-only streams.
+ */
+internal class BoundedLineReader(
+    private val reader: Reader,
+    private val maxLineChars: Int,
+    private val maxTotalChars: Int,
+    private val onProgress: () -> Unit = {},
+) : java.io.Closeable {
+    private val buffer = CharArray(minOf(8192, maxOf(1, minOf(maxLineChars, maxTotalChars))))
+    private var pos = 0
+    private var limit = 0
+    private var totalChars = 0L
+    private var skipNextLf = false
+    private val lineBuilder = StringBuilder()
+
+    fun hasBufferedOrReady(): Boolean = pos < limit || reader.ready()
+
+    fun readLine(): BoundedLine {
+        lineBuilder.setLength(0)
+        while (true) {
+            if (pos >= limit) {
+                onProgress()
+                val read = reader.read(buffer, 0, buffer.size)
+                onProgress()
+                if (read < 0) {
+                    return if (lineBuilder.isNotEmpty()) {
+                        val text = lineBuilder.toString()
+                        lineBuilder.setLength(0)
+                        BoundedLine.Line(text)
+                    } else {
+                        BoundedLine.Eof
+                    }
+                }
+                pos = 0
+                limit = read
+            }
+            while (pos < limit) {
+                val ch = buffer[pos++]
+                totalChars++
+                if (totalChars > maxTotalChars.toLong()) {
+                    lineBuilder.setLength(0)
+                    return BoundedLine.TooLarge(maxTotalChars, cumulative = true)
+                }
+                if (skipNextLf) {
+                    skipNextLf = false
+                    if (ch == '\n') continue
+                }
+                if (ch == '\n') {
+                    val text = lineBuilder.toString()
+                    lineBuilder.setLength(0)
+                    return BoundedLine.Line(text)
+                }
+                if (ch == '\r') {
+                    skipNextLf = true
+                    val text = lineBuilder.toString()
+                    lineBuilder.setLength(0)
+                    return BoundedLine.Line(text)
+                }
+                if (lineBuilder.length >= maxLineChars) {
+                    lineBuilder.setLength(0)
+                    return BoundedLine.TooLarge(maxLineChars, cumulative = false)
+                }
+                lineBuilder.append(ch)
+            }
+        }
+    }
+
+    override fun close() {
+        reader.close()
+    }
+}
+
+/** Reads at most [maxChars] characters from [reader], never constructing an unbounded String first. */
+internal fun readBoundedText(
+    reader: Reader,
+    maxChars: Int,
+    truncationMarker: String? = null,
+    onChunk: (() -> Unit)? = null,
+): BoundedReadResult {
+    require(maxChars >= 0) { "maxChars must be non-negative" }
+    val sb = StringBuilder()
+    val bufSize = minOf(8192, maxOf(1, maxChars))
+    val buffer = CharArray(bufSize)
+    var totalRead = 0
+    while (true) {
+        onChunk?.invoke()
+        val remainingBeforeOverflow = (maxChars.toLong() + 1L - totalRead.toLong()).coerceAtLeast(1L)
+        val toRead = minOf(buffer.size.toLong(), remainingBeforeOverflow).toInt()
+        val read = reader.read(buffer, 0, toRead)
+        if (read < 0) break
+        totalRead += read
+        if (totalRead > maxChars) {
+            val allowed = maxChars - sb.length
+            if (truncationMarker == null) {
+                return BoundedReadResult("", truncated = true)
+            }
+            if (allowed > 0) sb.append(buffer, 0, allowed)
+            if (maxChars > truncationMarker.length) {
+                var cut = maxChars - truncationMarker.length
+                if (cut > 0 && cut <= sb.length && sb[cut - 1].isHighSurrogate()) cut--
+                sb.setLength(cut)
+                sb.append(truncationMarker)
+            } else if (sb.length > maxChars) {
+                sb.setLength(maxChars)
+            }
+            return BoundedReadResult(sb.toString(), truncated = true)
+        }
+        sb.append(buffer, 0, read)
+    }
+    return BoundedReadResult(sb.toString(), truncated = false)
+}
+
+internal fun readBoundedErrorStream(
+    stream: InputStream?,
+    maxChars: Int = AgentDispatcher.MAX_ERROR_CHARS,
+): String {
+    if (stream == null) return ""
+    return InputStreamReader(stream, Charsets.UTF_8).use { reader ->
+        readBoundedText(reader, maxChars, AgentDispatcher.ERROR_TRUNCATION_MARKER).text
+    }
+}
+
+/** Appends [rawLine] (plus newline when room remains) without exceeding [limit] characters. */
+internal fun appendFallbackLine(
+    rawForFallback: StringBuilder,
+    rawLine: String,
+    limit: Int = AgentDispatcher.FALLBACK_RAW_LIMIT,
+) {
+    val remaining = limit - rawForFallback.length
+    if (remaining <= 0) return
+    if (rawLine.length <= remaining) {
+        rawForFallback.append(rawLine)
+        if (rawForFallback.length < limit) rawForFallback.append('\n')
+    } else {
+        rawForFallback.append(rawLine, 0, remaining)
+    }
+}
+
+internal data class StreamedPayloadMeta(val fingerprint: ByteArray, val byteLength: Long)
+
+private fun forEachUtf8Chunk(text: String, onChunk: (ByteArray, Int) -> Unit) {
+    if (text.isEmpty()) return
+    val encoder = Charsets.UTF_8.newEncoder()
+        .onMalformedInput(CodingErrorAction.REPLACE)
+        .onUnmappableCharacter(CodingErrorAction.REPLACE)
+    val charBuf = CharBuffer.allocate(2048)
+    val byteArray = ByteArray(4096)
+    val byteBuf = ByteBuffer.wrap(byteArray)
+    var offset = 0
+    while (offset < text.length) {
+        val copyLen = minOf(charBuf.remaining(), text.length - offset)
+        charBuf.put(text, offset, offset + copyLen)
+        offset += copyLen
+        charBuf.flip()
+        val endOfInput = offset >= text.length
+        while (true) {
+            val result = encoder.encode(charBuf, byteBuf, endOfInput)
+            if (byteBuf.position() > 0) {
+                onChunk(byteArray, byteBuf.position())
+                byteBuf.clear()
+            }
+            if (!result.isOverflow) break
+        }
+        charBuf.compact()
+    }
+    while (true) {
+        val result = encoder.flush(byteBuf)
+        if (byteBuf.position() > 0) {
+            onChunk(byteArray, byteBuf.position())
+            byteBuf.clear()
+        }
+        if (!result.isOverflow) break
+    }
+}
+
+/**
+ * Computes SHA-256(endpoint_utf8 || 0x00 || payload_utf8) and exact UTF-8 byte length incrementally
+ * without allocating a full-size UTF-8 ByteArray copy of [payload].
+ */
+internal fun streamPayloadMeta(endpoint: String, payload: String): StreamedPayloadMeta {
+    val digest = MessageDigest.getInstance("SHA-256")
+    forEachUtf8Chunk(endpoint) { bytes, length -> digest.update(bytes, 0, length) }
+    digest.update(0.toByte())
+    var byteLength = 0L
+    forEachUtf8Chunk(payload) { bytes, length ->
+        digest.update(bytes, 0, length)
+        byteLength += length
+    }
+    return StreamedPayloadMeta(digest.digest(), byteLength)
+}
+
+internal fun writeUtf8Chunked(output: OutputStream, payload: String) {
+    forEachUtf8Chunk(payload) { bytes, length -> output.write(bytes, 0, length) }
+    output.flush()
 }
 
 /**
@@ -3541,12 +3821,16 @@ internal fun parseProtocolWholeBodyEvents(raw: String, protocol: ApiProtocol): L
             )
             ApiProtocol.OPENAI_RESPONSES -> parseResponsesWholeBody(JSONObject(trimmed))
             ApiProtocol.OPENAI_CHAT, ApiProtocol.AZURE_OPENAI -> {
-                val message = JSONObject(trimmed)
-                    .optJSONArray("choices")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("message")
-                    ?: return emptyList()
-                ModelStreamParser.messageEvents(message)
+                val root = JSONObject(trimmed)
+                root.optJSONObject("error")?.let { errObj ->
+                    return ModelStreamParser.parseErrorObjectDeltas(errObj)
+                }
+                val choice = root.optJSONArray("choices")?.optJSONObject(0)
+                val message = choice?.optJSONObject("message") ?: return emptyList()
+                buildList {
+                    addAll(ModelStreamParser.messageEvents(message))
+                    choice.optString("finish_reason").takeIf { it.isNotBlank() }?.let { add(StreamDelta.Finish(it)) }
+                }
             }
         }
     } catch (_: Throwable) {
@@ -3556,6 +3840,11 @@ internal fun parseProtocolWholeBodyEvents(raw: String, protocol: ApiProtocol): L
 
 private fun parseResponsesWholeBody(root: JSONObject): List<StreamDelta> {
     val events = mutableListOf<StreamDelta>()
+    root.optJSONObject("error")?.let { errObj ->
+        val code = errObj.optString("code").ifBlank { errObj.optString("type") }.ifBlank { "response_failed" }
+        val message = errObj.optString("message").ifBlank { "模型响应失败: $code" }
+        events += StreamDelta.Error(code = code, message = message, terminal = true, onlyIfEmpty = false)
+    }
     val outputArr = root.optJSONArray("output")
     if (outputArr != null) {
         for (i in 0 until outputArr.length()) {
@@ -3594,13 +3883,34 @@ private fun parseResponsesWholeBody(root: JSONObject): List<StreamDelta> {
                         )
                     }
                 }
+                "refusal" -> {
+                    val refusal = item.optString("refusal").ifBlank { item.optString("text") }.ifBlank { "模型拒绝了该请求" }
+                    events += StreamDelta.Error(
+                        code = "refusal",
+                        message = refusal,
+                        terminal = true,
+                        onlyIfEmpty = true,
+                        replaceMessage = true,
+                    )
+                }
                 "message" -> {
                     val contentArr = item.optJSONArray("content")
                     if (contentArr != null) {
                         for (j in 0 until contentArr.length()) {
                             val part = contentArr.optJSONObject(j) ?: continue
                             val partType = part.optString("type")
-                            if (partType == "output_text" || partType == "text" || partType.isEmpty()) {
+                            if (partType == "refusal") {
+                                val refusal = part.optString("refusal")
+                                    .ifBlank { part.optString("text") }
+                                    .ifBlank { "模型拒绝了该请求" }
+                                events += StreamDelta.Error(
+                                    code = "refusal",
+                                    message = refusal,
+                                    terminal = true,
+                                    onlyIfEmpty = true,
+                                    replaceMessage = true,
+                                )
+                            } else if (partType == "output_text" || partType == "text" || partType.isEmpty()) {
                                 part.optString("text").takeIf { it.isNotEmpty() }?.let {
                                     events += StreamDelta.Content(it)
                                 }
@@ -3616,7 +3926,30 @@ private fun parseResponsesWholeBody(root: JSONObject): List<StreamDelta> {
             events += StreamDelta.Content(it)
         }
     }
-    root.optString("status").takeIf { it.isNotBlank() }?.let { events += StreamDelta.Finish(it) }
+    val status = root.optString("status").takeIf { it.isNotBlank() }
+    if (status != null) {
+        events += StreamDelta.Finish(status)
+        when (status.lowercase(Locale.ROOT)) {
+            "failed" -> if (events.none { it is StreamDelta.Error && !it.onlyIfEmpty }) {
+                events += StreamDelta.Error(
+                    code = "response_failed",
+                    message = "模型响应失败",
+                    terminal = true,
+                    onlyIfEmpty = false,
+                )
+            }
+            "incomplete" -> {
+                val reason = root.optJSONObject("incomplete_details")?.optString("reason")
+                    ?.takeIf { it.isNotBlank() } ?: "incomplete"
+                events += StreamDelta.Error(
+                    code = "incomplete",
+                    message = "模型响应未完成: $reason",
+                    terminal = true,
+                    onlyIfEmpty = false,
+                )
+            }
+        }
+    }
     root.optJSONObject("usage")?.let { usage ->
         val inputTokens = usage.optInt("input_tokens", 0)
         val outputTokens = usage.optInt("output_tokens", 0)
@@ -3721,6 +4054,21 @@ internal fun buildMainRequestBody(
 }
 
 private fun parseAnthropicWholeBody(root: JSONObject): List<StreamDelta> {
+    if (root.optString("type") == "error") {
+        val errObj = root.optJSONObject("error")
+        return if (errObj != null) {
+            ModelStreamParser.parseErrorObjectDeltas(errObj)
+        } else {
+            listOf(
+                StreamDelta.Error(code = "provider_error", message = "模型服务返回错误", terminal = true, onlyIfEmpty = false),
+                StreamDelta.Finish("error"),
+                StreamDelta.Done,
+            )
+        }
+    }
+    root.optJSONObject("error")?.let { errObj ->
+        return ModelStreamParser.parseErrorObjectDeltas(errObj)
+    }
     val events = mutableListOf<StreamDelta>()
     val contentArr = root.optJSONArray("content")
     if (contentArr != null) {
@@ -3844,6 +4192,8 @@ internal fun buildProtocolRequestSpec(
     /** Input has already been projected and bounded by the dispatcher context adapter. */
     preprojectedContext: Boolean = false,
     allowParallelToolCalls: Boolean = preferences.parallelToolCalls,
+    /** Set false when the caller serializes the body through another builder to avoid duplicate work. */
+    includeBody: Boolean = true,
 ): ProtocolRequestSpec {
     val streamFlag = forceStream ?: preferences.streamMode
     val resolvedApiKey = apiKeyOverride?.trim()?.ifEmpty { null } ?: preferences.apiKey.trim()
@@ -3852,6 +4202,50 @@ internal fun buildProtocolRequestSpec(
     val temperature = effectiveSettings?.temperature ?: preferences.temperature.toDouble()
     val topP = effectiveSettings?.topP ?: preferences.samplingTopP.toDouble()
     val maxTokens = effectiveSettings?.maxOutputTokens ?: preferences.maxOutputTokens
+
+    if (!includeBody) {
+        val endpoint = when (protocol) {
+            ApiProtocol.ANTHROPIC_MESSAGES -> when {
+                base.endsWith("/messages") -> base
+                base.endsWith("/v1") -> "$base/messages"
+                else -> "$base/v1/messages"
+            }
+            ApiProtocol.GEMINI_NATIVE -> if (base.contains(":generateContent") || base.contains(":streamGenerateContent")) {
+                base
+            } else {
+                val action = if (streamFlag) "streamGenerateContent?alt=sse" else "generateContent"
+                "$base/models/$modelName:$action"
+            }
+            ApiProtocol.OPENAI_RESPONSES -> if (base.endsWith("/responses")) base else "$base/responses"
+            ApiProtocol.OPENAI_CHAT, ApiProtocol.AZURE_OPENAI ->
+                if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
+        }
+        val headers = when (protocol) {
+            ApiProtocol.ANTHROPIC_MESSAGES -> mergedCustomHeaders(
+                preferences,
+                mapOf(
+                    "Content-Type" to "application/json; charset=utf-8",
+                    "x-api-key" to resolvedApiKey,
+                    "anthropic-version" to "2023-06-01"
+                )
+            )
+            ApiProtocol.GEMINI_NATIVE -> mergedCustomHeaders(
+                preferences,
+                mapOf(
+                    "Content-Type" to "application/json; charset=utf-8",
+                    "x-goog-api-key" to resolvedApiKey
+                )
+            )
+            ApiProtocol.OPENAI_RESPONSES, ApiProtocol.OPENAI_CHAT, ApiProtocol.AZURE_OPENAI -> mergedCustomHeaders(
+                preferences,
+                mapOf(
+                    "Content-Type" to "application/json; charset=utf-8",
+                    "Authorization" to "Bearer $resolvedApiKey"
+                )
+            )
+        }
+        return ProtocolRequestSpec(protocol, endpoint, headers, emptyMap())
+    }
 
     val turnsLimit = preferences.maxContextTurns
     val systemMsg = history.firstOrNull { it.role == AgentRole.SYSTEM }

@@ -3,7 +3,9 @@ package com.example.myapplication.agent
 import com.example.myapplication.agent.privilege.PrivilegeManager
 import com.example.myapplication.agent.privilege.PrivilegeBackend
 import com.example.myapplication.agent.privilege.PrivilegedShell
+import com.example.myapplication.agent.privilege.ROOT_FINAL_AUDIT_FAILURE_MESSAGE
 import com.example.myapplication.agent.privilege.ShellResult
+import com.example.myapplication.agent.privilege.parseRootAuditFailureExitCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -14,9 +16,11 @@ data class ShellRun(
     val stdout: String,
     val stderr: String,
     val backend: String,
-    val timedOut: Boolean = false
+    val timedOut: Boolean = false,
+    val auditFailed: Boolean = false,
+    val originalExitCode: Int? = null,
 ) {
-    val isSuccess: Boolean get() = exitCode == 0
+    val isSuccess: Boolean get() = exitCode == 0 && !auditFailed
 }
 
 /**
@@ -82,14 +86,7 @@ class PrivilegeShellRunner(private val privilege: PrivilegeManager) : Privileged
         }
         val shell = privilege.shellFor(status.activeBackend)
         val result = runPrivilegedCommand(shell, command, timeoutMs)
-        return ShellRun(
-            command = command,
-            exitCode = result.exitCode,
-            stdout = result.stdout,
-            stderr = result.stderr,
-            backend = status.activeBackend.name,
-            timedOut = result.stderr.startsWith("timeout after ")
-        )
+        return result.toShellRun(command, status.activeBackend)
     }
 
     override suspend fun runRoot(command: String, timeoutMs: Long): ShellRun {
@@ -113,13 +110,26 @@ class PrivilegeShellRunner(private val privilege: PrivilegeManager) : Privileged
         }
 
         val result = runPrivilegedCommand(privilege.shellFor(PrivilegeBackend.ROOT), command, timeoutMs)
+        return result.toShellRun(command, PrivilegeBackend.ROOT)
+    }
+
+    private fun ShellResult.toShellRun(command: String, backend: PrivilegeBackend): ShellRun {
+        val auditFailed = backend == PrivilegeBackend.ROOT &&
+            stderr.contains(ROOT_FINAL_AUDIT_FAILURE_MESSAGE)
+        val originalExitCode = if (auditFailed) {
+            parseRootAuditFailureExitCode(stderr) ?: exitCode.takeIf { it != -1 }
+        } else {
+            null
+        }
         return ShellRun(
             command = command,
-            exitCode = result.exitCode,
-            stdout = result.stdout,
-            stderr = result.stderr,
-            backend = PrivilegeBackend.ROOT.name,
-            timedOut = result.stderr.startsWith("timeout after ")
+            exitCode = if (auditFailed) -1 else exitCode,
+            stdout = stdout,
+            stderr = stderr,
+            backend = backend.name,
+            timedOut = stderr.startsWith("timeout after "),
+            auditFailed = auditFailed,
+            originalExitCode = originalExitCode,
         )
     }
 

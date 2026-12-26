@@ -39,7 +39,33 @@ interface ReminderLedger {
 
     fun hasReconciliationForReminder(reminderId: String): Boolean = false
 
+    fun hasOtherReconciliationForReminder(reminderId: String, excludedOperationKey: String): Boolean =
+        listReconciliations().any { it.reminderId == reminderId && it.operationKey != excludedOperationKey }
+
     fun listReconciliations(): List<ReminderReconciliation> = emptyList()
+
+    /**
+     * Prunes old or excess terminal reconciliation markers only. Active/pending and unknown
+     * outcome markers required for idempotency are never removed.
+     */
+    fun pruneReconciliations(
+        maxAgeMs: Long = DEFAULT_TERMINAL_RETENTION_MS,
+        maxTerminalCount: Int = MAX_TERMINAL_RECONCILIATIONS,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int = 0
+
+    companion object {
+        const val DEFAULT_TERMINAL_RETENTION_MS = 7L * 24L * 60L * 60_000L
+        const val MAX_TERMINAL_RECONCILIATIONS = 128
+        val TERMINAL_DETAIL_CODES: Set<String> = setOf(
+            "resolved",
+            "completed",
+            "cancelled",
+            "superseded"
+        )
+
+        fun isTerminalDetailCode(detailCode: String): Boolean = detailCode in TERMINAL_DETAIL_CODES
+    }
 }
 
 data class ReminderReconciliation(
@@ -90,7 +116,13 @@ internal class SharedPreferencesReminderLedger(
     override fun recordReconciliation(marker: ReminderReconciliation): Boolean = synchronized(PROCESS_LOCK) {
         val markers = readReconciliations().toMutableList()
         if (markers.none { it.operationKey == marker.operationKey }) markers += marker
-        val encoded = JSONArray().apply { markers.forEach { put(it.toJson()) } }.toString()
+        val pruned = pruneMarkerList(
+            markers,
+            ReminderLedger.DEFAULT_TERMINAL_RETENTION_MS,
+            ReminderLedger.MAX_TERMINAL_RECONCILIATIONS,
+            marker.createdAtMs
+        ).first
+        val encoded = JSONArray().apply { pruned.forEach { put(it.toJson()) } }.toString()
         prefs.edit().putString(ReminderStore.KEY_RECONCILIATIONS, encoded).commit()
     }
 
@@ -106,7 +138,13 @@ internal class SharedPreferencesReminderLedger(
         val markers = readReconciliations().toMutableList()
         val index = markers.indexOfFirst { it.operationKey == marker.operationKey }
         if (index >= 0) markers[index] = marker else markers += marker
-        val encoded = JSONArray().apply { markers.forEach { put(it.toJson()) } }.toString()
+        val pruned = pruneMarkerList(
+            markers,
+            ReminderLedger.DEFAULT_TERMINAL_RETENTION_MS,
+            ReminderLedger.MAX_TERMINAL_RECONCILIATIONS,
+            marker.createdAtMs
+        ).first
+        val encoded = JSONArray().apply { pruned.forEach { put(it.toJson()) } }.toString()
         prefs.edit().putString(ReminderStore.KEY_RECONCILIATIONS, encoded).commit()
     }
 
@@ -124,8 +162,49 @@ internal class SharedPreferencesReminderLedger(
         readReconciliations().any { it.reminderId == reminderId }
     }
 
+    override fun hasOtherReconciliationForReminder(
+        reminderId: String,
+        excludedOperationKey: String
+    ): Boolean = synchronized(PROCESS_LOCK) {
+        readReconciliations().any { it.reminderId == reminderId && it.operationKey != excludedOperationKey }
+    }
+
     override fun listReconciliations(): List<ReminderReconciliation> = synchronized(PROCESS_LOCK) {
         readReconciliations()
+    }
+
+    override fun pruneReconciliations(
+        maxAgeMs: Long,
+        maxTerminalCount: Int,
+        nowMs: Long
+    ): Int = synchronized(PROCESS_LOCK) {
+        val current = readReconciliations()
+        val (kept, removed) = pruneMarkerList(current, maxAgeMs, maxTerminalCount, nowMs)
+        if (removed > 0) {
+            val encoded = JSONArray().apply { kept.forEach { put(it.toJson()) } }.toString()
+            check(prefs.edit().putString(ReminderStore.KEY_RECONCILIATIONS, encoded).commit())
+        }
+        removed
+    }
+
+    private fun pruneMarkerList(
+        markers: List<ReminderReconciliation>,
+        maxAgeMs: Long,
+        maxTerminalCount: Int,
+        nowMs: Long
+    ): Pair<List<ReminderReconciliation>, Int> {
+        val safeMaxAge = maxAgeMs.coerceAtLeast(0L)
+        val cutoff = if (nowMs > Long.MIN_VALUE + safeMaxAge) nowMs - safeMaxAge else Long.MIN_VALUE
+        val safeMaxCount = maxTerminalCount.coerceAtLeast(0)
+        val survivingTerminalKeys = markers
+            .filter { ReminderLedger.isTerminalDetailCode(it.detailCode) && it.createdAtMs >= cutoff }
+            .sortedWith(compareByDescending<ReminderReconciliation> { it.createdAtMs }.thenByDescending { it.operationKey })
+            .take(safeMaxCount)
+            .mapTo(mutableSetOf()) { it.operationKey }
+        val kept = markers.filter {
+            !ReminderLedger.isTerminalDetailCode(it.detailCode) || it.operationKey in survivingTerminalKeys
+        }
+        return kept to (markers.size - kept.size)
     }
 
     private fun load(): List<ReminderRecord> {
@@ -190,6 +269,7 @@ internal class SqliteReminderLedger(
                     "$COLUMN_META_KEY TEXT PRIMARY KEY, " +
                     "$COLUMN_META_VALUE TEXT NOT NULL)"
             )
+            ensureReconciliationIndexes(db)
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -212,7 +292,28 @@ internal class SqliteReminderLedger(
                         "$COLUMN_META_VALUE TEXT NOT NULL)"
                 )
             }
+            if (oldVersion < 4) {
+                ensureReconciliationIndexes(db)
+            }
         }
+
+        override fun onOpen(db: SQLiteDatabase) {
+            super.onOpen(db)
+            if (!db.isReadOnly) {
+                ensureReconciliationIndexes(db)
+            }
+        }
+    }
+
+    private fun ensureReconciliationIndexes(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS $INDEX_RECONCILIATION_REMINDER_ID " +
+                "ON $RECONCILIATION_TABLE ($COLUMN_REMINDER_ID)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS $INDEX_RECONCILIATION_CREATED_AT " +
+                "ON $RECONCILIATION_TABLE ($COLUMN_CREATED_AT)"
+        )
     }
 
     override fun <T> transaction(block: (MutableList<ReminderRecord>) -> T): T {
@@ -258,6 +359,14 @@ internal class SqliteReminderLedger(
                         marker.detailCode
                     )
                 )
+                if (ReminderLedger.isTerminalDetailCode(marker.detailCode)) {
+                    pruneReconciliationsInDb(
+                        db,
+                        ReminderLedger.DEFAULT_TERMINAL_RETENTION_MS,
+                        ReminderLedger.MAX_TERMINAL_RECONCILIATIONS,
+                        marker.createdAtMs
+                    )
+                }
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
@@ -312,6 +421,14 @@ internal class SqliteReminderLedger(
                 values.put(COLUMN_OPERATION_KEY, marker.operationKey)
                 check(db.insertWithOnConflict(RECONCILIATION_TABLE, null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L)
             }
+            if (ReminderLedger.isTerminalDetailCode(marker.detailCode)) {
+                pruneReconciliationsInDb(
+                    db,
+                    ReminderLedger.DEFAULT_TERMINAL_RETENTION_MS,
+                    ReminderLedger.MAX_TERMINAL_RECONCILIATIONS,
+                    marker.createdAtMs
+                )
+            }
             db.setTransactionSuccessful()
             true
         } finally {
@@ -326,6 +443,20 @@ internal class SqliteReminderLedger(
             arrayOf(operationKey)
         )
         true
+    }
+
+    override fun findReconciliation(operationKey: String): ReminderReconciliation? = synchronized(localLock) {
+        val db = helper.readableDatabase
+        db.query(
+            RECONCILIATION_TABLE,
+            null,
+            "$COLUMN_OPERATION_KEY = ?",
+            arrayOf(operationKey),
+            null, null, null, "1"
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return@synchronized null
+            cursorToReconciliation(cursor)
+        }
     }
 
     override fun hasReconciliation(operationKey: String): Boolean = synchronized(localLock) {
@@ -350,29 +481,84 @@ internal class SqliteReminderLedger(
         ).use { it.moveToFirst() }
     }
 
+    override fun hasOtherReconciliationForReminder(
+        reminderId: String,
+        excludedOperationKey: String
+    ): Boolean = synchronized(localLock) {
+        val db = helper.readableDatabase
+        db.query(
+            RECONCILIATION_TABLE,
+            arrayOf(COLUMN_OPERATION_KEY),
+            "$COLUMN_REMINDER_ID = ? AND $COLUMN_OPERATION_KEY != ?",
+            arrayOf(reminderId, excludedOperationKey),
+            null, null, null, "1"
+        ).use { it.moveToFirst() }
+    }
+
     override fun listReconciliations(): List<ReminderReconciliation> = synchronized(localLock) {
         val db = helper.readableDatabase
         db.query(RECONCILIATION_TABLE, null, null, null, null, null, "$COLUMN_CREATED_AT ASC").use { cursor ->
             buildList(cursor.count) {
-                val key = cursor.getColumnIndexOrThrow(COLUMN_OPERATION_KEY)
-                val op = cursor.getColumnIndexOrThrow(COLUMN_OPERATION)
-                val id = cursor.getColumnIndexOrThrow(COLUMN_REMINDER_ID)
-                val rev = cursor.getColumnIndexOrThrow(COLUMN_REVISION)
-                val created = cursor.getColumnIndexOrThrow(COLUMN_CREATED_AT)
-                val detail = cursor.getColumnIndexOrThrow(COLUMN_DETAIL)
-                while (cursor.moveToNext()) add(
-                    ReminderReconciliation(
-                        operationKey = cursor.getString(key),
-                        operation = cursor.getString(op),
-                        reminderId = cursor.getString(id),
-                        revision = if (cursor.isNull(rev)) null else cursor.getInt(rev),
-                        createdAtMs = cursor.getLong(created),
-                        detailCode = cursor.getString(detail)
-                    )
-                )
+                while (cursor.moveToNext()) add(cursorToReconciliation(cursor))
             }
         }
     }
+
+    override fun pruneReconciliations(
+        maxAgeMs: Long,
+        maxTerminalCount: Int,
+        nowMs: Long
+    ): Int = synchronized(localLock) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val removed = pruneReconciliationsInDb(db, maxAgeMs, maxTerminalCount, nowMs)
+            db.setTransactionSuccessful()
+            removed
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun pruneReconciliationsInDb(
+        db: SQLiteDatabase,
+        maxAgeMs: Long,
+        maxTerminalCount: Int,
+        nowMs: Long
+    ): Int {
+        val terminalCodes = ReminderLedger.TERMINAL_DETAIL_CODES.toTypedArray()
+        val placeholders = terminalCodes.joinToString(",") { "?" }
+        val safeMaxAge = maxAgeMs.coerceAtLeast(0L)
+        val cutoff = if (nowMs > Long.MIN_VALUE + safeMaxAge) nowMs - safeMaxAge else Long.MIN_VALUE
+        val deletedByAge = db.delete(
+            RECONCILIATION_TABLE,
+            "$COLUMN_DETAIL IN ($placeholders) AND $COLUMN_CREATED_AT < $cutoff",
+            terminalCodes
+        )
+        val safeMaxCount = maxTerminalCount.coerceAtLeast(0)
+        val deletedByCount = db.delete(
+            RECONCILIATION_TABLE,
+            "$COLUMN_OPERATION_KEY IN (" +
+                "SELECT $COLUMN_OPERATION_KEY FROM $RECONCILIATION_TABLE " +
+                "WHERE $COLUMN_DETAIL IN ($placeholders) " +
+                "ORDER BY $COLUMN_CREATED_AT DESC, $COLUMN_OPERATION_KEY DESC " +
+                "LIMIT -1 OFFSET $safeMaxCount)",
+            terminalCodes
+        )
+        return deletedByAge + deletedByCount
+    }
+
+    private fun cursorToReconciliation(cursor: android.database.Cursor): ReminderReconciliation =
+        ReminderReconciliation(
+            operationKey = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_OPERATION_KEY)),
+            operation = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_OPERATION)),
+            reminderId = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_REMINDER_ID)),
+            revision = cursor.getColumnIndexOrThrow(COLUMN_REVISION).let {
+                if (cursor.isNull(it)) null else cursor.getInt(it)
+            },
+            createdAtMs = cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_CREATED_AT)),
+            detailCode = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_DETAIL))
+        )
 
     private fun readOrMigrate(db: SQLiteDatabase): List<ReminderRecord> {
         val records = db.rawQuery("SELECT $COLUMN_RECORDS FROM $TABLE_NAME WHERE $COLUMN_ID = 1", null).use { cursor ->
@@ -450,9 +636,11 @@ internal class SqliteReminderLedger(
 
     internal companion object {
         const val DATABASE_NAME = "wrist_reminders.db"
-        const val DB_VERSION = 3
+        const val DB_VERSION = 4
         const val TABLE_NAME = "reminder_ledger"
         const val RECONCILIATION_TABLE = "reminder_reconciliation"
+        const val INDEX_RECONCILIATION_REMINDER_ID = "idx_reminder_reconciliation_reminder_id"
+        const val INDEX_RECONCILIATION_CREATED_AT = "idx_reminder_reconciliation_created_at"
         const val COLUMN_ID = BaseColumns._ID
         const val COLUMN_RECORDS = "records_json"
         const val COLUMN_OPERATION_KEY = "operation_key"

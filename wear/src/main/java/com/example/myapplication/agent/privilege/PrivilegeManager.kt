@@ -9,6 +9,7 @@ import com.example.myapplication.agent.AuditOutcome
 import com.example.myapplication.agent.AuditRecord
 import com.example.myapplication.agent.AgentPreferences
 import com.example.myapplication.agent.RootChannel
+import com.example.myapplication.agent.ShellDanger
 import com.example.myapplication.agent.ShellPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -20,9 +21,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 import java.io.File
+
+internal const val ROOT_FINAL_AUDIT_FAILURE_MESSAGE = "Root 命令已结束，但最终审计回执写入失败"
+private const val ROOT_ORIGINAL_EXIT_CODE_PREFIX = "original_exit_code="
+private val ROOT_FINAL_AUDIT_FAILURE_PATTERN = Regex(
+    Regex.escape(ROOT_FINAL_AUDIT_FAILURE_MESSAGE) + """\s+\(original_exit_code=(-?\d+)\)"""
+)
+
+internal fun parseRootAuditFailureExitCode(stderr: String): Int? =
+    ROOT_FINAL_AUDIT_FAILURE_PATTERN.findAll(stderr).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
 
 /**
  * 特权执行门面：探测三种后端、按 ROOT > SHIZUKU > DIRECT 选定、转发命令、代办 Shizuku 授权。
@@ -40,6 +52,7 @@ class PrivilegeManager(
 ) {
     private val ownsScope: Boolean = externalScope == null
     private val scope: CoroutineScope = externalScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val rootPolicyMutex = Mutex()
 
     private val _status = MutableStateFlow(PrivilegeStatus())
     val status: StateFlow<PrivilegeStatus> = _status.asStateFlow()
@@ -189,56 +202,69 @@ class PrivilegeManager(
         false
     }
 
+    private fun rootChannelRejection(risk: ShellDanger): String? {
+        val rootChannel = runCatching { rootChannelProvider() }.getOrNull()
+        return when {
+            rootChannel == null -> "Root 通道状态不可用，已拒绝执行"
+            rootChannel == RootChannel.OFF -> "Root 通道已关闭"
+            rootChannel == RootChannel.STRICT && risk != ShellDanger.SAFE ->
+                "Root 严格通道仅允许只读命令"
+            else -> null
+        }
+    }
+
     private suspend fun executeAuditedRootCommand(command: String, timeoutMs: Long): ShellResult =
         withContext(Dispatchers.IO) {
             val risk = ShellPolicy.dangerOf(command)
-            val rootChannel = runCatching { rootChannelProvider() }.getOrNull()
-            val started = auditLogStore.append(
-                AuditRecord(
-                    operation = AuditOperation.SHELL_COMMAND,
-                    backend = PrivilegeBackend.ROOT,
-                    risk = risk,
-                    outcome = AuditOutcome.STARTED,
-                )
-            )
-            if (started.isFailure) {
-                return@withContext ShellResult.failure("Root 执行已拒绝：审计账本不可写")
-            }
-            val rejection = when {
-                rootChannel == null -> "Root 通道状态不可用，已拒绝执行"
-                rootChannel == RootChannel.OFF -> "Root 通道已关闭"
-                rootChannel == RootChannel.STRICT && risk != com.example.myapplication.agent.ShellDanger.SAFE ->
-                    "Root 严格通道仅允许只读命令"
-                else -> null
-            }
-            if (rejection != null) {
-                auditLogStore.append(
+            rootPolicyMutex.withLock {
+                val started = auditLogStore.append(
                     AuditRecord(
                         operation = AuditOperation.SHELL_COMMAND,
                         backend = PrivilegeBackend.ROOT,
                         risk = risk,
-                        outcome = AuditOutcome.DENIED,
-                        exitCode = -1,
+                        outcome = AuditOutcome.STARTED,
                     )
                 )
-                return@withContext ShellResult.failure(rejection)
-            }
+                if (started.isFailure) {
+                    return@withLock ShellResult.failure("Root 执行已拒绝：审计账本不可写")
+                }
+                // Re-read the live channel state right before execution so a concurrent
+                // MAXIMUM -> STRICT (or OFF) tightening during audit I/O cannot slip through.
+                val rejection = rootChannelRejection(risk)
+                if (rejection != null) {
+                    auditLogStore.append(
+                        AuditRecord(
+                            operation = AuditOperation.SHELL_COMMAND,
+                            backend = PrivilegeBackend.ROOT,
+                            risk = risk,
+                            outcome = AuditOutcome.DENIED,
+                            exitCode = -1,
+                        )
+                    )
+                    return@withLock ShellResult.failure(rejection)
+                }
 
-            val result = recordCancellation(risk) { rootShell.run(command, timeoutMs) }
-            val recorded = auditLogStore.append(
-                AuditRecord(
-                    operation = AuditOperation.SHELL_COMMAND,
-                    backend = PrivilegeBackend.ROOT,
-                    risk = risk,
-                    outcome = if (result.isSuccess) AuditOutcome.SUCCEEDED else AuditOutcome.FAILED,
-                    exitCode = result.exitCode,
+                val result = recordCancellation(risk) { rootShell.run(command, timeoutMs) }
+                val recorded = auditLogStore.append(
+                    AuditRecord(
+                        operation = AuditOperation.SHELL_COMMAND,
+                        backend = PrivilegeBackend.ROOT,
+                        risk = risk,
+                        outcome = if (result.isSuccess) AuditOutcome.SUCCEEDED else AuditOutcome.FAILED,
+                        exitCode = result.exitCode,
+                    )
                 )
-            )
-            if (recorded.isFailure) {
-                result.copy(stderr = listOf(result.stderr, "Root 命令已结束，但最终审计回执写入失败")
-                    .filter(String::isNotBlank).joinToString("\n"))
-            } else {
-                result
+                if (recorded.isFailure) {
+                    val auditNote = "$ROOT_FINAL_AUDIT_FAILURE_MESSAGE ($ROOT_ORIGINAL_EXIT_CODE_PREFIX${result.exitCode})"
+                    result.copy(
+                        exitCode = -1,
+                        stderr = listOf(result.stderr, auditNote)
+                            .filter(String::isNotBlank)
+                            .joinToString("\n"),
+                    )
+                } else {
+                    result
+                }
             }
         }
 
@@ -246,35 +272,49 @@ class PrivilegeManager(
     private suspend fun probeRootAvailability(): Boolean {
         if (!isRootChannelEnabled()) return false
         return withContext(Dispatchers.IO) {
-            val started = auditLogStore.append(
-                AuditRecord(
-                    operation = AuditOperation.SHELL_COMMAND,
-                    backend = PrivilegeBackend.ROOT,
-                    risk = com.example.myapplication.agent.ShellDanger.SAFE,
-                    outcome = AuditOutcome.STARTED,
+            rootPolicyMutex.withLock {
+                val started = auditLogStore.append(
+                    AuditRecord(
+                        operation = AuditOperation.SHELL_COMMAND,
+                        backend = PrivilegeBackend.ROOT,
+                        risk = ShellDanger.SAFE,
+                        outcome = AuditOutcome.STARTED,
+                    )
                 )
-            )
-            if (started.isFailure) return@withContext false
+                if (started.isFailure) return@withLock false
+                if (!isRootChannelEnabled()) {
+                    auditLogStore.append(
+                        AuditRecord(
+                            operation = AuditOperation.SHELL_COMMAND,
+                            backend = PrivilegeBackend.ROOT,
+                            risk = ShellDanger.SAFE,
+                            outcome = AuditOutcome.DENIED,
+                            exitCode = -1,
+                        )
+                    )
+                    return@withLock false
+                }
 
-            val available = recordCancellation(com.example.myapplication.agent.ShellDanger.SAFE) {
-                rootShell.isAvailable()
-            }
-            val recorded = auditLogStore.append(
-                AuditRecord(
-                    operation = AuditOperation.SHELL_COMMAND,
-                    backend = PrivilegeBackend.ROOT,
-                    risk = com.example.myapplication.agent.ShellDanger.SAFE,
-                    outcome = if (available) AuditOutcome.SUCCEEDED else AuditOutcome.FAILED,
-                    exitCode = if (available) 0 else -1,
+                val available = recordCancellation(ShellDanger.SAFE) {
+                    rootShell.isAvailable()
+                }
+                val recorded = auditLogStore.append(
+                    AuditRecord(
+                        operation = AuditOperation.SHELL_COMMAND,
+                        backend = PrivilegeBackend.ROOT,
+                        risk = ShellDanger.SAFE,
+                        outcome = if (available) AuditOutcome.SUCCEEDED else AuditOutcome.FAILED,
+                        exitCode = if (available) 0 else -1,
+                    )
                 )
-            )
-            available && recorded.isSuccess
+                available && recorded.isSuccess
+            }
         }
     }
 
     /** Pair each STARTED record with a metadata-only terminal outcome, including cancellation. */
     private suspend fun <T> recordCancellation(
-        risk: com.example.myapplication.agent.ShellDanger,
+        risk: ShellDanger,
         execute: suspend () -> T
     ): T = try {
         execute()

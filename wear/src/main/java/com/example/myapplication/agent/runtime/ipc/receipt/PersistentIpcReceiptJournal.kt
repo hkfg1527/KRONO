@@ -80,12 +80,30 @@ class PersistentIpcReceiptJournal(
                 }
                 return@update IpcReceiptClaim(IpcReceiptClaimOutcome.PENDING) to null
             }
-            if (state.entries.size >= maxEntries) {
-                return@update IpcReceiptClaim(IpcReceiptClaimOutcome.CAPACITY_REACHED) to null
+            val baseEntries = if (state.entries.size >= maxEntries) {
+                compactTerminalEntries(state.entries)
+                    ?: return@update IpcReceiptClaim(IpcReceiptClaimOutcome.CAPACITY_REACHED) to null
+            } else {
+                state.entries
             }
-            val next = State(state.entries + Entry(sequence, requestId))
+            val next = State(baseEntries + Entry(sequence, requestId))
             IpcReceiptClaim(IpcReceiptClaimOutcome.CLAIMED) to next
         }
+    }
+
+    /**
+     * Evicts the oldest completed terminal entries when claiming at capacity, while never
+     * dropping pending entries or the most recent terminal receipt needed for immediate
+     * replay idempotency (when capacity allows keeping one).
+     */
+    private fun compactTerminalEntries(entries: List<Entry>): List<Entry>? {
+        val terminalIndices = entries.indices.filter { entries[it].isTerminal }
+        val protectedRecentTerminals = minOf(RECENT_TERMINAL_GUARD, maxEntries - 1)
+        val evictableCount = terminalIndices.size - protectedRecentTerminals
+        val needed = entries.size - maxEntries + 1
+        if (evictableCount < needed) return null
+        val evictedIndices = terminalIndices.take(needed).toHashSet()
+        return entries.filterIndexed { index, _ -> index !in evictedIndices }
     }
 
     /**
@@ -155,7 +173,8 @@ class PersistentIpcReceiptJournal(
                     else IpcReceiptRecordOutcome.CONFLICT) to null
             }
             val nextEntries = state.entries.toMutableList()
-            nextEntries[index] = previous.copy(responseCode = responseCode, response = stableResponse)
+            nextEntries.removeAt(index)
+            nextEntries.add(previous.copy(responseCode = responseCode, response = stableResponse))
             IpcReceiptRecordOutcome.RECORDED to State(nextEntries)
         }
     }
@@ -265,6 +284,7 @@ class PersistentIpcReceiptJournal(
     private companion object {
         const val DEFAULT_MAX_ENTRIES = 128
         const val MAX_MAX_ENTRIES = 512
+        const val RECENT_TERMINAL_GUARD = 1
         const val MAX_RESPONSE_BYTES = 16 * 1024
         const val MAX_FILE_BYTES = 2 * 1024 * 1024
         const val CHECKSUM_BYTES = 32

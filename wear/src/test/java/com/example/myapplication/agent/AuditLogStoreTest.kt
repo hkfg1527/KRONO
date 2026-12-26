@@ -183,4 +183,128 @@ class AuditLogStoreTest {
         assertTrue(AuditLogStore(file).beginToolInvocation(intent).isFailure)
         assertTrue(original.contentEquals(journal.readBytes()))
     }
+
+    @Test
+    fun compactionDropsOldestResolvedInvocationsWhilePreservingUnresolvedAndUnknown() {
+        val journal = File(temp.root, "tool-execution-ledger.jsonl")
+        val store = AuditLogStore(file, maxJournalBytes = 2600L)
+
+        fun intentFor(id: String) = ToolInvocationIntent(
+            runId = "run-compact",
+            requestId = "request-compact",
+            ownerEpoch = 1L,
+            invocationId = id,
+            toolName = "fixture.write",
+            argumentDigest = AuditLogStore.digestArguments(id),
+        )
+        fun receiptFor(intent: ToolInvocationIntent, outcome: ToolInvocationOutcome = ToolInvocationOutcome.REPORTED_OK) =
+            ToolInvocationReceipt(
+                intent = intent,
+                outcome = outcome,
+                receiptDigest = AuditLogStore.digestArguments("receipt:${intent.invocationId}"),
+            )
+
+        val resolvedOld = intentFor("inv-resolved-old")
+        val unresolved = intentFor("inv-unresolved")
+        val unknown = intentFor("inv-unknown")
+        val resolvedMid = intentFor("inv-resolved-mid")
+        val newest = intentFor("inv-newest")
+
+        assertEquals(ToolInvocationAdmission.CLAIMED, store.beginToolInvocation(resolvedOld).getOrThrow())
+        assertTrue(store.recordToolInvocationReceipt(receiptFor(resolvedOld)).getOrThrow())
+        assertEquals(ToolInvocationAdmission.CLAIMED, store.beginToolInvocation(unresolved).getOrThrow())
+        assertEquals(ToolInvocationAdmission.CLAIMED, store.beginToolInvocation(unknown).getOrThrow())
+        assertTrue(store.recordToolInvocationReceipt(receiptFor(unknown, ToolInvocationOutcome.UNKNOWN)).getOrThrow())
+        assertEquals(ToolInvocationAdmission.CLAIMED, store.beginToolInvocation(resolvedMid).getOrThrow())
+        assertTrue(store.recordToolInvocationReceipt(receiptFor(resolvedMid)).getOrThrow())
+
+        // Trigger compaction past 2600 bytes: oldest resolved pair must be dropped, while unresolved and UNKNOWN stay.
+        assertEquals(ToolInvocationAdmission.CLAIMED, store.beginToolInvocation(newest).getOrThrow())
+        assertTrue(journal.length() <= 2600L)
+
+        val reopened = AuditLogStore(file, maxJournalBytes = 2600L)
+        assertEquals(null, reopened.findToolInvocation("run-compact", "inv-resolved-old").getOrThrow())
+        assertEquals(resolvedMid, reopened.findToolInvocation("run-compact", "inv-resolved-mid").getOrThrow()?.intent)
+        assertEquals(unresolved, reopened.findToolInvocation("run-compact", "inv-unresolved").getOrThrow()?.intent)
+        assertEquals(null, reopened.findToolInvocation("run-compact", "inv-unresolved").getOrThrow()?.receipt)
+        assertEquals(
+            ToolInvocationOutcome.UNKNOWN,
+            reopened.findToolInvocation("run-compact", "inv-unknown").getOrThrow()?.receipt?.outcome,
+        )
+        assertEquals(ToolInvocationAdmission.UNRESOLVED, reopened.beginToolInvocation(unresolved).getOrThrow())
+        assertEquals(newest, reopened.findToolInvocation("run-compact", "inv-newest").getOrThrow()?.intent)
+
+        // Recording the newest receipt must keep receiptCursor strictly monotonic above resolvedMid (3).
+        val persistedNewest = reopened.recordToolInvocationReceiptWithCursor(receiptFor(newest)).getOrThrow()
+        assertEquals(4L, persistedNewest.receiptCursor)
+    }
+
+    @Test
+    fun compactionFailsClosedWhenOnlyUnresolvedInvocationsFillJournal() {
+        val journal = File(temp.root, "tool-execution-ledger.jsonl")
+        val store = AuditLogStore(file, maxJournalBytes = 900L)
+
+        fun intentFor(id: String) = ToolInvocationIntent(
+            runId = "run-full",
+            requestId = "request-full",
+            ownerEpoch = 1L,
+            invocationId = id,
+            toolName = "fixture.write",
+            argumentDigest = AuditLogStore.digestArguments(id),
+        )
+
+        assertEquals(ToolInvocationAdmission.CLAIMED, store.beginToolInvocation(intentFor("inv-1")).getOrThrow())
+        assertEquals(ToolInvocationAdmission.CLAIMED, store.beginToolInvocation(intentFor("inv-2")).getOrThrow())
+        val before = journal.readBytes()
+
+        assertTrue(store.beginToolInvocation(intentFor("inv-3")).isFailure)
+        assertTrue(before.contentEquals(journal.readBytes()))
+    }
+
+    @Test
+    fun snapshotCacheReusesUnchangedJournalAndInvalidatesOnWriteOrExternalChange() {
+        val journal = File(temp.root, "tool-execution-ledger.jsonl")
+        val store = AuditLogStore(file)
+        val first = ToolInvocationIntent(
+            runId = "run-cache",
+            requestId = "request-cache",
+            ownerEpoch = 1L,
+            invocationId = "inv-1",
+            toolName = "fixture.read",
+            argumentDigest = AuditLogStore.digestArguments("1"),
+        )
+        assertEquals(ToolInvocationAdmission.CLAIMED, store.beginToolInvocation(first).getOrThrow())
+        assertEquals(0, store.journalDiskReadCount.get())
+
+        // First read populates cache; second read and another store instance hit the same cache entry.
+        assertEquals(first, store.findToolInvocation("run-cache", "inv-1").getOrThrow()?.intent)
+        assertEquals(1, store.journalDiskReadCount.get())
+        assertEquals(first, store.findToolInvocation("run-cache", "inv-1").getOrThrow()?.intent)
+        assertEquals(1, store.journalDiskReadCount.get())
+
+        val secondStore = AuditLogStore(file)
+        assertEquals(first, secondStore.findToolInvocation("run-cache", "inv-1").getOrThrow()?.intent)
+        assertEquals(0, secondStore.journalDiskReadCount.get())
+
+        // Write invalidates cache so subsequent read re-decodes from disk.
+        assertTrue(store.recordToolInvocationReceipt(
+            ToolInvocationReceipt(
+                intent = first,
+                outcome = ToolInvocationOutcome.REPORTED_OK,
+                receiptDigest = AuditLogStore.digestArguments("ok"),
+            )
+        ).getOrThrow())
+        assertEquals(
+            ToolInvocationOutcome.REPORTED_OK,
+            store.findToolInvocation("run-cache", "inv-1").getOrThrow()?.receipt?.outcome,
+        )
+        assertEquals(2, store.journalDiskReadCount.get())
+
+        // External file length change invalidates cache.
+        val externalIntent = first.copy(invocationId = "inv-external")
+        val appendedLine = """{"phase":"INTENT","timestampMs":9,"runId":"run-cache","requestId":"request-cache","ownerEpoch":1,"invocationId":"inv-external","toolName":"fixture.read","argumentDigest":"${externalIntent.argumentDigest}","approvalRef":null,"outcome":null,"receiptDigest":null,"receiptCursor":null}""" + "\n"
+        journal.appendText(appendedLine)
+        assertEquals(externalIntent, store.findToolInvocation("run-cache", "inv-external").getOrThrow()?.intent)
+        assertEquals(3, store.journalDiskReadCount.get())
+    }
 }

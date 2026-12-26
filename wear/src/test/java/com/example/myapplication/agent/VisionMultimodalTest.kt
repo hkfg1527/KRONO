@@ -41,8 +41,13 @@ class VisionMultimodalTest {
     @Test
     fun sampleSizeComputesPowerOfTwoForMemorySafety() {
         assertEquals(1, ImageAttachmentProcessor.calculateInSampleSize(768, 768, 768))
+        assertEquals(1, ImageAttachmentProcessor.calculateInSampleSize(1151, 768, 768))
+        assertEquals(2, ImageAttachmentProcessor.calculateInSampleSize(1152, 768, 768))
+        assertEquals(2, ImageAttachmentProcessor.calculateInSampleSize(1535, 1000, 768))
+        assertEquals(2, ImageAttachmentProcessor.calculateInSampleSize(1000, 1535, 768))
         assertEquals(2, ImageAttachmentProcessor.calculateInSampleSize(1600, 1200, 768))
         assertEquals(4, ImageAttachmentProcessor.calculateInSampleSize(4000, 3000, 768))
+        assertEquals(1, ImageAttachmentProcessor.calculateInSampleSize(0, 768, 768))
     }
 
     @Test

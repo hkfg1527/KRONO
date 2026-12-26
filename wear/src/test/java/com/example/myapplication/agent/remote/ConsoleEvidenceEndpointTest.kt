@@ -345,6 +345,7 @@ class ConsoleEvidenceEndpointTest {
                 taskStatus = TaskStatus.IDLE,
             )
 
+            auditStore.journalDiskReadCount.set(0)
             val payload = ConsoleBridge.buildEvidenceSnapshot(
                 sessions = listOf(sessionWithOutputs, sessionAuditOnly),
                 tasks = mapOf("sess-1" to taskState),
@@ -386,6 +387,131 @@ class ConsoleEvidenceEndpointTest {
             assertEquals(5, summary["total_count"])
             assertEquals(1, summary["verified_count"])
             assertEquals(4, summary["unverified_count"])
+            assertEquals(1, auditStore.journalDiskReadCount.get())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bridgeBuildEvidenceSnapshotMemoizesSharedAuditIdentityAndBoundsSessionScan() {
+        val dir = Files.createTempDirectory("console-evidence-bounded").toFile()
+        try {
+            val auditStore = AuditLogStore(dir.resolve("audit.jsonl"))
+            val harnessStore = PersistentHarnessEventStore(dir.resolve("harness-events.log"))
+            val manifestStore = UnresolvedInvocationManifestStore(dir.resolve("manifests.tsv"))
+
+            val sharedIdentity = com.example.myapplication.agent.runtime.AgentRunIdentity("run-shared", "req-shared", 2L)
+            val intent = ToolInvocationIntent(
+                runId = sharedIdentity.runId,
+                requestId = sharedIdentity.requestId,
+                ownerEpoch = sharedIdentity.ownerEpoch,
+                invocationId = "inv-1",
+                toolName = "run_shell",
+                argumentDigest = "c".repeat(64),
+            )
+            auditStore.beginToolInvocation(intent).getOrThrow()
+
+            // 50 个会话：1 个审批中（最早创建），1 个执行中，其余 48 个按时间倒序各有 1 条工具输出
+            val sessions = (1..50).map { idx ->
+                ChatSession(
+                    id = "s-$idx",
+                    title = "Session $idx",
+                    createdAt = idx.toLong(),
+                    history = listOf(
+                        ChatMessage(
+                            role = AgentRole.TOOL,
+                            toolCallId = "call-$idx",
+                            name = "run_shell",
+                            content = """{"status":"success","exit_code":0,"stdout":"ok"}""",
+                        ),
+                    ),
+                    taskStatus = TaskStatus.IDLE,
+                )
+            }
+            val tasks = mapOf(
+                "s-1" to TaskRuntimeState(
+                    sessionId = "s-1",
+                    agentState = AgentExecutionState(prompt = ""),
+                    isExecuting = true,
+                    pendingApproval = com.example.myapplication.agent.runtime.RuntimePendingApproval(
+                        taskId = "s-1",
+                        toolName = "run_shell",
+                        risk = com.example.myapplication.agent.contract.RiskAssessment(commandText = "id"),
+                        requestId = "apr-1",
+                    ),
+                ),
+                "s-2" to TaskRuntimeState(
+                    sessionId = "s-2",
+                    agentState = AgentExecutionState(prompt = ""),
+                    isExecuting = true,
+                ),
+            )
+            val inspectedIds = ArrayList<String>()
+            val auditLoaderCalls = ArrayList<com.example.myapplication.agent.runtime.AgentRunIdentity>()
+            auditStore.journalDiskReadCount.set(0)
+            val payload = ConsoleBridge.buildEvidenceSnapshot(
+                sessions = sessions,
+                tasks = tasks,
+                sourceMode = "standard",
+                checkpointLoader = { id ->
+                    inspectedIds += id
+                    Result.success(
+                        TaskCheckpoint(
+                            taskId = id,
+                            status = TaskCheckpointStatus.COMPLETED,
+                            requestId = sharedIdentity.requestId,
+                            updatedAtMs = 1L,
+                            runId = sharedIdentity.runId,
+                            ownerEpoch = sharedIdentity.ownerEpoch,
+                        )
+                    )
+                },
+                harnessEventStore = harnessStore,
+                auditLogStore = auditStore,
+                manifestStore = manifestStore,
+                sessionId = null,
+                auditReportsLoader = { identity ->
+                    auditLoaderCalls += identity
+                    runCatching { auditStore.runReports(identity) }
+                },
+            )
+
+            // 活跃/审批中会话必须优先被检查；其余按 createdAt 倒序在达到 20 条调用后即刻停止
+            assertEquals("s-1", inspectedIds[0])
+            assertEquals("s-2", inspectedIds[1])
+            assertEquals("s-50", inspectedIds[2])
+            assertTrue("不应无界扫描全部 50 个会话，实际扫描=${inspectedIds.size}", inspectedIds.size <= ConsoleApi.MAX_EVIDENCE_INVOCATIONS)
+            assertEquals("同一运行身份在单次快照中只应读取一次账本", 1, auditLoaderCalls.size)
+            assertEquals(1, auditStore.journalDiskReadCount.get())
+            assertEquals(1, payload["waiting_approval_count"])
+            assertEquals(1, payload["active_run_count"])
+            val limitations = (payload["limitations"] as List<*>).map { it.toString() }
+            assertTrue(limitations.contains("evidence_scan_truncated"))
+            assertTrue(limitations.contains("recent_invocations_truncated"))
+            assertEquals(ConsoleApi.MAX_EVIDENCE_INVOCATIONS, (payload["recent_invocations"] as List<*>).size)
+
+            // 50 个空会话也必须受 MAX_EVIDENCE_SESSION_SCAN 硬上限约束
+            val emptyInspected = ArrayList<String>()
+            val emptySessions = (1..50).map { idx ->
+                ChatSession(id = "e-$idx", title = "Empty $idx", createdAt = idx.toLong(), history = emptyList())
+            }
+            val emptyPayload = ConsoleBridge.buildEvidenceSnapshot(
+                sessions = emptySessions,
+                tasks = emptyMap(),
+                sourceMode = "standard",
+                checkpointLoader = { id ->
+                    emptyInspected += id
+                    Result.success(null)
+                },
+                harnessEventStore = harnessStore,
+                auditLogStore = auditStore,
+                manifestStore = manifestStore,
+            )
+            assertEquals(ConsoleBridge.MAX_EVIDENCE_SESSION_SCAN, emptyInspected.size)
+            assertEquals("e-50", emptyInspected.first())
+            val emptyLimitations = (emptyPayload["limitations"] as List<*>).map { it.toString() }
+            assertTrue(emptyLimitations.contains("evidence_scan_truncated"))
         } finally {
             dir.deleteRecursively()
         }

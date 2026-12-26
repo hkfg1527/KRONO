@@ -2574,13 +2574,34 @@ class AgentToolRegistry(
         preferences?.shellCommandTimeoutMs ?: ShellPolicy.DEFAULT_TIMEOUT_MS
 
     private fun shellResultJson(run: ShellRun): JSONObject = JSONObject().apply {
-        put("status", if (run.isSuccess) "success" else "failed")
+        val auditFailed = run.auditFailed ||
+            (run.backend == "ROOT" &&
+                run.stderr.contains(com.example.myapplication.agent.privilege.ROOT_FINAL_AUDIT_FAILURE_MESSAGE))
+        val originalExitCode = if (auditFailed) {
+            run.originalExitCode
+                ?: com.example.myapplication.agent.privilege.parseRootAuditFailureExitCode(run.stderr)
+                ?: run.exitCode.takeIf { it != -1 }
+        } else {
+            null
+        }
+        put("status", if (auditFailed) "error" else if (run.isSuccess) "success" else "failed")
+        if (auditFailed) {
+            put("error_type", "audit_error")
+            if (originalExitCode != null) put("original_exit_code", originalExitCode)
+        }
         put("backend", run.backend)
-        put("exit_code", run.exitCode)
+        put("exit_code", if (auditFailed) -1 else run.exitCode)
         put("stdout", run.stdout.take(MaxOutputChars))
         put("stderr", run.stderr.take(MaxOutputChars))
         if (run.timedOut) put("timed_out", true)
-        put("summary", "exit=" + run.exitCode + " · 后端 " + run.backend)
+        put(
+            "summary",
+            if (auditFailed) {
+                "audit_error · exit=" + (originalExitCode ?: -1) + " · 后端 " + run.backend
+            } else {
+                "exit=" + run.exitCode + " · 后端 " + run.backend
+            }
+        )
     }
 
     private fun stringArray(args: JSONObject): List<String> {

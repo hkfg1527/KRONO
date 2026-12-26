@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.Build
 import android.os.IBinder
 import com.example.myapplication.agent.SettingsChangeBus
@@ -91,10 +92,12 @@ class ConsoleService : Service() {
         // explicit launch path can request the LAN listener.
         if (intent?.action == ACTION_STOP_CONSOLE) {
             // Only close the LAN listener. The runtime may still need the foreground host.
+            setUserStopped(prefs(applicationContext), true)
             server?.stop()
             server = null
             consoleRequested = false
         } else if (intent?.action == ACTION_START_CONSOLE && !consoleRequested) {
+            setUserStopped(prefs(applicationContext), false)
             server = ConsoleServer.create(applicationContext).also { it.start() }
             consoleRequested = server?.isRunning == true
         }
@@ -191,13 +194,28 @@ class ConsoleService : Service() {
         private const val ACTION_START_CONSOLE = "krono.action.START_CONSOLE"
         private const val ACTION_HOST_TASKS = "krono.action.HOST_TASKS"
         private const val ACTION_OPEN_RUNTIME = "krono.action.OPEN_RUNTIME"
+        internal const val PREFS_NAME = ConsoleTokenStore.PREFS_NAME
+        internal const val KEY_USER_STOPPED = "console_user_stopped"
 
         private val guardUpdates = MutableStateFlow<DeviceGuardState?>(null)
         internal val guardState = guardUpdates.asStateFlow()
 
+        internal fun prefs(context: Context): SharedPreferences =
+            (context.applicationContext ?: context).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+        internal fun isUserStopped(prefs: SharedPreferences): Boolean =
+            prefs.getBoolean(KEY_USER_STOPPED, false)
+
+        internal fun setUserStopped(prefs: SharedPreferences, stopped: Boolean) {
+            prefs.edit().putBoolean(KEY_USER_STOPPED, stopped).apply()
+        }
+
+        fun shouldAutoStart(context: Context): Boolean = !isUserStopped(prefs(context))
+
         fun currentGuardState(): DeviceGuardState? = guardUpdates.value
 
         fun start(context: Context) {
+            setUserStopped(prefs(context), false)
             launch(context, ACTION_START_CONSOLE)
         }
 
@@ -215,6 +233,7 @@ class ConsoleService : Service() {
         }
 
         fun stop(context: Context) {
+            setUserStopped(prefs(context), true)
             launch(context, ACTION_STOP_CONSOLE)
         }
     }

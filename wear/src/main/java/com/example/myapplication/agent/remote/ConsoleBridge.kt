@@ -1246,21 +1246,36 @@ internal object ConsoleBridge {
         auditLogStore: AuditLogStore,
         manifestStore: UnresolvedInvocationManifestStore,
         sessionId: String? = null,
+        auditReportsLoader: (AgentRunIdentity) -> Result<List<AuditLogStore.RunReport>> = { identity ->
+            runCatching { auditLogStore.runReports(identity) }
+        },
     ): Map<String, Any?> {
-        val targetSessions = if (sessionId != null) {
+        val candidateSessions = if (sessionId != null) {
             val matched = sessions.firstOrNull { it.id == sessionId }
                 ?: return linkedMapOf("ok" to false, "error" to "session_not_found")
             listOf(matched)
         } else {
-            sessions
+            sessions.sortedWith(
+                compareByDescending<ChatSession> { session ->
+                    val task = tasks[session.id]
+                    when {
+                        task?.pendingApproval != null -> 2
+                        task?.isExecuting == true -> 1
+                        else -> 0
+                    }
+                }.thenByDescending { it.createdAt }
+            )
         }
         val normalizedSourceMode = if (sourceMode == "detached") "detached" else "standard"
         var receiptCursorPresent = false
         var activeRunCount = 0
         var waitingApprovalCount = 0
         var unresolvedUnknownCount = 0
+        var scannedSessions = 0
+        var scanTruncated = false
         val assessments = ArrayList<ToolOutcomeAssessment>()
         val invocations = ArrayList<Map<String, Any?>>()
+        val auditReportsCache = HashMap<AgentRunIdentity, Result<List<AuditLogStore.RunReport>>>()
         val limitations = LinkedHashSet<String>()
         limitations += "cursor_existence_is_not_independent_verification"
         limitations += "no_cross_process_replay_enabled"
@@ -1269,8 +1284,19 @@ internal object ConsoleBridge {
             limitations += "detached_live_snapshot_only"
         }
 
-        for (session in targetSessions) {
+        for (session in candidateSessions) {
             val task = tasks[session.id]
+            val isLiveSession = task?.pendingApproval != null || task?.isExecuting == true
+            if (sessionId == null &&
+                (scannedSessions >= MAX_EVIDENCE_SESSION_SCAN ||
+                    (invocations.size >= ConsoleApi.MAX_EVIDENCE_INVOCATIONS && !isLiveSession))
+            ) {
+                scanTruncated = true
+                if (task?.pendingApproval != null) waitingApprovalCount += 1
+                else if (task?.isExecuting == true) activeRunCount += 1
+                continue
+            }
+            scannedSessions += 1
             val checkpointResult = checkpointLoader(session.id)
             val checkpoint = checkpointResult.getOrNull()
             if (checkpointResult.isFailure) {
@@ -1361,9 +1387,9 @@ internal object ConsoleBridge {
             val requestId = checkpoint?.requestId
             val ownerEpoch = checkpoint?.ownerEpoch ?: -1L
             if (!runId.isNullOrBlank() && !requestId.isNullOrBlank() && runId != requestId && ownerEpoch >= 0L) {
-                val reportsResult = runCatching {
-                    val identity = AgentRunIdentity(runId, requestId, ownerEpoch)
-                    auditLogStore.runReports(identity)
+                val identity = AgentRunIdentity(runId, requestId, ownerEpoch)
+                val reportsResult = auditReportsCache.getOrPut(identity) {
+                    auditReportsLoader(identity)
                 }
                 val reports = reportsResult.getOrNull()
                 if (reportsResult.isFailure || reports == null) {
@@ -1393,7 +1419,12 @@ internal object ConsoleBridge {
             unresolvedUnknownCount += sessionUnknowns
         }
 
-        if (invocations.size > ConsoleApi.MAX_EVIDENCE_INVOCATIONS) {
+        if (scanTruncated) {
+            limitations += "evidence_scan_truncated"
+        }
+        if (invocations.size > ConsoleApi.MAX_EVIDENCE_INVOCATIONS ||
+            (scanTruncated && invocations.size >= ConsoleApi.MAX_EVIDENCE_INVOCATIONS)
+        ) {
             limitations += "recent_invocations_truncated"
         }
         val summaryJson = ToolOutcomeVerifier.summarize(assessments)
@@ -1453,6 +1484,7 @@ internal object ConsoleBridge {
 
     private const val HARNESS_PAGE_SIZE = 128
     private const val MAX_HARNESS_PAGES = PersistentHarnessEventStore.MAX_ENTRIES / HARNESS_PAGE_SIZE
+    internal const val MAX_EVIDENCE_SESSION_SCAN = 32
 
     fun buildApi(context: Context, serverPort: () -> Int): ConsoleApi {
         val appContext = context.applicationContext ?: context

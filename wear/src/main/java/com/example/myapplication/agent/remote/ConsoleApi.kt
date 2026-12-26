@@ -445,6 +445,25 @@ class ConsoleApi(
         errorJson(500, "internal")
     }
 
+    /**
+     * 仅针对 `/api` 路由执行限流与令牌校验，供传输层在读取/缓冲请求体前提前拒掉未鉴权请求。
+     * 返回 `null` 表示允许继续（含免鉴权的 `/healthz` 与静态资源路径）。
+     */
+    fun authorizeApi(request: ConsoleRequest): ConsoleResponse? {
+        val path = normalizePath(request.path)
+        if (path == HEALTHZ_PATH) return null
+        if (path != "/api" && !path.startsWith("/api/")) return null
+        val nowMs = clock()
+        val peer = request.client
+        if (throttle.isLocked(nowMs, peer)) return errorJson(429, "too_many_attempts")
+        if (!authorized(request)) {
+            throttle.onFailure(nowMs, peer)
+            return errorJson(401, "unauthorized")
+        }
+        throttle.onSuccess(peer)
+        return null
+    }
+
     private fun route(request: ConsoleRequest): ConsoleResponse {
         val method = request.method.uppercase()
         val path = normalizePath(request.path)
@@ -454,14 +473,7 @@ class ConsoleApi(
         }
         if (path == "/api" || path.startsWith("/api/")) {
             // 鉴权先于一切：缺 token/错 token 一律 401，不泄露路径是否存在
-            val nowMs = clock()
-            val peer = request.client
-            if (throttle.isLocked(nowMs, peer)) return errorJson(429, "too_many_attempts")
-            if (!authorized(request)) {
-                throttle.onFailure(nowMs, peer)
-                return errorJson(401, "unauthorized")
-            }
-            throttle.onSuccess(peer)
+            authorizeApi(request)?.let { return it }
             return when {
                 path == "/api/ping" ->
                     if (method == "GET") ping() else errorJson(405, "method_not_allowed")

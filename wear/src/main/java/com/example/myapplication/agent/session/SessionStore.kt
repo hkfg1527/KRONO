@@ -96,9 +96,12 @@ internal fun sessionCatalogGeneration(values: Sequence<String>): String {
  */
 class SessionStore internal constructor(
     private val file: File,
-    private val onWrite: (String, WritePhase) -> Unit
+    private val onWrite: (String, WritePhase) -> Unit,
+    private val maxRestoreBytes: Long,
 ) {
-    constructor(file: File) : this(file, { _, _ -> })
+    constructor(file: File) : this(file, { _, _ -> }, MAX_RESTORE_BYTES)
+    internal constructor(file: File, onWrite: (String, WritePhase) -> Unit) :
+        this(file, onWrite, MAX_RESTORE_BYTES)
     internal enum class WritePhase { BEFORE_WRITE, AFTER_SYNC, AFTER_RENAME }
 
     private val backup = File(file.parentFile, file.name + ".bak")
@@ -149,9 +152,18 @@ class SessionStore internal constructor(
             lastLoadExceededBudget = false
             lastLoadNeedsRecovery = originalRecoveryIndex.isFile || recoveryDeletions.isFile || pendingDeletions.isFile
             val deleted = readRecoveryDeletions()
-            val primaryIndex = readIndex(file)
-            val backupIndex = readIndex(backup)
-            val index = primaryIndex ?: backupIndex ?: run {
+            val readBudget = ReadBudget(maxRestoreBytes)
+            val primaryIndex = readIndex(file, readBudget)
+            var backupLoaded = false
+            var backupIndex: Index? = null
+            fun backupIndex(): Index? {
+                if (!backupLoaded) {
+                    backupLoaded = true
+                    backupIndex = readIndex(backup, readBudget)
+                }
+                return backupIndex
+            }
+            val index = primaryIndex ?: backupIndex() ?: run {
                 lastLoadNeedsRecovery = file.exists() || backup.exists()
                 return@locked null
             }
@@ -160,11 +172,10 @@ class SessionStore internal constructor(
             // generation cannot fit. The selective catalog remains readable.
             if (index.legacy == null) enforceRestorableSize(index.refs.filterKeys { it !in deleted }.values)
             val observed = mutableMapOf<String, Seen>()
-            val readBudget = ReadBudget(MAX_RESTORE_BYTES)
             val sessions = index.legacy?.sessions?.filterNot { it.id in deleted } ?: index.refs.mapNotNull { (id, ref) ->
                 if (id in deleted) return@mapNotNull null
                 val primaryTask = readTask(id, ref, readBudget)
-                val recovered = primaryTask?.let { it to ref } ?: backupIndex?.let { old ->
+                val recovered = primaryTask?.let { it to ref } ?: backupIndex()?.let { old ->
                     old.legacy?.sessions?.firstOrNull { it.id == id }?.let { task ->
                         task to (old.refs[id] ?: reference(task, encodeTask(task)))
                     } ?: old.refs[id]?.let { oldRef -> readTask(id, oldRef, readBudget)?.let { it to oldRef } }
@@ -212,8 +223,8 @@ class SessionStore internal constructor(
         locked {
             if (ids.isEmpty() || originalRecoveryIndex.isFile || recoveryDeletions.isFile || pendingDeletions.isFile)
                 return@locked action(emptyMap())
-            val index = readIndex(file) ?: return@locked action(emptyMap())
-            val budget = ReadBudget(MAX_RESTORE_BYTES)
+            val budget = ReadBudget(maxRestoreBytes)
+            val index = readIndex(file, budget) ?: return@locked action(emptyMap())
             val sessions = index.legacy?.sessions?.filter { it.id in ids }
                 ?: ids.mapNotNull { id -> index.refs[id]?.let { ref -> readTask(id, ref, budget) } }
             val statuses = sessions.filter { it.taskStatus in setOf(
@@ -1062,7 +1073,7 @@ class SessionStore internal constructor(
     private fun validId(id: String) = id.isNotBlank() && id.length <= MAX_ID_CHARS
 
     private fun enforceRestorableSize(references: Collection<Ref>) {
-        val budget = ReadBudget(MAX_RESTORE_BYTES)
+        val budget = ReadBudget(maxRestoreBytes)
         references.forEach { budget.consume(shardSize(it)) }
     }
 
@@ -1111,15 +1122,20 @@ class SessionStore internal constructor(
         }
     }.toByteArray(Charsets.UTF_8)
 
-    private fun readIndex(source: File): Index? {
+    private fun readIndex(source: File, readBudget: ReadBudget? = null): Index? {
         if (!source.isFile) return null
         // A line-format legacy snapshot may be larger than a current plain index, but
         // both are bounded before allocating or migrating.
-        val raw = String(readBounded(source, MAX_INDEX_BYTES), Charsets.UTF_8)
+        val raw = String(readBounded(source, MAX_INDEX_BYTES, readBudget), Charsets.UTF_8)
         if (!raw.startsWith(HEADER)) {
             val legacy = SessionCodec.decode(raw) ?: return null
             if (legacy.sessions.size > MAX_SESSIONS) throw SessionSnapshotLimitException()
-            val refs = legacy.sessions.associate { it.id to reference(it, encodeTask(it)) }
+            val encodedBudget = ReadBudget(maxRestoreBytes)
+            val refs = legacy.sessions.associate { session ->
+                val encoded = encodeTask(session)
+                encodedBudget.consume(encoded.size.toLong())
+                session.id to reference(session, encoded)
+            }
             return Index(refs, legacy.activeSessionId, legacy)
         }
         return try {
@@ -1149,9 +1165,10 @@ class SessionStore internal constructor(
     private fun hasUnstoredImages(session: ChatSession): Boolean =
         session.history.any { it.imageCount > it.imageDataUrls.size }
 
-    private fun readBounded(path: File, limit: Int): ByteArray {
+    private fun readBounded(path: File, limit: Int, budget: ReadBudget? = null): ByteArray {
         val size = path.length()
         if (size !in 0L..limit.toLong()) throw SessionSnapshotLimitException()
+        budget?.consume(size)
         return DataInputStream(path.inputStream().buffered()).use { input ->
             val bytes = ByteArray(size.toInt())
             input.readFully(bytes)

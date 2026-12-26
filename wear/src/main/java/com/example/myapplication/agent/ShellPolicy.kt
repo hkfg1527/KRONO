@@ -149,20 +149,222 @@ object ShellPolicy {
      */
     private val separatorEvasion = Regex("\\$\\{?IFS\\}?|\\$[@*]")
 
+    private data class LexicalForm(
+        val text: String,
+        val metaScan: String,
+        val hasMalformedEscape: Boolean,
+    )
+
     /**
-     * 判档前的**词法归一**：剥掉引号与反斜杠转义。
+     * 判档前的**词法归一**：剥掉引号与反斜杠转义，并解析 Android mksh 支持的 ANSI-C 引号 `$'...'`。
      *
-     * shell 会在执行前吃掉引号，所以 `rm -rf "/data"`、`rm -rf '/system'`、
-     * `dd if=x of="/dev/block/mmcblk0"`、`pm uninstall "com.android.systemui"`
-     * 与不带引号的写法**执行效果完全一样**；但黑名单是对字符串做正则匹配的，
-     * 引号夹在中间就让规则全部失效 —— 破坏性被降级成 RISKY，而 RISKY 可被"记住此命令"
-     * 永久免审批，WORKSPACE 沙箱也只挡 DESTRUCTIVE。`sh -c 'rm -rf /data'` 同理：
-     * 去掉引号后内层命令就落进了 `rm` 的匹配范围。
+     * shell 会在执行前吃掉引号并展开 `$'...'` 转义，所以 `rm -rf "/data"`、`rm -rf '/system'`、
+     * `rm -rf $'/data'`、`rm -rf $'\x2fdata'`、`rm -rf $'/sys\x74em'`、`dd if=x of="/dev/block/mmcblk0"`、
+     * `pm uninstall "com.android.systemui"` 与不带引号的写法**执行效果完全一样**；但黑名单是对字符串做
+     * 正则匹配的，引号或转义夹在中间会让规则失效，把破坏性降级成 RISKY。
+     *
+     * 非 ANSI-C 的单引号 `'...'` 按字面量处理（不做反斜杠转义，也不在只读元字符检查中把其中的
+     * `$` 等字符误判为展开，避免 `echo '$foo'` 被误报）；双引号内不解析 `$'...'`。
+     * 遇到非法或未闭合的转义时不抛异常，并标记 [LexicalForm.hasMalformedEscape] 让只读判定失败关闭。
      *
      * 注意：这个变换**只用于判档**，"记住此命令"的键仍是 [normalize] 的结果（用户看到的原文）。
      */
-    private fun lexicalForm(normalized: String): String =
-        normalized.replace("\\", "").replace("\"", "").replace("'", "")
+    private fun decodeLexical(input: String): LexicalForm {
+        val text = StringBuilder(input.length)
+        val meta = StringBuilder(input.length)
+        var malformed = false
+        var i = 0
+        val n = input.length
+
+        while (i < n) {
+            val ch = input[i]
+            when {
+                ch == '$' && i + 1 < n && input[i + 1] == '\'' -> {
+                    i += 2
+                    var closed = false
+                    while (i < n) {
+                        val c = input[i]
+                        if (c == '\'') {
+                            i++
+                            closed = true
+                            break
+                        }
+                        if (c == '\\') {
+                            if (i + 1 >= n) {
+                                malformed = true
+                                i = n
+                                break
+                            }
+                            i++
+                            when (val esc = input[i]) {
+                                'a' -> { text.append('\u0007'); meta.append('\u0007'); i++ }
+                                'b' -> { text.append('\b'); meta.append('\b'); i++ }
+                                'e', 'E' -> { text.append('\u001b'); meta.append('\u001b'); i++ }
+                                'f' -> { text.append('\u000c'); meta.append('\u000c'); i++ }
+                                'n' -> { text.append('\n'); meta.append('\n'); i++ }
+                                'r' -> { text.append('\r'); meta.append('\r'); i++ }
+                                't' -> { text.append('\t'); meta.append('\t'); i++ }
+                                'v' -> { text.append('\u000b'); meta.append('\u000b'); i++ }
+                                '\\' -> { text.append('\\'); meta.append('\\'); i++ }
+                                '\'' -> { text.append('\''); meta.append('\''); i++ }
+                                '"' -> { text.append('"'); meta.append('"'); i++ }
+                                'x' -> {
+                                    val (decoded, nextIdx) = parseHexEscape(input, i + 1, maxDigits = 2)
+                                    if (decoded == null) {
+                                        malformed = true
+                                        text.append("\\x")
+                                        meta.append("\\x")
+                                        i++
+                                    } else {
+                                        val chDecoded = (decoded and 0xFF).toChar()
+                                        text.append(chDecoded)
+                                        meta.append(chDecoded)
+                                        i = nextIdx
+                                    }
+                                }
+                                'u' -> {
+                                    val (decoded, nextIdx) = parseHexEscape(input, i + 1, maxDigits = 4)
+                                    if (decoded == null || !Character.isValidCodePoint(decoded)) {
+                                        malformed = true
+                                        text.append("\\u")
+                                        meta.append("\\u")
+                                        i = nextIdx.coerceAtLeast(i + 1)
+                                    } else {
+                                        text.appendCodePoint(decoded)
+                                        meta.appendCodePoint(decoded)
+                                        i = nextIdx
+                                    }
+                                }
+                                'U' -> {
+                                    val (decoded, nextIdx) = parseHexEscape(input, i + 1, maxDigits = 8)
+                                    if (decoded == null || !Character.isValidCodePoint(decoded)) {
+                                        malformed = true
+                                        text.append("\\U")
+                                        meta.append("\\U")
+                                        i = nextIdx.coerceAtLeast(i + 1)
+                                    } else {
+                                        text.appendCodePoint(decoded)
+                                        meta.appendCodePoint(decoded)
+                                        i = nextIdx
+                                    }
+                                }
+                                in '0'..'7' -> {
+                                    val (decoded, nextIdx) = parseOctalEscape(input, i, maxDigits = 3)
+                                    val chDecoded = (decoded and 0xFF).toChar()
+                                    text.append(chDecoded)
+                                    meta.append(chDecoded)
+                                    i = nextIdx
+                                }
+                                else -> {
+                                    malformed = true
+                                    text.append('\\').append(esc)
+                                    meta.append('\\').append(esc)
+                                    i++
+                                }
+                            }
+                        } else {
+                            text.append(c)
+                            meta.append(c)
+                            i++
+                        }
+                    }
+                    if (!closed) malformed = true
+                }
+
+                ch == '\'' -> {
+                    i++
+                    var closed = false
+                    while (i < n) {
+                        val c = input[i++]
+                        if (c == '\'') {
+                            closed = true
+                            break
+                        }
+                        text.append(c)
+                        if (c.toString() !in shellMetaCharacters) {
+                            meta.append(c)
+                        }
+                    }
+                    if (!closed) malformed = true
+                }
+
+                ch == '"' -> {
+                    i++
+                    var closed = false
+                    while (i < n) {
+                        val c = input[i++]
+                        if (c == '"') {
+                            closed = true
+                            break
+                        }
+                        if (c == '\\') {
+                            if (i < n) {
+                                val next = input[i++]
+                                text.append(next)
+                                meta.append(next)
+                            }
+                        } else if (c == '\'') {
+                            meta.append(c)
+                        } else {
+                            text.append(c)
+                            meta.append(c)
+                        }
+                    }
+                    if (!closed) malformed = true
+                }
+
+                ch == '\\' -> {
+                    i++
+                    if (i < n) {
+                        val next = input[i++]
+                        text.append(next)
+                        meta.append(next)
+                    }
+                }
+
+                else -> {
+                    text.append(ch)
+                    meta.append(ch)
+                    i++
+                }
+            }
+        }
+        return LexicalForm(text = text.toString(), metaScan = meta.toString(), hasMalformedEscape = malformed)
+    }
+
+    private fun parseHexEscape(input: String, start: Int, maxDigits: Int): Pair<Int?, Int> {
+        var idx = start
+        var count = 0
+        var value = 0
+        while (idx < input.length && count < maxDigits) {
+            val digit = hexDigitValue(input[idx]) ?: break
+            value = (value shl 4) or digit
+            idx++
+            count++
+        }
+        return if (count == 0) null to start else value to idx
+    }
+
+    private fun hexDigitValue(c: Char): Int? = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> null
+    }
+
+    private fun parseOctalEscape(input: String, start: Int, maxDigits: Int): Pair<Int, Int> {
+        var idx = start
+        var count = 0
+        var value = 0
+        while (idx < input.length && count < maxDigits) {
+            val c = input[idx]
+            if (c !in '0'..'7') break
+            value = (value shl 3) or (c - '0')
+            idx++
+            count++
+        }
+        return value to idx
+    }
 
     fun dangerOf(command: String): ShellDanger {
         val normalized = normalize(command)
@@ -172,26 +374,26 @@ object ShellPolicy {
         // 也能过 WORKSPACE 沙箱（只挡 DESTRUCTIVE），`sh -c` 一执行就真的删了。
         // 这里不猜语义：凡是拿 IFS 之类拼分隔符的，一律按破坏性处理。
         if (separatorEvasion.containsMatchIn(normalized)) return ShellDanger.DESTRUCTIVE
-        val lexical = lexicalForm(normalized)
+        val lexical = decodeLexical(normalized)
         // 整串先过黑名单：`:(){ :|:& };:` 这类命令拆开就什么都不剩，必须整串匹配
-        if (matchedRule(lexical) != null) return ShellDanger.DESTRUCTIVE
+        if (matchedRule(lexical.text) != null) return ShellDanger.DESTRUCTIVE
         val whole = classifySingle(lexical)
         if (!commandSeparators.containsMatchIn(command)) return whole
         var worst = whole
         for (part in command.split(commandSeparators)) {
             val trimmed = part.trim()
             if (trimmed.isEmpty()) continue
-            val danger = classifySingle(lexicalForm(normalize(trimmed)))
+            val danger = classifySingle(decodeLexical(normalize(trimmed)))
             if (danger.ordinal > worst.ordinal) worst = danger
         }
         return worst
     }
 
     /** 单条命令（无分隔符）的分档：黑名单 → rm 目标 → 只读白名单。 */
-    private fun classifySingle(normalized: String): ShellDanger {
-        if (matchedRule(normalized) != null) return ShellDanger.DESTRUCTIVE
-        if (classifyRmTarget(normalized) == ShellDanger.DESTRUCTIVE) return ShellDanger.DESTRUCTIVE
-        return if (isReadOnly(normalized)) ShellDanger.SAFE else ShellDanger.RISKY
+    private fun classifySingle(lexical: LexicalForm): ShellDanger {
+        if (matchedRule(lexical.text) != null) return ShellDanger.DESTRUCTIVE
+        if (classifyRmTarget(lexical.text) == ShellDanger.DESTRUCTIVE) return ShellDanger.DESTRUCTIVE
+        return if (isReadOnly(lexical)) ShellDanger.SAFE else ShellDanger.RISKY
     }
 
     /** 审批页"最坏情况"整段文案：破坏性命令用命中的规则原文，其余用分档兜底。 */
@@ -338,7 +540,7 @@ object ShellPolicy {
     private fun classifyRmTarget(normalized: String): ShellDanger {
         var destructive = false
         for (match in rmInvocation.findAll(normalized)) {
-            val args = match.groupValues[1].split(' ').filter { it.isNotEmpty() }
+            val args = match.groupValues[1].split(Regex("\\s+")).filter { it.isNotEmpty() }
             // 选项与目标可能任意排序（`rm /data -rf` 也合法），所以先整体扫一遍选项
             val flags = args.filter { it.startsWith("-") }.joinToString("").lowercase()
             val recursive = flags.contains('r') || flags.contains('f')
@@ -385,9 +587,11 @@ object ShellPolicy {
         return if (path.isEmpty()) "/" else path
     }
 
-    private fun isReadOnly(normalized: String): Boolean {
-        if (shellMetaCharacters.any { normalized.contains(it) }) return false
-        val tokens = normalized.split(' ').filter { it.isNotEmpty() }
+    private fun isReadOnly(lexical: LexicalForm): Boolean {
+        if (lexical.hasMalformedEscape) return false
+        val metaText = lexical.metaScan
+        if (shellMetaCharacters.any { metaText.contains(it) }) return false
+        val tokens = metaText.split(' ').filter { it.isNotEmpty() }
         val head = tokens.firstOrNull() ?: return false
         return when (head) {
             "pm" -> tokens.getOrNull(1) == "list"

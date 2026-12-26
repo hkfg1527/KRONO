@@ -122,23 +122,34 @@ internal object ConversationWindow {
         val sanitized = sanitizeForRequest(history)
         if (sanitized.isEmpty()) return emptyList()
 
-        val prefix = buildList {
-            sanitized.firstOrNull { it.role == AgentRole.SYSTEM }?.let(::add)
-            sanitized.firstOrNull { it.role == AgentRole.USER }?.let { user ->
-                if (none { it === user }) add(user)
-            }
+        var systemIdx = -1
+        var userIdx = -1
+        for (idx in sanitized.indices) {
+            val role = sanitized[idx].role
+            if (systemIdx < 0 && role == AgentRole.SYSTEM) systemIdx = idx
+            if (userIdx < 0 && role == AgentRole.USER) userIdx = idx
+            if (systemIdx >= 0 && userIdx >= 0) break
         }
-        val prefixIndices = prefix.mapNotNull { item -> sanitized.indexOfFirst { it === item }.takeIf { it >= 0 } }.toSet()
-        val tail = sanitized.filterIndexed { index, _ -> index !in prefixIndices }
+        val prefix = buildList {
+            if (systemIdx >= 0) add(sanitized[systemIdx])
+            if (userIdx >= 0 && userIdx != systemIdx) add(sanitized[userIdx])
+        }
         val units = mutableListOf<List<ChatMessage>>()
         var i = 0
-        while (i < tail.size) {
-            val current = tail[i]
+        while (i < sanitized.size) {
+            if (i == systemIdx || i == userIdx) {
+                i++
+                continue
+            }
+            val current = sanitized[i]
             if (current.role == AgentRole.ASSISTANT && !current.toolCalls.isNullOrEmpty()) {
                 val unit = mutableListOf(current)
                 i++
-                while (i < tail.size && tail[i].role == AgentRole.TOOL) {
-                    unit += tail[i++]
+                while (i < sanitized.size && sanitized[i].role == AgentRole.TOOL) {
+                    if (i != systemIdx && i != userIdx) {
+                        unit += sanitized[i]
+                    }
+                    i++
                 }
                 units += unit
             } else {
@@ -149,12 +160,22 @@ internal object ConversationWindow {
         require(prefix.size <= maxMessages) {
             "Required child system/task history exceeds the message limit"
         }
-        require(historyJsonUtf8Bytes(prefix) <= maxChars) {
+        val prefixCount = prefix.size
+        val prefixWeight = prefix.sumOf { messageJsonWeight(it) }
+        val maxBytes = maxChars.toLong()
+        require(jsonArrayBytes(prefixCount, prefixWeight) <= maxBytes) {
             "Required child system/task history exceeds the UTF-8 JSON byte budget"
         }
 
-        val capacity = maxMessages - prefix.size
-        val selected = linkedSetOf<Int>()
+        // Precompute each unit's JSON byte weight once so trimming runs in O(N) instead of
+        // re-serializing the whole candidate window on every iteration.
+        val unitWeights = LongArray(units.size) { index ->
+            units[index].sumOf { messageJsonWeight(it) }
+        }
+        val capacity = maxMessages - prefixCount
+        val selected = BooleanArray(units.size)
+        var selectedCount = 0
+        var selectedWeight = 0L
         units.forEachIndexed { index, unit ->
             if (unit.any { message ->
                     message.role == AgentRole.TOOL &&
@@ -162,61 +183,87 @@ internal object ConversationWindow {
                             message.content?.contains(marker, ignoreCase = true) == true
                         }
                 }
-            ) selected += index
+            ) {
+                selected[index] = true
+                selectedCount += unit.size
+                selectedWeight += unitWeights[index]
+            }
         }
-        require(selected.sumOf { units[it].size } <= capacity) {
+        require(selectedCount <= capacity) {
             "Required UNKNOWN/NOT_RUN recovery history exceeds the message limit"
         }
-        val selectedRecovery = selected.sorted().flatMap { units[it] }
-        require(historyJsonUtf8Bytes(prefix + selectedRecovery) <= maxChars) {
+        require(jsonArrayBytes(prefixCount + selectedCount, prefixWeight + selectedWeight) <= maxBytes) {
             "Required UNKNOWN/NOT_RUN recovery history exceeds the UTF-8 JSON byte budget"
         }
 
         for (index in units.indices.reversed()) {
-            if (selected.sumOf { units[it].size } >= capacity) break
-            if (index in selected) continue
-            val candidate = selected + index
-            if (candidate.sumOf { units[it].size } > capacity) continue
-            val candidateHistory = prefix + candidate.sorted().flatMap { units[it] }
-            if (historyJsonUtf8Bytes(candidateHistory) <= maxChars) selected += index
+            if (selectedCount >= capacity) break
+            if (selected[index]) continue
+            val nextCount = selectedCount + units[index].size
+            if (nextCount > capacity) continue
+            val nextWeight = selectedWeight + unitWeights[index]
+            if (jsonArrayBytes(prefixCount + nextCount, prefixWeight + nextWeight) <= maxBytes) {
+                selected[index] = true
+                selectedCount = nextCount
+                selectedWeight = nextWeight
+            }
         }
-        val ordered = selected.sorted().flatMap { units[it] }
-        return prefix + ordered
+        val result = ArrayList<ChatMessage>(prefixCount + selectedCount)
+        result.addAll(prefix)
+        for (index in units.indices) {
+            if (selected[index]) result.addAll(units[index])
+        }
+        check(result.size <= maxMessages && jsonArrayBytes(result.size, prefixWeight + selectedWeight) <= maxBytes) {
+            "Bounded child history violated configured limits"
+        }
+        return result
     }
 
-    /** UTF-8 size of the serialized message array shape used by ChatMessage outbound maps. */
-    private fun historyJsonUtf8Bytes(messages: List<ChatMessage>): Int =
-        jsonUtf8Bytes(messages.map { it.toOpenAiMap() })
+    private fun messageJsonWeight(message: ChatMessage): Long = jsonUtf8Bytes(message.toOpenAiMap())
+
+    private fun jsonArrayBytes(elementCount: Int, elementWeightSum: Long): Long =
+        if (elementCount == 0) 2L else 2L + elementWeightSum + (elementCount - 1)
 
     /** Count JSON bytes without org.json, whose Android unit-test implementation is a stub. */
-    private fun jsonUtf8Bytes(value: Any?): Int = when (value) {
-        null -> 4 // null
-        is Boolean -> if (value) 4 else 5
-        is Number -> value.toString().toByteArray(Charsets.UTF_8).size
+    private fun jsonUtf8Bytes(value: Any?): Long = when (value) {
+        null -> 4L // null
+        is Boolean -> if (value) 4L else 5L
+        is Number -> value.toString().toByteArray(Charsets.UTF_8).size.toLong()
         is String -> jsonStringUtf8Bytes(value)
         is Map<*, *> -> {
-            if (value.isEmpty()) 2 else 2 + value.entries.sumOf { (key, item) ->
-                jsonStringUtf8Bytes(key.toString()) + 1 + jsonUtf8Bytes(item) + 1
-            } - 1
+            var count = 0
+            var sum = 0L
+            for ((key, item) in value.entries) {
+                sum += jsonStringUtf8Bytes(key.toString()) + 1L + jsonUtf8Bytes(item)
+                count++
+            }
+            if (count == 0) 2L else 2L + sum + (count - 1)
         }
-        is Iterable<*> -> if (value.none()) 2 else 2 + value.sumOf { jsonUtf8Bytes(it) } +
-            (value.count() - 1)
+        is Iterable<*> -> {
+            var count = 0
+            var sum = 0L
+            for (item in value) {
+                sum += jsonUtf8Bytes(item)
+                count++
+            }
+            if (count == 0) 2L else 2L + sum + (count - 1)
+        }
         else -> error("Unsupported child history JSON value: ${value::class.java.name}")
     }
 
-    private fun jsonStringUtf8Bytes(value: String): Int {
-        var bytes = 2 // opening and closing quotes
+    private fun jsonStringUtf8Bytes(value: String): Long {
+        var bytes = 2L // opening and closing quotes
         var index = 0
         while (index < value.length) {
             val codePoint = value.codePointAt(index)
             bytes += when (codePoint) {
-                '"'.code, '\\'.code, '\b'.code, '\u000C'.code, '\n'.code, '\r'.code, '\t'.code -> 2
-                in 0..0x1f -> 6 // \\u00XX
-                in 0xD800..0xDFFF -> 6 // Preserve malformed UTF-16 as a JSON unicode escape.
-                in 0..0x7f -> 1
-                in 0..0x7ff -> 2
-                in 0..0xffff -> 3
-                else -> 4
+                '"'.code, '\\'.code, '\b'.code, '\u000C'.code, '\n'.code, '\r'.code, '\t'.code -> 2L
+                in 0..0x1f -> 6L // \\u00XX
+                in 0xD800..0xDFFF -> 6L // Preserve malformed UTF-16 as a JSON unicode escape.
+                in 0..0x7f -> 1L
+                in 0..0x7ff -> 2L
+                in 0..0xffff -> 3L
+                else -> 4L
             }
             index += Character.charCount(codePoint)
         }

@@ -190,6 +190,80 @@ class PersistentHarnessEventStoreTest {
         assertTrue(!file.readText().contains(identity.parentInvocationId))
     }
 
+    @Test
+    fun fillingPastDefaultCapacityCompactsOldestTerminalRunsAndPreservesActiveRuns() {
+        val file = File(temp.root, "harness-events-default.log")
+        val store = PersistentHarnessEventStore(file)
+        // Keep one active non-terminal run from the very beginning.
+        val activeStart = store.append(
+            event("active-task", 1, HarnessEventKind.TASK_STARTED, runId = "active-run")
+        ).getOrThrow()
+
+        // Fill remaining 1023 slots with completed terminal runs (511 x 2 + 1? Use 512 terminal runs:
+        // 1 active + 511*2 = 1023, then 1 more active or terminal event triggers compaction cleanly).
+        repeat(511) { idx ->
+            store.append(event("task-$idx", 1, HarnessEventKind.TASK_STARTED, runId = "run-$idx")).getOrThrow()
+            store.append(
+                event(
+                    "task-$idx",
+                    2,
+                    HarnessEventKind.TASK_STOPPED,
+                    stopReason = HarnessStopReason.COMPLETED,
+                    runId = "run-$idx",
+                )
+            ).getOrThrow()
+        }
+        // Now exactly 1023 entries: add one more active run to hit 1024 exactly.
+        val secondActive = store.append(
+            event("active-task-2", 1, HarnessEventKind.TASK_STARTED, runId = "active-run-2")
+        ).getOrThrow()
+
+        // 1025th entry starts a brand-new run: must evict oldest completed run-0, keeping both active runs.
+        val newRun = store.append(
+            event("fresh-task", 1, HarnessEventKind.TASK_STARTED, runId = "fresh-run")
+        ).getOrThrow()
+        assertEquals(1025L, newRun.cursor)
+
+        val reopened = PersistentHarnessEventStore(file)
+        assertTrue("oldest terminal run should be evicted", reopened.readRun("run-0").getOrThrow().events.isEmpty())
+        assertEquals(listOf(activeStart.cursor), reopened.readRun("active-run").getOrThrow().events.map { it.cursor })
+        assertEquals(listOf(secondActive.cursor), reopened.readRun("active-run-2").getOrThrow().events.map { it.cursor })
+        assertEquals(listOf(newRun.cursor), reopened.readRun("fresh-run").getOrThrow().events.map { it.cursor })
+        assertEquals(1, reopened.readRun("run-510").getOrThrow().events.first().event.sequence.toInt())
+        assertEquals(2, reopened.readRun("run-510").getOrThrow().events.size)
+        assertEquals(activeStart.cursor, reopened.readRun("fresh-run").getOrThrow().oldestCursor)
+    }
+
+    @Test
+    fun compactionEvictsOldestCompletedTerminalRunAndKeepsCursorMonotonicAtMinCapacity() {
+        val file = File(temp.root, "harness-events-order.log")
+        val store = PersistentHarnessEventStore(file, maxEntries = 4)
+        // run-long starts first, finishes second; run-short starts second, finishes first.
+        store.append(event("t-long", 1, HarnessEventKind.TASK_STARTED, runId = "run-long")).getOrThrow()
+        store.append(event("t-short", 1, HarnessEventKind.TASK_STARTED, runId = "run-short")).getOrThrow()
+        store.append(
+            event("t-short", 2, HarnessEventKind.TASK_FAILED, stopReason = HarnessStopReason.ERROR, runId = "run-short")
+        ).getOrThrow()
+        store.append(
+            event("t-long", 2, HarnessEventKind.TASK_STOPPED, stopReason = HarnessStopReason.COMPLETED, runId = "run-long")
+        ).getOrThrow()
+
+        val next = store.append(event("t-next", 1, HarnessEventKind.TASK_STARTED, runId = "run-next")).getOrThrow()
+        assertEquals(5L, next.cursor)
+        assertTrue(store.readRun("run-short").getOrThrow().events.isEmpty())
+        assertEquals(2, store.readRun("run-long").getOrThrow().events.size)
+
+        val singleFile = File(temp.root, "harness-events-single.log")
+        val single = PersistentHarnessEventStore(singleFile, maxEntries = 1)
+        val first = single.append(
+            event("t1", 1, HarnessEventKind.TASK_STOPPED, stopReason = HarnessStopReason.COMPLETED, runId = "r1")
+        ).getOrThrow()
+        val second = single.append(event("t2", 1, HarnessEventKind.TASK_STARTED, runId = "r2")).getOrThrow()
+        assertEquals(1L, first.cursor)
+        assertEquals(2L, second.cursor)
+        assertTrue(single.append(event("t3", 1, HarnessEventKind.TASK_STARTED, runId = "r3")).isFailure)
+    }
+
     private fun event(
         taskId: String,
         sequence: Long,

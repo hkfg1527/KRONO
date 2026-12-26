@@ -84,4 +84,36 @@ class SessionCodecTest {
 
         assertTrue("往返后编码应稳定", once == twice)
     }
+
+    @Test
+    fun oversizeMultibyteAndBase64ExpandedTextAreRejectedBeforeLimitOverflow() {
+        val cjk = "中".repeat(500) // 500 chars -> 1500 UTF-8 bytes -> 2000 Base64 bytes
+        val cjkSession = session("s1", "t", emptyList(), listOf(ChatMessage("user", cjk)))
+        val asciiSession = session("s1", "t", emptyList(), listOf(ChatMessage("user", "a".repeat(800))))
+
+        var cjkRejected = false
+        try {
+            SessionCodec.encode(listOf(cjkSession), "s1", maxEncodedBytes = 1000)
+        } catch (_: SessionSnapshotLimitException) {
+            cjkRejected = true
+        }
+        assertTrue("多字节文本超限时应抛 SessionSnapshotLimitException", cjkRejected)
+
+        var asciiRejected = false
+        try {
+            // 800 ASCII chars < 1000, but Base64 expansion = 1068 > 1000
+            SessionCodec.encode(listOf(asciiSession), "s1", maxEncodedBytes = 1000)
+        } catch (_: SessionSnapshotLimitException) {
+            asciiRejected = true
+        }
+        assertTrue("Base64 膨胀后超限的文本应抛 SessionSnapshotLimitException", asciiRejected)
+
+        // Exact fit with mixed ASCII, CJK, and 4-byte emoji surrogate pair still round-trips.
+        val mixed = "ok-你好-😀"
+        val mixedSession = session("s1", "t", emptyList(), listOf(ChatMessage("user", mixed)))
+        val exact = SessionCodec.encode(listOf(mixedSession), "s1")
+        val exactBytes = exact.toByteArray(Charsets.UTF_8).size
+        val encoded = SessionCodec.encode(listOf(mixedSession), "s1", maxEncodedBytes = exactBytes)
+        assertEquals(mixed, SessionCodec.decode(encoded)!!.sessions.single().history.single().content)
+    }
 }

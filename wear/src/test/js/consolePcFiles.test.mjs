@@ -443,3 +443,98 @@ test('local file browser filters, navigates and previews without discarding the 
   assert.equal(fields.pfExportSelected.disabled,true);
   assert.equal(fields.pfPreviewText.textContent,'');
 });
+
+test('sandbox-upload bounds retained object URLs, revokes on replace and cap, and revokes all on clear', async () => {
+  const { createPcFilesSession, MAX_ACTIVE_OBJECT_URLS } = loadPcFiles();
+  assert.equal(typeof MAX_ACTIVE_OBJECT_URLS, 'number');
+  assert.ok(MAX_ACTIVE_OBJECT_URLS >= 10 && MAX_ACTIVE_OBJECT_URLS <= 32);
+
+  let seq = 0;
+  const revoked = [];
+  const created = [];
+  const session = createPcFilesSession({
+    isSecureContext: false,
+    location: { protocol: 'http:', hostname: '192.168.1.9', port: '8080' },
+    urlApi: {
+      createObjectURL() {
+        seq += 1;
+        const href = `blob:krono-cap-${seq}`;
+        created.push(href);
+        return href;
+      },
+      revokeObjectURL(href) {
+        revoked.push(href);
+      },
+    },
+    triggerDownload() {},
+  });
+
+  await session.importVirtualFile('dup.txt', 'v1');
+  await session.exportFile('dup.txt');
+  await session.exportFile('dup.txt');
+  assert.deepEqual(revoked, ['blob:krono-cap-1']);
+
+  for (let i = 0; i < MAX_ACTIVE_OBJECT_URLS; i += 1) {
+    await session.importVirtualFile(`f${i}.txt`, `body-${i}`);
+    await session.exportFile(`f${i}.txt`);
+  }
+  // dup.txt URL (blob:krono-cap-2) should have been evicted once cap was exceeded.
+  assert.ok(revoked.includes('blob:krono-cap-2'));
+  assert.equal(revoked.length, 2);
+
+  session.clearSession();
+  assert.equal(new Set(revoked).size, created.length);
+});
+
+test('sandbox-upload enforces total file count and total byte caps cleanly', async () => {
+  const {
+    createPcFilesSession,
+    MAX_FILE_BYTES,
+    MAX_VIRTUAL_FILES,
+    MAX_VIRTUAL_TOTAL_BYTES,
+  } = loadPcFiles();
+  assert.equal(typeof MAX_VIRTUAL_FILES, 'number');
+  assert.equal(typeof MAX_VIRTUAL_TOTAL_BYTES, 'number');
+
+  // Count cap
+  const countSession = createPcFilesSession({
+    isSecureContext: false,
+    location: { protocol: 'http:', hostname: '192.168.1.9', port: '8080' },
+  });
+  for (let i = 0; i < MAX_VIRTUAL_FILES; i += 1) {
+    const res = await countSession.importVirtualFile(`c${i}.txt`, 'ok');
+    assert.equal(res.receipt.ok, true);
+  }
+  const overCount = await countSession.importVirtualFile('overflow.txt', 'nope');
+  assert.equal(overCount.receipt.ok, false);
+  assert.equal(overCount.receipt.error, 'too_many_files');
+  // Overwriting an existing file still works at count cap.
+  const overwrite = await countSession.writeFile('c0.txt', 'updated');
+  assert.equal(overwrite.receipt.ok, true);
+  // Deleting frees a slot.
+  await countSession.deleteFile('c1.txt');
+  const afterDelete = await countSession.importVirtualFile('replacement.txt', 'yes');
+  assert.equal(afterDelete.receipt.ok, true);
+
+  // Total byte cap
+  const byteSession = createPcFilesSession({
+    isSecureContext: false,
+    location: { protocol: 'http:', hostname: '192.168.1.9', port: '8080' },
+  });
+  const chunk = new Uint8Array(MAX_FILE_BYTES);
+  const maxFullFiles = Math.floor(MAX_VIRTUAL_TOTAL_BYTES / MAX_FILE_BYTES);
+  for (let i = 0; i < maxFullFiles; i += 1) {
+    const res = await byteSession.importVirtualFile(`b${i}.bin`, chunk);
+    assert.equal(res.receipt.ok, true);
+  }
+  const overBytes = await byteSession.importVirtualFile('extra.bin', new Uint8Array(1));
+  assert.equal(overBytes.receipt.ok, false);
+  assert.equal(overBytes.receipt.error, 'storage_limit_exceeded');
+  // Existing file must remain intact after rejected write/import.
+  const checkExisting = await byteSession.writeFile('b0.bin', chunk);
+  assert.equal(checkExisting.receipt.ok, true);
+  // Clearing resets the byte accounting.
+  byteSession.clearSession();
+  const afterClear = await byteSession.importVirtualFile('fresh.bin', chunk);
+  assert.equal(afterClear.receipt.ok, true);
+});

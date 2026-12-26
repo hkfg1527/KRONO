@@ -21,6 +21,9 @@
 }(typeof globalThis !== 'undefined' ? globalThis : this, () => {
   const MAX_LIST_ENTRIES = 500;
   const MAX_FILE_BYTES = 512 * 1024;
+  const MAX_VIRTUAL_FILES = 64;
+  const MAX_VIRTUAL_TOTAL_BYTES = 8 * 1024 * 1024;
+  const MAX_ACTIVE_OBJECT_URLS = 16;
   const MAX_PATH_CHARS = 512;
   const MAX_DEPTH = 16;
   const MAX_RECEIPTS = 100;
@@ -120,7 +123,8 @@
     let directoryHandle = null;
     let directoryName = '';
     const virtualFiles = new Map();
-    const activeObjectUrls = new Set();
+    let virtualTotalBytes = 0;
+    const activeObjectUrls = new Map();
     let receipts = [];
 
     function pushReceipt({ ok, action, mode, path, outcome, bytes = 0, truncated = false, error = null }) {
@@ -180,13 +184,54 @@
       link.remove();
     }
 
-    function queueBlobDownload(fileName, bytes, mimeType) {
+    function revokeObjectUrl(href) {
+      if (href && urlApi && typeof urlApi.revokeObjectURL === 'function') {
+        urlApi.revokeObjectURL(href);
+      }
+    }
+
+    function trackObjectUrl(urlKey, href) {
+      const prev = activeObjectUrls.get(urlKey);
+      if (prev) {
+        activeObjectUrls.delete(urlKey);
+        revokeObjectUrl(prev);
+      }
+      activeObjectUrls.set(urlKey, href);
+      while (activeObjectUrls.size > MAX_ACTIVE_OBJECT_URLS) {
+        const oldestKey = activeObjectUrls.keys().next().value;
+        const oldestHref = activeObjectUrls.get(oldestKey);
+        activeObjectUrls.delete(oldestKey);
+        revokeObjectUrl(oldestHref);
+      }
+    }
+
+    function putVirtualFile(normalizedPath, bytes, mimeType) {
+      const existing = virtualFiles.get(normalizedPath);
+      if (!existing && virtualFiles.size >= MAX_VIRTUAL_FILES) {
+        return { ok: false, error: 'too_many_files' };
+      }
+      const existingBytes = existing ? existing.data.byteLength : 0;
+      const nextTotal = virtualTotalBytes - existingBytes + bytes.byteLength;
+      if (nextTotal > MAX_VIRTUAL_TOTAL_BYTES) {
+        return { ok: false, error: 'storage_limit_exceeded' };
+      }
+      if (existing) existing.data.fill(0);
+      virtualFiles.set(normalizedPath, {
+        data: bytes,
+        mimeType: String(mimeType || 'text/plain; charset=utf-8'),
+        modifiedAtMs: nowFn(),
+      });
+      virtualTotalBytes = nextTotal;
+      return { ok: true };
+    }
+
+    function queueBlobDownload(urlKey, fileName, bytes, mimeType) {
       if (!urlApi || typeof urlApi.createObjectURL !== 'function') {
         return { ok: false, error: 'download_unavailable' };
       }
       const blob = new Blob([bytes], { type: mimeType || 'application/octet-stream' });
       const href = urlApi.createObjectURL(blob);
-      activeObjectUrls.add(href);
+      trackObjectUrl(urlKey, href);
       triggerDownload({ href, download: fileName });
       return { ok: true, bytes: bytes.byteLength };
     }
@@ -238,11 +283,10 @@
       if (bytes.byteLength > MAX_FILE_BYTES) {
         return { receipt: pushReceipt({ ok: false, action: 'import', mode: 'sandbox-upload', path: checked.normalized, outcome: 'failed', error: 'file_too_large', bytes: bytes.byteLength }) };
       }
-      virtualFiles.set(checked.normalized, {
-        data: bytes,
-        mimeType: String(mimeType || 'text/plain; charset=utf-8'),
-        modifiedAtMs: nowFn(),
-      });
+      const stored = putVirtualFile(checked.normalized, bytes, mimeType);
+      if (!stored.ok) {
+        return { receipt: pushReceipt({ ok: false, action: 'import', mode: 'sandbox-upload', path: checked.normalized, outcome: 'failed', error: stored.error, bytes: bytes.byteLength }) };
+      }
       return {
         receipt: pushReceipt({
           ok: true,
@@ -405,11 +449,10 @@
         }
       }
 
-      virtualFiles.set(checked.normalized, {
-        data: bytes,
-        mimeType: String(mimeType || 'text/plain; charset=utf-8'),
-        modifiedAtMs: nowFn(),
-      });
+      const stored = putVirtualFile(checked.normalized, bytes, mimeType);
+      if (!stored.ok) {
+        return { receipt: pushReceipt({ ok: false, action: 'write', mode: 'sandbox-upload', path: checked.normalized, outcome: 'failed', error: stored.error, bytes: bytes.byteLength }) };
+      }
       return { receipt: pushReceipt({ ok: true, action: 'write', mode: 'sandbox-upload', path: checked.normalized, outcome: 'succeeded', bytes: bytes.byteLength }) };
     }
 
@@ -443,6 +486,7 @@
         return { receipt: pushReceipt({ ok: false, action: 'delete', mode: 'sandbox-upload', path: checked.normalized, outcome: 'failed', error: 'not_found' }) };
       }
       const entry = virtualFiles.get(checked.normalized);
+      virtualTotalBytes = Math.max(0, virtualTotalBytes - entry.data.byteLength);
       entry.data.fill(0);
       virtualFiles.delete(checked.normalized);
       return { receipt: pushReceipt({ ok: true, action: 'delete', mode: 'sandbox-upload', path: checked.normalized, outcome: 'succeeded' }) };
@@ -484,7 +528,7 @@
         mimeType = entry.mimeType;
       }
 
-      const queued = queueBlobDownload(leaf, bytes, mimeType);
+      const queued = queueBlobDownload(checked.normalized, leaf, bytes, mimeType);
       if (!queued.ok) {
         return { receipt: pushReceipt({ ok: false, action: 'export', mode: currentMode(), path: checked.normalized, outcome: 'failed', error: queued.error }) };
       }
@@ -503,10 +547,9 @@
         entry.data.fill(0);
       }
       virtualFiles.clear();
-      if (urlApi && typeof urlApi.revokeObjectURL === 'function') {
-        for (const href of activeObjectUrls) {
-          urlApi.revokeObjectURL(href);
-        }
+      virtualTotalBytes = 0;
+      for (const href of activeObjectUrls.values()) {
+        revokeObjectUrl(href);
       }
       activeObjectUrls.clear();
       receipts = [];
@@ -602,6 +645,11 @@
       if (!statusLine) return;
       statusLine.textContent = text;
       statusLine.dataset.state = isError ? 'error' : 'ok';
+    }
+    function formatError(code) {
+      if (code === 'too_many_files') return `内存文件数已达上限（最多 ${MAX_VIRTUAL_FILES} 个），请先删除或清空会话`;
+      if (code === 'storage_limit_exceeded') return `内存空间已达上限（最多 ${MAX_VIRTUAL_TOTAL_BYTES / (1024 * 1024)} MB），请先删除或清空会话`;
+      return code;
     }
 
     function renderReceipts() {
@@ -861,7 +909,7 @@
           const res = session.capabilities.supportsDirectoryPicker
             ? await session.writeFile(targetPath, content, file.type)
             : await session.importVirtualFile(targetPath, content, file.type);
-          setStatus(res.receipt.ok ? `已导入 ${targetPath}` : `导入失败：${res.receipt.error}`, !res.receipt.ok);
+          setStatus(res.receipt.ok ? `已导入 ${targetPath}` : `导入失败：${formatError(res.receipt.error)}`, !res.receipt.ok);
         }
         importInput.value = '';
         await refreshList();
@@ -880,7 +928,7 @@
           baseline = value;
           selectedPath = pathInput.value = checked.normalized;
         }
-        setStatus(res.receipt.ok ? `已保存 ${target} (${res.receipt.bytes} B)` : `保存失败：${res.receipt.error}`, !res.receipt.ok);
+        setStatus(res.receipt.ok ? `已保存 ${target} (${res.receipt.bytes} B)` : `保存失败：${formatError(res.receipt.error)}`, !res.receipt.ok);
         await refreshList();
       });
     }
@@ -941,6 +989,9 @@
   return {
     MAX_LIST_ENTRIES,
     MAX_FILE_BYTES,
+    MAX_VIRTUAL_FILES,
+    MAX_VIRTUAL_TOTAL_BYTES,
+    MAX_ACTIVE_OBJECT_URLS,
     MAX_PATH_CHARS,
     MAX_DEPTH,
     detectCapabilities,

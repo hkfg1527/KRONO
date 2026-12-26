@@ -4,12 +4,17 @@ import com.example.myapplication.agent.capability.ScopedToolCapability
 import com.example.myapplication.agent.privilege.PrivilegeBackend
 import com.example.myapplication.agent.runtime.AgentRunIdentity
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class AuditOperation { TOOL_CALL, SHELL_COMMAND }
 enum class AuditOutcome { STARTED, SUCCEEDED, FAILED, DENIED }
@@ -90,7 +95,18 @@ interface ToolInvocationJournal {
 }
 
 /** Append-only JSONL ledger shared by the application runtime and privileged execution paths. */
-class AuditLogStore(private val file: File) : AuditLogSink, ToolInvocationJournal {
+class AuditLogStore internal constructor(
+    private val file: File,
+    private val maxJournalBytes: Long,
+) : AuditLogSink, ToolInvocationJournal {
+    constructor(file: File) : this(file, MAX_JOURNAL_BYTES)
+
+    init {
+        require(maxJournalBytes > 0L) { "maxJournalBytes must be positive" }
+    }
+
+    internal val journalDiskReadCount = AtomicInteger(0)
+
     private val executionJournalFile: File
         get() = file.parentFile?.let { File(it, "tool-execution-ledger.jsonl") }
             ?: File(file.absolutePath + ".executions")
@@ -134,11 +150,11 @@ class AuditLogStore(private val file: File) : AuditLogSink, ToolInvocationJourna
      */
     override fun beginToolInvocation(intent: ToolInvocationIntent): Result<ToolInvocationAdmission> = runCatching {
         validateIntent(intent)
-        withExecutionJournal { journal ->
-            val rows = readJournal(journal)
+        withExecutionJournal { journalFile ->
+            val rows = readJournal(journalFile)
             val existing = stateFor(rows, intent.runId, intent.invocationId)
             if (existing == null) {
-                appendJournalRow(journal, intentRow(intent))
+                appendJournalRow(journalFile, rows, intentRow(intent))
                 ToolInvocationAdmission.CLAIMED
             } else if (existing.intent != intent) {
                 ToolInvocationAdmission.CONFLICT
@@ -165,8 +181,8 @@ class AuditLogStore(private val file: File) : AuditLogSink, ToolInvocationJourna
     private fun commitToolInvocationReceipt(receipt: ToolInvocationReceipt): Pair<Boolean, ToolInvocationReceipt> {
         validateIntent(receipt.intent)
         require(DIGEST.matches(receipt.receiptDigest)) { "receiptDigest must be SHA-256 hex" }
-        return withExecutionJournal { journal ->
-            val rows = readJournal(journal)
+        return withExecutionJournal { journalFile ->
+            val rows = readJournal(journalFile)
             val state = stateFor(rows, receipt.intent.runId, receipt.intent.invocationId)
                 ?: throw IllegalStateException("工具回执没有对应的持久 intent")
             require(state.intent == receipt.intent) { "工具回执身份与 intent 不一致" }
@@ -183,7 +199,7 @@ class AuditLogStore(private val file: File) : AuditLogSink, ToolInvocationJourna
                     ?.let { current -> Math.addExact(current, 1L) }
                     ?: 1L
                 val persisted = receipt.copy(receiptCursor = nextCursor)
-                appendJournalRow(journal, receiptRow(persisted))
+                appendJournalRow(journalFile, rows, receiptRow(persisted))
                 true to persisted
             }
         }
@@ -191,7 +207,7 @@ class AuditLogStore(private val file: File) : AuditLogSink, ToolInvocationJourna
 
     override fun findToolInvocation(runId: String, invocationId: String): Result<ToolInvocationState?> = runCatching {
         require(IDENTIFIER.matches(runId) && IDENTIFIER.matches(invocationId)) { "调用身份无效" }
-        withExecutionJournal { journal -> stateFor(readJournal(journal), runId, invocationId) }
+        withExecutionJournal { journalFile -> stateFor(readJournal(journalFile), runId, invocationId) }
     }
 
     internal data class RunReport(val toolName: String, val outcome: ToolInvocationOutcome?)
@@ -199,10 +215,11 @@ class AuditLogStore(private val file: File) : AuditLogSink, ToolInvocationJourna
     /** Read one snapshot without creating a missing journal or returning IDs and digests. */
     internal fun runReports(identity: AgentRunIdentity): List<RunReport> {
         val source = executionJournalFile
-        if (!source.exists()) return emptyList()
+        if (!source.isFile) return emptyList()
+        val lockFile = executionJournalLockFile(source)
         val rows = synchronized(processLock(source)) {
-            RandomAccessFile(source, "r").use { journal ->
-                journal.channel.lock(0L, Long.MAX_VALUE, true).use { readJournal(journal) }
+            RandomAccessFile(lockFile, "rw").use { handle ->
+                handle.channel.lock(0L, Long.MAX_VALUE, true).use { readJournal(source) }
             }
         }
         return rows.asSequence()
@@ -217,30 +234,75 @@ class AuditLogStore(private val file: File) : AuditLogSink, ToolInvocationJourna
             }.asReversed()
     }
 
-    private inline fun <T> withExecutionJournal(block: (RandomAccessFile) -> T): T {
+    private inline fun <T> withExecutionJournal(block: (File) -> T): T {
         val journalFile = executionJournalFile
         journalFile.parentFile?.let { parent ->
             if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
                 throw IOException("无法创建执行账本目录")
             }
         }
+        val lockFile = executionJournalLockFile(journalFile)
         return synchronized(processLock(journalFile)) {
-            RandomAccessFile(journalFile, "rw").use { journal ->
-                journal.channel.lock().use { block(journal) }
+            RandomAccessFile(lockFile, "rw").use { handle ->
+                handle.channel.lock().use { block(journalFile) }
             }
         }
     }
 
-    private fun readJournal(journal: RandomAccessFile): List<JournalRow> {
-        val size = journal.length()
-        if (size == 0L) return emptyList()
-        if (size > MAX_JOURNAL_BYTES) throw IOException("工具执行账本超过安全读取上限")
-        val bytes = ByteArray(size.toInt())
-        journal.seek(0L)
-        journal.readFully(bytes)
+    private fun executionJournalLockFile(journalFile: File): File =
+        File(journalFile.parentFile ?: File("."), journalFile.name + ".lock")
+
+    private fun canonicalKey(file: File): String =
+        runCatching { file.canonicalPath }.getOrElse { file.absoluteFile.path }
+
+    private fun invalidateSnapshotCache(canonicalPath: String) {
+        synchronized(snapshotCacheLock) {
+            snapshotCache.remove(canonicalPath)
+        }
+    }
+
+    private fun readJournal(journalFile: File): List<JournalRow> {
+        val key = canonicalKey(journalFile)
+        if (!journalFile.isFile) {
+            invalidateSnapshotCache(key)
+            return emptyList()
+        }
+        val size = journalFile.length()
+        if (size == 0L) {
+            invalidateSnapshotCache(key)
+            return emptyList()
+        }
+        if (size > maxJournalBytes) throw IOException("工具执行账本超过安全读取上限")
+        val lastModified = journalFile.lastModified()
+        synchronized(snapshotCacheLock) {
+            snapshotCache[key]?.takeIf {
+                it.fileLength == size && it.lastModified == lastModified
+            }?.let { return it.rows }
+        }
+        journalDiskReadCount.incrementAndGet()
+        val bytes = RandomAccessFile(journalFile, "r").use { journal ->
+            val actualSize = journal.length()
+            if (actualSize == 0L) {
+                invalidateSnapshotCache(key)
+                return emptyList()
+            }
+            if (actualSize > maxJournalBytes) throw IOException("工具执行账本超过安全读取上限")
+            ByteArray(actualSize.toInt()).also { buffer ->
+                journal.seek(0L)
+                journal.readFully(buffer)
+            }
+        }
         val text = String(bytes, Charsets.UTF_8)
         if (!text.endsWith("\n")) throw IOException("工具执行账本存在未提交的尾记录")
-        return text.lineSequence().filter(String::isNotBlank).map(::decodeJournalRow).toList()
+        val rows = text.lineSequence().filter(String::isNotBlank).map(::decodeJournalRow).toList()
+        val postLength = journalFile.length()
+        val postModified = journalFile.lastModified()
+        if (postLength == bytes.size.toLong()) {
+            synchronized(snapshotCacheLock) {
+                snapshotCache[key] = JournalSnapshot(postLength, postModified, rows)
+            }
+        }
+        return rows
     }
 
     private fun stateFor(rows: List<JournalRow>, runId: String, invocationId: String): ToolInvocationState? {
@@ -278,13 +340,103 @@ class AuditLogStore(private val file: File) : AuditLogSink, ToolInvocationJourna
         timestampMs = System.currentTimeMillis(),
     )
 
-    private fun appendJournalRow(journal: RandomAccessFile, row: JournalRow) {
+    private fun appendJournalRow(journalFile: File, existingRows: List<JournalRow>, row: JournalRow) {
         val raw = encodeJournalRow(row) + "\n"
-        val bytes = raw.toByteArray(Charsets.UTF_8)
-        if (journal.length() + bytes.size > MAX_JOURNAL_BYTES) throw IOException("工具执行账本空间不足")
-        journal.seek(journal.length())
-        journal.write(bytes)
-        journal.fd.sync()
+        val newRowBytes = raw.toByteArray(Charsets.UTF_8)
+        val key = canonicalKey(journalFile)
+        val currentSize = if (journalFile.isFile) journalFile.length() else 0L
+        if (currentSize + newRowBytes.size <= maxJournalBytes) {
+            invalidateSnapshotCache(key)
+            RandomAccessFile(journalFile, "rw").use { journal ->
+                journal.seek(journal.length())
+                journal.write(newRowBytes)
+                journal.fd.sync()
+            }
+            return
+        }
+        val compactedBytes = buildCompactedJournalBytes(existingRows, row, newRowBytes)
+            ?: throw IOException("工具执行账本空间不足")
+        val parent = journalFile.absoluteFile.parentFile ?: throw IOException("无法创建执行账本目录")
+        val tempFile = File(parent, journalFile.name + ".tmp")
+        invalidateSnapshotCache(key)
+        FileOutputStream(tempFile).use { output ->
+            output.write(compactedBytes)
+            output.fd.sync()
+        }
+        Files.move(
+            tempFile.toPath(),
+            journalFile.toPath(),
+            StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING,
+        )
+    }
+
+    /**
+     * Rewrites the journal without the oldest resolved invocations while preserving every
+     * unresolved intent, every UNKNOWN receipt, and the intent being settled right now.
+     */
+    private fun buildCompactedJournalBytes(
+        existingRows: List<JournalRow>,
+        incomingRow: JournalRow,
+        incomingBytes: ByteArray,
+    ): ByteArray? {
+        if (incomingBytes.size.toLong() > maxJournalBytes) return null
+        val encodedByIndex = existingRows.map { (encodeJournalRow(it) + "\n").toByteArray(Charsets.UTF_8) }
+        val indicesByKey = LinkedHashMap<Pair<String, String>, MutableList<Int>>()
+        existingRows.forEachIndexed { index, row ->
+            val key = row.intent.runId to row.intent.invocationId
+            indicesByKey.getOrPut(key) { mutableListOf() }.add(index)
+        }
+        val incomingKey = incomingRow.intent.runId to incomingRow.intent.invocationId
+        data class Evictable(
+            val key: Pair<String, String>,
+            val receiptCursor: Long,
+            val receiptIndex: Int,
+            val byteCount: Long,
+        )
+        val evictables = ArrayList<Evictable>()
+        for ((key, indices) in indicesByKey) {
+            val intents = indices.filter { existingRows[it].receipt == null }
+            val receipts = indices.filter { existingRows[it].receipt != null }
+            if (intents.size != 1 || receipts.size > 1) {
+                throw IOException("工具执行账本中的调用记录重复或不完整")
+            }
+            val intent = existingRows[intents.single()].intent
+            val receiptIdx = receipts.singleOrNull() ?: continue
+            val receipt = existingRows[receiptIdx].receipt ?: continue
+            if (receipt.intent != intent) {
+                throw IOException("工具执行账本的终态身份不匹配")
+            }
+            if (key == incomingKey || receipt.outcome == ToolInvocationOutcome.UNKNOWN) continue
+            val byteCount = indices.sumOf { encodedByIndex[it].size.toLong() }
+            evictables += Evictable(
+                key = key,
+                receiptCursor = receipt.receiptCursor ?: Long.MIN_VALUE,
+                receiptIndex = receiptIdx,
+                byteCount = byteCount,
+            )
+        }
+        evictables.sortWith(compareBy<Evictable> { it.receiptCursor }.thenBy { it.receiptIndex })
+        var totalBytes = encodedByIndex.sumOf { it.size.toLong() } + incomingBytes.size.toLong()
+        val targetBytes = (maxJournalBytes * 3L) / 4L
+        val evictedKeys = HashSet<Pair<String, String>>()
+        for ((idx, candidate) in evictables.withIndex()) {
+            val remainingEvictable = evictables.size - idx
+            // Once within maxJournalBytes, keep the newest resolved receipt so receiptCursor stays monotonic.
+            if (totalBytes <= maxJournalBytes && (totalBytes <= targetBytes || remainingEvictable <= 1)) break
+            evictedKeys += candidate.key
+            totalBytes -= candidate.byteCount
+        }
+        if (totalBytes > maxJournalBytes) return null
+        val output = ByteArrayOutputStream(totalBytes.toInt())
+        existingRows.forEachIndexed { index, row ->
+            val key = row.intent.runId to row.intent.invocationId
+            if (key !in evictedKeys) {
+                output.write(encodedByIndex[index])
+            }
+        }
+        output.write(incomingBytes)
+        return output.toByteArray()
     }
 
     private fun encodeJournalRow(row: JournalRow): String {
@@ -449,11 +601,22 @@ class AuditLogStore(private val file: File) : AuditLogSink, ToolInvocationJourna
         processLocks.computeIfAbsent(file.absoluteFile.path) { Any() }
 
     companion object {
+        private const val MAX_SNAPSHOT_CACHE_ENTRIES = 16
+        private data class JournalSnapshot(
+            val fileLength: Long,
+            val lastModified: Long,
+            val rows: List<JournalRow>,
+        )
+        private val snapshotCacheLock = Any()
+        private val snapshotCache = object : LinkedHashMap<String, JournalSnapshot>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, JournalSnapshot>?): Boolean =
+                size > MAX_SNAPSHOT_CACHE_ENTRIES
+        }
         private val processLocks = ConcurrentHashMap<String, Any>()
         private val TOOL_NAME = Regex("^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
         private val IDENTIFIER = Regex("^[A-Za-z0-9_.:-]{1,128}$")
         private val DIGEST = Regex("^[a-f0-9]{64}$")
-        private const val MAX_JOURNAL_BYTES = 4L * 1024L * 1024L
+        internal const val MAX_JOURNAL_BYTES = 4L * 1024L * 1024L
 
         internal fun digestArguments(raw: String): String {
             val bytes = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))

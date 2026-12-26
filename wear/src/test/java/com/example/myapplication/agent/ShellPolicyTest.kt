@@ -271,6 +271,81 @@ class ShellPolicyTest {
     }
 
     @Test
+    fun ansiCQuotingCannotHideDestructiveCommands() {
+        val destructive = listOf(
+            "rm -rf \$'/data'",
+            "rm -rf \$'\\x2fdata'",
+            "rm -rf \$'/sys\\x74em'",
+            "rm -rf \$'/\\144ata'",
+            "rm -rf \$'/\\u0064ata'",
+            "rm -rf \$'/\\U00000064ata'",
+            "rm -rf \$'/\\x64\\141\\u0074\\U00000061'",
+            "dd if=/dev/zero of=\$'\\x2fdev/block/mmcblk0'",
+            "pm uninstall \$'com.android.systemui'",
+            "sh -c \$'rm\\t-rf\\t/data'",
+            "sh -c \$'ls\\nrm -rf /data'",
+            "rm -rf \$'/da'ta",
+            "rm -rf /da\$'\\x74'a",
+            "sh -c \"rm -rf '/data'\"",
+            "rm -rf \$'/data"
+        )
+        for (command in destructive) {
+            assertEquals(
+                "ANSI-C 引号不能把破坏性命令降级: $command",
+                ShellDanger.DESTRUCTIVE,
+                ShellPolicy.dangerOf(command)
+            )
+        }
+    }
+
+    @Test
+    fun benignLiteralSingleQuotedStringsAndValidAnsiCStaySafe() {
+        val safeCommands = listOf(
+            "echo 'hello'",
+            "echo '\$foo'",
+            "echo 'hello \$world'",
+            "echo ''",
+            "cat 'file\$1.txt'",
+            "echo 'a\\nb'",
+            "echo \$'hello'",
+            "echo \$''",
+            "echo \$'a\\'b'",
+            "echo \$'it\\a\\b\\f\\n\\r\\t\\v\\\\\\'\\\"done'",
+            "echo \$'\\U0001F600'"
+        )
+        for (command in safeCommands) {
+            assertEquals(
+                "无害字面量单引号或合法 ANSI-C 字符串不应误报: $command",
+                ShellDanger.SAFE,
+                ShellPolicy.dangerOf(command)
+            )
+        }
+    }
+
+    @Test
+    fun malformedOrUnterminatedAnsiCEscapesFailSafelyWithoutThrowing() {
+        val malformed = listOf(
+            "echo \$'\\xZZ'",
+            "echo \$'abc",
+            "echo \$'\\x'",
+            "echo \$'\\u'",
+            "echo \$'\\uZZZZ'",
+            "echo \$'\\U00110000'",
+            "echo \$'\\UFFFFFFFF'",
+            "echo \$'abc\\",
+            "echo \$'\\'",
+            "echo \$'\\q'"
+        )
+        for (command in malformed) {
+            assertEquals(
+                "非法或未闭合的 ANSI-C 转义应不抛异常并失败关闭为 RISKY: $command",
+                ShellDanger.RISKY,
+                ShellPolicy.dangerOf(command)
+            )
+        }
+    }
+
+    @Test
     fun impactTextIsAlwaysAvailableForApprovalPage() {
         assertTrue(ShellPolicy.impactOf("rm -rf /").isNotBlank())
         assertTrue(ShellPolicy.impactOf("settings put system x 1").isNotBlank())

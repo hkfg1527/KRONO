@@ -10,6 +10,7 @@ import com.example.myapplication.agent.AgentPreferences
 import com.example.myapplication.agent.ApiProtocol
 import com.example.myapplication.agent.GestureAction
 import com.example.myapplication.agent.ExtensionKind
+import com.example.myapplication.agent.ExtensionState
 import com.example.myapplication.agent.extensions.AndroidExtensions
 import com.example.myapplication.agent.ModelCapabilityResolver
 import com.example.myapplication.agent.ModelConfig
@@ -137,26 +138,117 @@ class SettingsStore(context: Context) {
         ownerArtifactsStatus = labels.artifacts,
     )
 
-    fun snapshot(): SettingsValues = snapshotWithLabels(readActionLabels())
+    private data class ModelSectionCache(
+        val rawConfigsJson: String,
+        val currentModelId: String,
+        val rawReasoningEffort: String,
+        val modelAliases: Map<String, String>,
+        val modelEffortValue: String,
+        val supportsToolCall: Boolean,
+        val supportsVision: Boolean,
+        val supportsThinking: Boolean,
+        val effectiveEffort: ReasoningEffort,
+        val tempOverride: Float?,
+        val topPOverride: Float?,
+        val protocol: ApiProtocol,
+    )
 
-    internal fun uiSnapshot(): SettingsValues = snapshotWithLabels(labels)
+    private data class ModelOptionsCache(
+        val rawRemoteModels: String,
+        val fromRemote: Boolean,
+        val options: List<String>,
+    )
 
-    /** 仓库 -> 快照。密钥只读"是否已设置"，**不读原文**。 */
-    private fun snapshotWithLabels(status: ActionLabels): SettingsValues {
-        val facts = consoleFacts()
-        val profileBook = prefs.providerProfiles()
-        val currentModelId = prefs.modelName
-        val configs = ModelConfigCodec.decode(prefs.modelConfigsJson)
+    private data class DisabledMcpCache(
+        val rawJson: String,
+        val display: String,
+    )
+
+    private data class PresetOptionsCache(
+        val rawJson: String,
+        val options: List<ChoiceOption>,
+    )
+
+    private data class VolatileSnapshotCache(
+        val busRevision: Long,
+        val capturedAtMs: Long,
+        val memoryEntryCount: Int,
+        val activeProviderProfileId: String,
+        val providerProfileOptions: List<ChoiceOption>,
+        val pythonState: ExtensionState,
+        val cliState: ExtensionState,
+        val backgroundNotificationsAvailable: Boolean,
+    )
+
+    @Volatile
+    private var modelSectionCache: ModelSectionCache? = null
+
+    @Volatile
+    private var modelOptionsCache: ModelOptionsCache? = null
+
+    @Volatile
+    private var disabledMcpCache: DisabledMcpCache? = null
+
+    @Volatile
+    private var presetOptionsCache: PresetOptionsCache? = null
+
+    @Volatile
+    private var volatileCache: VolatileSnapshotCache? = null
+
+    @Volatile
+    internal var modelConfigDecodeCount: Int = 0
+        private set
+
+    @Volatile
+    internal var memoryCountReadCount: Int = 0
+        private set
+
+    private fun modelSectionFor(
+        rawConfigsJson: String,
+        currentModelId: String,
+        rawReasoningEffort: String,
+    ): ModelSectionCache {
+        modelSectionCache?.takeIf {
+            it.rawConfigsJson == rawConfigsJson &&
+                it.currentModelId == currentModelId &&
+                it.rawReasoningEffort == rawReasoningEffort
+        }?.let { return it }
+        modelConfigDecodeCount += 1
+        val configs = ModelConfigCodec.decode(rawConfigsJson)
         val modelConfig = configs.findById(currentModelId)
         val resolvedCaps = ModelCapabilityResolver.resolve(currentModelId, modelConfig)
         val effectiveEffort = modelConfig?.reasoningEffortOverride
-            ?: ReasoningEffort.fromStored(prefs.reasoningEffort)
-        val appearanceStore = AppearanceStore.of(appContext)
-        val fontScaleTier = FontScaleTier.nearest(appearanceStore.fontScale())
-        val accentPreset = appearanceStore.accent()?.let { AccentPreset.of(it).name } ?: MONET_PRESET
-        val memoryCount = runtime.memory.listEntries().size
-        val disabledMcpList = runCatching {
-            val raw = prefs.mcpDisabledToolsJson.trim()
+            ?: ReasoningEffort.fromStored(rawReasoningEffort)
+        return ModelSectionCache(
+            rawConfigsJson = rawConfigsJson,
+            currentModelId = currentModelId,
+            rawReasoningEffort = rawReasoningEffort,
+            modelAliases = configs.configs.filter { it.displayName.isNotBlank() && it.displayName != it.id }
+                .associate { it.id.lowercase() to it.displayName },
+            modelEffortValue = modelConfig?.customReasoningEffort.orEmpty(),
+            supportsToolCall = resolvedCaps.supportsToolCall,
+            supportsVision = resolvedCaps.supportsVision,
+            supportsThinking = resolvedCaps.supportsThinking,
+            effectiveEffort = effectiveEffort,
+            tempOverride = modelConfig?.temperatureOverride?.toFloat(),
+            topPOverride = modelConfig?.topPOverride?.toFloat(),
+            protocol = modelConfig?.protocol ?: ApiProtocol.OPENAI_CHAT,
+        ).also { modelSectionCache = it }
+    }
+
+    private fun modelOptionsFor(rawRemoteModels: String, fromRemote: Boolean): List<String> {
+        modelOptionsCache?.takeIf {
+            it.rawRemoteModels == rawRemoteModels && it.fromRemote == fromRemote
+        }?.let { return it.options }
+        val options = ModelCatalog.entriesFromCache(rawRemoteModels, fromRemote).map { it.id }
+        modelOptionsCache = ModelOptionsCache(rawRemoteModels, fromRemote, options)
+        return options
+    }
+
+    private fun disabledMcpDisplayFor(rawJson: String): String {
+        disabledMcpCache?.takeIf { it.rawJson == rawJson }?.let { return it.display }
+        val display = runCatching {
+            val raw = rawJson.trim()
             if (raw.isEmpty() || raw == "[]") "" else {
                 val wrapped = ConsoleJson.parseObject("{\"items\":$raw}")
                 (wrapped?.get("items") as? List<*>)
@@ -165,19 +257,72 @@ class SettingsStore(context: Context) {
                     .orEmpty()
             }
         }.getOrDefault("")
-        val presetOptions = PromptPresetPolicy.listPresets(prefs.promptPresetsJson).map { (id, name) ->
+        disabledMcpCache = DisabledMcpCache(rawJson, display)
+        return display
+    }
+
+    private fun presetOptionsFor(rawJson: String): List<ChoiceOption> {
+        presetOptionsCache?.takeIf { it.rawJson == rawJson }?.let { return it.options }
+        val options = PromptPresetPolicy.listPresets(rawJson).map { (id, name) ->
             ChoiceOption(value = id, label = name)
         }
+        presetOptionsCache = PresetOptionsCache(rawJson, options)
+        return options
+    }
+
+    private fun volatileSection(forceRefresh: Boolean): VolatileSnapshotCache {
+        val now = SystemClock.elapsedRealtime()
+        val busRevision = SettingsChangeBus.revision.value
+        if (!forceRefresh) {
+            volatileCache?.takeIf {
+                it.busRevision == busRevision && now - it.capturedAtMs < ConsoleFactsTtlMs
+            }?.let { return it }
+        }
+        memoryCountReadCount += 1
+        val profileBook = prefs.providerProfiles()
+        val memoryCount = runtime.memory.listEntries().size
+        return VolatileSnapshotCache(
+            busRevision = busRevision,
+            capturedAtMs = now,
+            memoryEntryCount = memoryCount,
+            activeProviderProfileId = profileBook.activeProfileId.orEmpty(),
+            providerProfileOptions = profileBook.profiles.map { profile ->
+                ChoiceOption(value = profile.id, label = profile.name.ifBlank { profile.id })
+            },
+            pythonState = extensions.settingsState(ExtensionKind.PYTHON),
+            cliState = extensions.settingsState(ExtensionKind.CLI),
+            backgroundNotificationsAvailable = runtimeNotificationsAvailable(appContext),
+        ).also { volatileCache = it }
+    }
+
+    private fun invalidateVolatileAndBump() {
+        volatileCache = null
+        SettingsChangeBus.bump()
+    }
+
+    fun snapshot(): SettingsValues = snapshotWithLabels(readActionLabels(), forceRefresh = true)
+
+    internal fun uiSnapshot(): SettingsValues = snapshotWithLabels(labels, forceRefresh = false)
+
+    /** 仓库 -> 快照。密钥只读"是否已设置"，**不读原文**。 */
+    private fun snapshotWithLabels(status: ActionLabels, forceRefresh: Boolean): SettingsValues {
+        val facts = consoleFacts()
+        val volatile = volatileSection(forceRefresh)
+        val currentModelId = prefs.modelName
+        val rawReasoningEffort = prefs.reasoningEffort
+        val modelSection = modelSectionFor(prefs.modelConfigsJson, currentModelId, rawReasoningEffort)
+        val appearanceStore = AppearanceStore.of(appContext)
+        val fontScaleTier = FontScaleTier.nearest(appearanceStore.fontScale())
+        val accentPreset = appearanceStore.accent()?.let { AccentPreset.of(it).name } ?: MONET_PRESET
+        val disabledMcpList = disabledMcpDisplayFor(prefs.mcpDisabledToolsJson)
+        val presetOptions = presetOptionsFor(prefs.promptPresetsJson)
         return SettingsValues(
             baseUrl = prefs.baseUrl,
             apiKeySet = prefs.apiKey.isNotEmpty(),
             modelName = currentModelId,
-            modelAliases = configs.configs.filter { it.displayName.isNotBlank() && it.displayName != it.id }
-                .associate { it.id.lowercase() to it.displayName },
-            modelEffortValue = modelConfig?.customReasoningEffort.orEmpty(),
-            modelOptions = ModelCatalog
-                .entriesFromCache(prefs.cachedRemoteModels, prefs.modelCatalogFromRemote)
-                .map { it.id },
+            modelAliases = modelSection.modelAliases,
+            modelEffortValue = modelSection.modelEffortValue,
+            modelOptions = modelOptionsFor(prefs.cachedRemoteModels, prefs.modelCatalogFromRemote),
             requestTimeoutSeconds = prefs.requestTimeoutSeconds,
             requestRetries = prefs.requestRetries,
             wifiOnly = prefs.wifiOnlyRequests,
@@ -188,7 +333,7 @@ class SettingsStore(context: Context) {
             temperature = prefs.temperature,
             samplingTopP = prefs.samplingTopP,
             maxOutputTokens = prefs.maxOutputTokens,
-            reasoningEffort = ReasoningEffort.fromStored(prefs.reasoningEffort),
+            reasoningEffort = ReasoningEffort.fromStored(rawReasoningEffort),
             replyStyle = ReplyStyle.fromStored(prefs.replyStyle),
             defaultThinking = prefs.defaultThinkingEnabled,
             showThoughtChain = prefs.showThoughtChain,
@@ -226,25 +371,23 @@ class SettingsStore(context: Context) {
             compact = prefs.compactMode,
             memoryEnabled = prefs.memoryEnabled,
             systemPrompt = prefs.customSystemPrompt,
-            activeProviderProfileId = profileBook.activeProfileId.orEmpty(),
-            providerProfileOptions = profileBook.profiles.map { profile ->
-                ChoiceOption(value = profile.id, label = profile.name.ifBlank { profile.id })
-            },
+            activeProviderProfileId = volatile.activeProviderProfileId,
+            providerProfileOptions = volatile.providerProfileOptions,
             fetchModelsStatus = lastFetchStatus,
-            modelSupportsToolCall = resolvedCaps.supportsToolCall,
-            modelSupportsVision = resolvedCaps.supportsVision,
-            modelSupportsThinking = resolvedCaps.supportsThinking,
-            modelReasoningEffort = effectiveEffort,
-            modelTempOverride = modelConfig?.temperatureOverride?.toFloat(),
-            modelTopPOverride = modelConfig?.topPOverride?.toFloat(),
+            modelSupportsToolCall = modelSection.supportsToolCall,
+            modelSupportsVision = modelSection.supportsVision,
+            modelSupportsThinking = modelSection.supportsThinking,
+            modelReasoningEffort = modelSection.effectiveEffort,
+            modelTempOverride = modelSection.tempOverride,
+            modelTopPOverride = modelSection.topPOverride,
             fontScaleTier = fontScaleTier,
             accentPreset = accentPreset,
-            memoryEntryCount = memoryCount,
+            memoryEntryCount = volatile.memoryEntryCount,
             clockFormat = prefs.clockFormat,
             sessionRetentionDays = prefs.sessionRetentionDays,
             ttsInterrupt = prefs.ttsInterruptMode,
             diagExportStatus = lastDiagStatus,
-            modelProtocol = modelConfig?.protocol ?: ApiProtocol.OPENAI_CHAT,
+            modelProtocol = modelSection.protocol,
             retryBackoffMs = prefs.retryBackoffMs,
             proxyUrl = prefs.proxyUrl,
             customHeadersSet = prefs.customHeadersJson.trim().let { it.isNotEmpty() && it != "{}" },
@@ -290,7 +433,7 @@ class SettingsStore(context: Context) {
             // This is a read-only observation for the settings surfaces. It is not the
             // authority for an in-flight task; AgentRuntime pins its own snapshot at admission.
             executionProfileSnapshot = this.executionProfileSnapshot(),
-            runtime = runtimeSettings(),
+            runtime = runtimeSettings(volatile),
         )
     }
 
@@ -303,16 +446,17 @@ class SettingsStore(context: Context) {
         // RuntimeDependencies delegates this to the shared ProfilePolicyStore.snapshotForRun.
         runtime.profileSnapshotForRun()
 
-    private fun runtimeSettings() = RuntimeSettings(
+    private fun runtimeSettings(cached: VolatileSnapshotCache? = null) = RuntimeSettings(
         runtimeMode = prefs.runtimeMode,
         rootChannel = prefs.rootChannel,
         rootAvailable = runtime.privilege.status.value.rootAvailable,
-        pythonState = extensions.settingsState(ExtensionKind.PYTHON),
-        cliState = extensions.settingsState(ExtensionKind.CLI),
+        pythonState = cached?.pythonState ?: extensions.settingsState(ExtensionKind.PYTHON),
+        cliState = cached?.cliState ?: extensions.settingsState(ExtensionKind.CLI),
         pythonExtensionEnabled = prefs.pythonExtensionEnabled,
         cliExtensionEnabled = prefs.cliExtensionEnabled,
         backgroundTasksEnabled = prefs.backgroundTasksEnabled,
-        backgroundNotificationsAvailable = runtimeNotificationsAvailable(appContext),
+        backgroundNotificationsAvailable = cached?.backgroundNotificationsAvailable
+            ?: runtimeNotificationsAvailable(appContext),
         maxConcurrentTasks = prefs.maxConcurrentTasks,
         modelCallBudget = prefs.modelCallBudget,
         modelRepeatLimit = prefs.modelRepeatLimit,
@@ -400,7 +544,7 @@ class SettingsStore(context: Context) {
             // 其余键不是开关：调用方按控件类型分发，走到这里说明键与控件不一致
             else -> return
         }
-        SettingsChangeBus.bump()
+        invalidateVolatileAndBump()
     }
 
     fun applyNumber(key: SettingsKey, value: Float) {
@@ -437,7 +581,14 @@ class SettingsStore(context: Context) {
             SettingsKey.MATRIX_SPACING_DP -> prefs.matrixSpacingDp = value.coerceIn(4f, 32f)
             else -> return
         }
+        // 数值表冠调节不改变记忆/供应商档案/扩展状态；仅当没有并发外部 bump 时保留缓存版本号。
+        val beforeBus = SettingsChangeBus.revision.value
+        val previous = volatileCache
         SettingsChangeBus.bump()
+        val afterBus = SettingsChangeBus.revision.value
+        if (previous != null && previous.busRevision == beforeBus && afterBus == beforeBus + 1L) {
+            volatileCache = previous.copy(busRevision = afterBus)
+        }
     }
 
     /**
@@ -484,7 +635,7 @@ class SettingsStore(context: Context) {
             SettingsKey.SYSTEM_PROMPT -> prefs.customSystemPrompt = if (text.isBlank()) "" else text
             else -> return
         }
-        SettingsChangeBus.bump()
+        invalidateVolatileAndBump()
     }
 
     fun applyChoice(key: SettingsKey, value: String) {
@@ -602,7 +753,7 @@ class SettingsStore(context: Context) {
             }
             else -> return
         }
-        SettingsChangeBus.bump()
+        invalidateVolatileAndBump()
     }
 
     /** 选项循环到下一个（终端用确认键循环，M3E 用选项子页直接选）。 */
@@ -620,7 +771,7 @@ class SettingsStore(context: Context) {
         val book = ModelConfigCodec.decode(prefs.modelConfigsJson)
         val next = book.upsert(config.copy(id = id))
         prefs.modelConfigsJson = ModelConfigCodec.encode(next)
-        SettingsChangeBus.bump()
+        invalidateVolatileAndBump()
     }
 
     /** 按面板快照保存单模型调校结果（保留未在面板展示的高级字段）。 */
@@ -662,7 +813,7 @@ class SettingsStore(context: Context) {
             .map { it.id }
         if (existing.any { it.equals(trimmed, ignoreCase = true) }) return false
         prefs.cachedRemoteModels = (existing + trimmed).joinToString(",")
-        SettingsChangeBus.bump()
+        invalidateVolatileAndBump()
         return true
     }
 
@@ -689,7 +840,7 @@ class SettingsStore(context: Context) {
                 prefs.cachedRemoteModels = merged.joinToString(",")
                 prefs.modelCatalogFromRemote = true
                 lastFetchStatus = "${merged.size} (${outcome.latencyMs}ms)"
-                SettingsChangeBus.bump()
+                invalidateVolatileAndBump()
             }
             is ModelFetchOutcome.Failure -> {
                 val reasonText = if (outcome.reason == ModelFetchFailure.HTTP) {
@@ -782,7 +933,7 @@ class SettingsStore(context: Context) {
                 prefs.modelConfigsJson = ModelConfigCodec.encode(book.upsert(updated))
             }
         }
-        SettingsChangeBus.bump()
+        invalidateVolatileAndBump()
         return true
     }
 
@@ -791,7 +942,7 @@ class SettingsStore(context: Context) {
         val before = prefs.providerProfiles().profiles.size
         val next = prefs.createProviderProfileFromCurrent(name)
         if (next.profiles.size <= before) return false
-        SettingsChangeBus.bump()
+        invalidateVolatileAndBump()
         return true
     }
 
@@ -800,7 +951,7 @@ class SettingsStore(context: Context) {
         val before = prefs.providerProfiles().profiles.size
         val next = prefs.deleteProviderProfile(profileId)
         if (next.profiles.size >= before) return false
-        SettingsChangeBus.bump()
+        invalidateVolatileAndBump()
         return true
     }
 
@@ -814,14 +965,14 @@ class SettingsStore(context: Context) {
             maxFacts = AgentPreferences.MAX_MEMORY_FACTS,
             maxLength = prefs.memoryMaxFactLength,
         )
-        if (created != null) SettingsChangeBus.bump()
+        if (created != null) invalidateVolatileAndBump()
         return created
     }
 
     /** 删除指定 id 的长期记忆条目。 */
     fun deleteMemoryEntry(id: String): Boolean {
         val removed = runtime.memory.deleteEntry(id)
-        if (removed) SettingsChangeBus.bump()
+        if (removed) invalidateVolatileAndBump()
         return removed
     }
 
@@ -852,7 +1003,7 @@ class SettingsStore(context: Context) {
     /** 仅清空长期记忆内容，保留接口/密钥/模型等全部连接与偏好设置。 */
     fun clearOnlyMemory() {
         runtime.memory.clearLongTermMemory()
-        SettingsChangeBus.bump()
+        invalidateVolatileAndBump()
     }
 }
 

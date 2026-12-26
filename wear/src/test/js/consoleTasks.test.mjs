@@ -156,7 +156,7 @@ test('hidden pages defer loading, cancel reads and check once when visible again
   assert.equal(page.requests.length, 3);
 });
 
-test('refresh failures and going offline require a manual retry without clearing tasks', async t => {
+test('refresh failures require manual retry across hide/show while online recovers after offline without clearing tasks', async t => {
   const page = await openBoard(t, active);
   const summary = page.content.find('task-workbench-note');
   const button = page.content.find('task-refresh');
@@ -175,10 +175,11 @@ test('refresh failures and going offline require a manual retry without clearing
   page.window.dispatchEvent(new Event('offline'));
   assert.match(summary.textContent, /手动刷新/);
   page.window.dispatchEvent(new Event('online'));
-  await page.tick(60000);
-  assert.equal(page.requests.length, 4);
-  await button.click();
+  await page.tick(0);
   assert.equal(page.requests.length, 5);
+  assert.equal(page.content.find('task-status').dataset.tone, 'running');
+  await page.tick(15000);
+  assert.equal(page.requests.length, 6);
 });
 
 test('the automatic refresh switch can pause updates without blocking manual reads', async t => {
@@ -792,4 +793,152 @@ test('ephemeral bridge connects with X-Bridge-Token only and disconnect clears p
   assert.equal(content.find('bridge-output').textContent, '');
   assert.equal(content.find('bridge-cmd-py').textContent.includes(pairingToken), false);
   assert.deepEqual(storageWrites, writesBefore);
+});
+
+test('online event clears offline failure and restarts a single SSE task stream without duplicates', async t => {
+  let streamCount = 0;
+  const page = await openBoardWithTransport(t, {
+    snapshot: active,
+    sseHandler() {
+      streamCount += 1;
+      return {
+        ok: true,
+        status: 200,
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('event: tasks\ndata: {"total":1,"tasks":[{"id":"s1","status":"RUNNING","running":true}]}\n\n'));
+          }
+        })
+      };
+    }
+  });
+  assert.equal(streamCount, 1);
+
+  page.window.dispatchEvent(new Event('offline'));
+  assert.match(page.content.find('task-workbench-note').textContent, /手动刷新/);
+  assert.equal(page.calls.find(c => c.path === '/api/tasks/stream').signal.aborted, true);
+
+  // Repeated online events must restart exactly one stream (no duplicate concurrent streams).
+  page.window.dispatchEvent(new Event('online'));
+  page.window.dispatchEvent(new Event('online'));
+  await setImmediate();
+  assert.equal(streamCount, 2);
+  assert.equal(page.content.find('task-status').dataset.tone, 'running');
+});
+
+test('online event does not bypass 401 auth failure before load succeeds', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  class BoardElement extends Element {
+    constructor() {
+      super();
+      Object.defineProperty(this, 'isConnected', { get: () => this === content || !!this.parent?.isConnected });
+    }
+    appendChild(child) {
+      child.parent = this;
+      super.appendChild(child);
+    }
+  }
+  const content = new BoardElement();
+  const window = Object.assign(new EventTarget(), { scrollTo() {} });
+  const location = { hash: '#/tasks', search: '?t=2468' };
+  const document = Object.assign(new EventTarget(), {
+    hidden: false,
+    documentElement: new Element(),
+    createElement: tag => Object.assign(new BoardElement(), { tagName: String(tag).toUpperCase() }),
+    getElementById: id => id === 'content' ? content : new Element(),
+  });
+  let authed = false;
+  let streamCount = 0;
+  async function fetch(path) {
+    if (path === '/api/state') {
+      return authed
+        ? { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, settings: {}, capabilities: {}, runtime: {} }) }
+        : { ok: false, status: 401, text: async () => JSON.stringify({ ok: false, error: 'unauthorized' }) };
+    }
+    if (path === '/api/ping') return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+    if (path === '/api/tasks/stream') {
+      streamCount += 1;
+      if (!authed) {
+        return { ok: false, status: 401, text: async () => JSON.stringify({ ok: false, error: 'unauthorized' }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('event: tasks\ndata: {"total":1,"tasks":[{"id":"s1","status":"RUNNING","running":true}]}\n\n'));
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => '{}' };
+  }
+  runInNewContext(app, {
+    document, window, location, fetch, AbortController, URLSearchParams, TextDecoder,
+    setTimeout, clearTimeout,
+  });
+  await setImmediate();
+  assert.equal(streamCount, 1);
+  // While /api/state is still 401, online event must not bypass auth failure and hammer /api/tasks/stream.
+  window.dispatchEvent(new Event('online'));
+  await setImmediate();
+  assert.equal(streamCount, 1);
+  // Once /api/state succeeds with valid auth, sync resumes cleanly.
+  authed = true;
+  window.dispatchEvent(new Event('online'));
+  await setImmediate();
+  assert.equal(streamCount, 2);
+});
+
+test('api timeout stays active through response body reading', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const content = new Element();
+  const window = Object.assign(new EventTarget(), { scrollTo() {} });
+  const location = { hash: '#/tasks', search: '?t=2468' };
+  const document = Object.assign(new EventTarget(), {
+    hidden: false,
+    documentElement: new Element(),
+    createElement: tag => Object.assign(new Element(), { tagName: String(tag).toUpperCase() }),
+    getElementById: id => id === 'content' ? content : new Element(),
+  });
+  let bodyAborted = false;
+  let taskSignal = null;
+  async function fetch(path, opts = {}) {
+    if (path === '/api/state') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, settings: {}, capabilities: {}, runtime: {} }) };
+    }
+    if (path === '/api/ping') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+    }
+    if (path === '/api/tasks') {
+      taskSignal = opts.signal;
+      return {
+        ok: true,
+        status: 200,
+        text() {
+          return new Promise((_resolve, reject) => {
+            opts.signal.addEventListener('abort', () => {
+              bodyAborted = true;
+              const err = new Error('aborted');
+              err.name = 'AbortError';
+              reject(err);
+            }, { once: true });
+          });
+        }
+      };
+    }
+    return { ok: true, status: 200, text: async () => '{}' };
+  }
+  runInNewContext(app, {
+    document, window, location, fetch, AbortController, URLSearchParams, TextDecoder,
+    setTimeout, clearTimeout,
+  });
+  await setImmediate();
+  assert.ok(taskSignal, 'expected /api/tasks request');
+  assert.equal(taskSignal.aborted, false);
+  t.mock.timers.tick(9000);
+  await setImmediate();
+  assert.equal(taskSignal.aborted, true);
+  assert.equal(bodyAborted, true);
+  assert.match(content.find('task-workbench-note').textContent, /请求超时/);
 });

@@ -35,6 +35,18 @@ sealed class StreamDelta {
     /** Stream completion stop/finish reason. */
     data class Finish(val reason: String) : StreamDelta()
 
+    /**
+     * Non-text failure/refusal terminal or fragment reported by the provider.
+     * When [onlyIfEmpty] is true, the turn fails only if no usable text or tool call arrived.
+     */
+    data class Error(
+        val code: String,
+        val message: String,
+        val terminal: Boolean = true,
+        val onlyIfEmpty: Boolean = false,
+        val replaceMessage: Boolean = false,
+    ) : StreamDelta()
+
     /** 供应商的结束标记（data: [DONE]）。 */
     object Done : StreamDelta()
 }
@@ -86,13 +98,32 @@ object StreamEventMapper {
 class StreamAccumulator {
     private val reasoningBuilder = StringBuilder()
     private val contentBuilder = StringBuilder()
+    private val refusalBuilder = StringBuilder()
     private val toolCallParts = mutableMapOf<Int, ToolCallPart>()
+    private var reasoningDirty = false
+    private var cachedReasoning = ""
+    private var contentDirty = false
+    private var cachedContent = ""
 
-    /** 已累积的思考文本。 */
-    val reasoning: String get() = reasoningBuilder.toString()
+    /** 已累积的思考文本（脏标记缓存，无新增时 O(1) 返回且不重复分配）。 */
+    val reasoning: String
+        get() {
+            if (reasoningDirty) {
+                cachedReasoning = reasoningBuilder.toString()
+                reasoningDirty = false
+            }
+            return cachedReasoning
+        }
 
-    /** 已累积的正文文本。 */
-    val content: String get() = contentBuilder.toString()
+    /** 已累积的正文文本（脏标记缓存，无新增时 O(1) 返回且不重复分配）。 */
+    val content: String
+        get() {
+            if (contentDirty) {
+                cachedContent = contentBuilder.toString()
+                contentDirty = false
+            }
+            return cachedContent
+        }
     internal val contentLength: Int get() = contentBuilder.length
     internal val reasoningLength: Int get() = reasoningBuilder.length
 
@@ -104,13 +135,36 @@ class StreamAccumulator {
     var finishReason: String? = null
         private set
 
+    private var streamError: StreamDelta.Error? = null
+
+    /** Provider error or refusal accumulated from the stream, with assembled refusal text. */
+    val error: StreamDelta.Error?
+        get() {
+            val current = streamError ?: return null
+            return if (current.code == "refusal" && refusalBuilder.isNotEmpty()) {
+                current.copy(message = refusalBuilder.toString())
+            } else {
+                current
+            }
+        }
+
     /** 应用一批事件（不做 JSON 解析，便于单测）。 */
     fun applyAll(deltas: List<StreamDelta>) = deltas.forEach(::applyDelta)
 
     internal fun applyDelta(delta: StreamDelta) {
         when (delta) {
-            is StreamDelta.Content -> contentBuilder.append(delta.text)
-            is StreamDelta.Reasoning -> reasoningBuilder.append(delta.text)
+            is StreamDelta.Content -> {
+                if (delta.text.isNotEmpty()) {
+                    contentBuilder.append(delta.text)
+                    contentDirty = true
+                }
+            }
+            is StreamDelta.Reasoning -> {
+                if (delta.text.isNotEmpty()) {
+                    reasoningBuilder.append(delta.text)
+                    reasoningDirty = true
+                }
+            }
             is StreamDelta.ToolCall -> {
                 val part = toolCallParts.getOrPut(delta.index) { ToolCallPart() }
                 if (!delta.id.isNullOrBlank()) part.id = delta.id
@@ -119,7 +173,28 @@ class StreamAccumulator {
             }
             is StreamDelta.Usage -> usage = delta
             is StreamDelta.Finish -> finishReason = delta.reason
+            is StreamDelta.Error -> recordError(delta)
             StreamDelta.Done -> Unit
+        }
+    }
+
+    private fun recordError(delta: StreamDelta.Error) {
+        if (delta.code == "refusal") {
+            if (delta.replaceMessage) {
+                refusalBuilder.setLength(0)
+                refusalBuilder.append(delta.message)
+            } else if (delta.message.isNotEmpty()) {
+                refusalBuilder.append(delta.message)
+            }
+            val current = streamError
+            if (current == null || current.code == "refusal") {
+                streamError = delta
+            }
+            return
+        }
+        val current = streamError
+        if (current == null || (current.onlyIfEmpty && !delta.onlyIfEmpty)) {
+            streamError = delta
         }
     }
 
@@ -148,9 +223,15 @@ class StreamAccumulator {
     fun reset() {
         reasoningBuilder.setLength(0)
         contentBuilder.setLength(0)
+        refusalBuilder.setLength(0)
+        reasoningDirty = false
+        cachedReasoning = ""
+        contentDirty = false
+        cachedContent = ""
         toolCallParts.clear()
         usage = null
         finishReason = null
+        streamError = null
     }
 
     private class ToolCallPart {
@@ -260,18 +341,54 @@ object ModelStreamParser {
         val payload = extractDataPayload(rawLine) ?: return emptyList()
         if (payload == DONE_MARKER) return listOf(StreamDelta.Done)
         // 兼容网关的 choices 热路径仍只解析一次。仅接受公开摘要文本，不展示签名等元数据。
-        if (payload.contains("\"candidates\"") || payload.contains("\"usageMetadata\"") || payload.contains("\"response.")) {
+        if (payload.contains("\"candidates\"") ||
+            payload.contains("\"usageMetadata\"") ||
+            payload.contains("\"promptFeedback\"") ||
+            payload.contains("\"response.")
+        ) {
             val fields = ConsoleJson.parseObject(payload)
             if (fields != null && !fields.containsKey("choices")) {
-                if (fields.containsKey("candidates") || fields.containsKey("usageMetadata")) return geminiEvents(fields)
+                if (fields.containsKey("candidates") ||
+                    fields.containsKey("usageMetadata") ||
+                    fields.containsKey("promptFeedback")
+                ) {
+                    return geminiEvents(fields)
+                }
                 val delta = (fields["delta"] as? String)?.takeIf { it.isNotEmpty() }
                 val outputIndex = (fields["output_index"] as? Number)?.toInt() ?: 0
                 when (fields["type"]) {
                     "response.reasoning_summary_text.delta" -> return listOfNotNull(delta?.let { StreamDelta.Reasoning(it) })
                     "response.output_text.delta" -> return listOfNotNull(delta?.let { StreamDelta.Content(it) })
-                    "response.output_item.added" -> {
+                    "response.refusal.delta" -> {
+                        val refusalDelta = delta ?: (fields["refusal"] as? String)?.takeIf { it.isNotEmpty() }
+                        return listOfNotNull(
+                            refusalDelta?.let {
+                                StreamDelta.Error(
+                                    code = "refusal",
+                                    message = it,
+                                    terminal = false,
+                                    onlyIfEmpty = true,
+                                )
+                            }
+                        )
+                    }
+                    "response.refusal.done" -> {
+                        val refusal = (fields["refusal"] as? String)?.takeIf { it.isNotBlank() }
+                            ?: "模型拒绝了该请求"
+                        return listOf(
+                            StreamDelta.Error(
+                                code = "refusal",
+                                message = refusal,
+                                terminal = true,
+                                onlyIfEmpty = true,
+                                replaceMessage = true,
+                            )
+                        )
+                    }
+                    "response.output_item.added", "response.output_item.done" -> {
                         val item = fields["item"] as? Map<*, *>
-                        if (item?.get("type") == "function_call") {
+                        val itemType = item?.get("type")
+                        if (fields["type"] == "response.output_item.added" && itemType == "function_call") {
                             val name = (item["name"] as? String).orEmpty()
                             val callId = (item["call_id"] as? String)?.takeIf { it.isNotBlank() }
                                 ?: (item["id"] as? String)?.takeIf { it.isNotBlank() }
@@ -287,10 +404,40 @@ object ModelStreamParser {
                                 )
                             }
                         }
+                        if (itemType == "refusal") {
+                            val refusal = (item["refusal"] as? String)?.takeIf { it.isNotBlank() }
+                                ?: (item["text"] as? String)?.takeIf { it.isNotBlank() }
+                                ?: "模型拒绝了该请求"
+                            return listOf(
+                                StreamDelta.Error(
+                                    code = "refusal",
+                                    message = refusal,
+                                    terminal = true,
+                                    onlyIfEmpty = true,
+                                    replaceMessage = true,
+                                )
+                            )
+                        }
+                        if (itemType == "message") {
+                            val refusal = extractRefusalFromOutputItem(item)
+                            if (refusal != null) {
+                                return listOf(
+                                    StreamDelta.Error(
+                                        code = "refusal",
+                                        message = refusal,
+                                        terminal = true,
+                                        onlyIfEmpty = true,
+                                        replaceMessage = true,
+                                    )
+                                )
+                            }
+                        }
                         return emptyList()
                     }
                     "response.function_call_arguments.delta" ->
                         return listOfNotNull(delta?.let { StreamDelta.ToolCall(index = outputIndex, id = null, nameDelta = "", argumentsDelta = it) })
+                    "response.failed" -> return responseFailedDeltas(fields["response"] as? Map<*, *>)
+                    "response.incomplete" -> return responseIncompleteDeltas(fields["response"] as? Map<*, *>)
                     "response.completed" -> {
                         val out = mutableListOf<StreamDelta>()
                         val respObj = fields["response"] as? Map<*, *>
@@ -300,6 +447,37 @@ object ModelStreamParser {
                             val output = (usageMap["output_tokens"] as? Number)?.toInt() ?: 0
                             val total = (usageMap["total_tokens"] as? Number)?.toInt() ?: (input + output)
                             out += StreamDelta.Usage(input, output, total)
+                        }
+                        val status = (respObj?.get("status") as? String)?.trim()?.lowercase(java.util.Locale.ROOT)
+                        when (status) {
+                            "failed" -> {
+                                out += responseFailedDeltas(respObj)
+                                return out
+                            }
+                            "incomplete" -> {
+                                out += responseIncompleteDeltas(respObj)
+                                return out
+                            }
+                        }
+                        val outputItems = respObj?.get("output") as? List<*>
+                        outputItems?.forEach { rawItem ->
+                            val item = rawItem as? Map<*, *> ?: return@forEach
+                            val refusal = when (item["type"]) {
+                                "refusal" -> (item["refusal"] as? String)?.takeIf { it.isNotBlank() }
+                                    ?: (item["text"] as? String)?.takeIf { it.isNotBlank() }
+                                    ?: "模型拒绝了该请求"
+                                "message" -> extractRefusalFromOutputItem(item)
+                                else -> null
+                            }
+                            if (refusal != null) {
+                                out += StreamDelta.Error(
+                                    code = "refusal",
+                                    message = refusal,
+                                    terminal = true,
+                                    onlyIfEmpty = true,
+                                    replaceMessage = true,
+                                )
+                            }
                         }
                         out += StreamDelta.Finish("completed")
                         out += StreamDelta.Done
@@ -317,6 +495,9 @@ object ModelStreamParser {
         if (eventType in ANTHROPIC_EVENT_TYPES) {
             return parseAnthropicChunk(chunk, eventType)
         }
+        chunk.optJSONObject("error")?.let { errObj ->
+            return parseErrorObjectDeltas(errObj)
+        }
         val out = mutableListOf<StreamDelta>()
         val choice = chunk.optJSONArray("choices")?.optJSONObject(0)
         if (choice != null) {
@@ -324,6 +505,17 @@ object ModelStreamParser {
             val body = choice.optJSONObject("delta") ?: choice.optJSONObject("message")
             if (body != null) {
                 out.addAll(StreamEventMapper.eventsOf(fieldsOf(body)))
+                val refusal = piece(body, "refusal")
+                if (refusal.isNotEmpty()) {
+                    out.add(
+                        StreamDelta.Error(
+                            code = "refusal",
+                            message = refusal,
+                            terminal = false,
+                            onlyIfEmpty = true,
+                        )
+                    )
+                }
             }
             val finishReason = piece(choice, "finish_reason")
             if (finishReason.isNotEmpty()) {
@@ -338,6 +530,19 @@ object ModelStreamParser {
 
     /** Gemini 的流式和整包响应都按 parts 分离摘要、回答和工具调用。 */
     internal fun geminiEvents(root: Map<String, Any?>): List<StreamDelta> = buildList {
+        val promptFeedback = root["promptFeedback"] as? Map<*, *>
+        val blockReason = (promptFeedback?.get("blockReason") as? String)?.trim().orEmpty()
+        if (blockReason.isNotEmpty() && !blockReason.equals("BLOCK_REASON_UNSPECIFIED", ignoreCase = true)) {
+            add(
+                StreamDelta.Error(
+                    code = blockReason.uppercase(java.util.Locale.ROOT),
+                    message = "模型响应被拦截: $blockReason",
+                    terminal = true,
+                    onlyIfEmpty = false,
+                )
+            )
+            add(StreamDelta.Finish(blockReason))
+        }
         val candidate = (root["candidates"] as? List<*>)?.firstOrNull() as? Map<*, *>
         val content = candidate?.get("content") as? Map<*, *>
         val parts = content?.get("parts") as? List<*>
@@ -352,7 +557,21 @@ object ModelStreamParser {
             val args = call["args"] as? Map<*, *>
             add(StreamDelta.ToolCall(index, "gemini_${index}_$name", name, ConsoleJson.write(args ?: emptyMap<String, Any>())))
         }
-        (candidate?.get("finishReason") as? String)?.takeIf { it.isNotBlank() }?.let { add(StreamDelta.Finish(it)) }
+        val finishReason = (candidate?.get("finishReason") as? String)?.takeIf { it.isNotBlank() }
+        if (finishReason != null) {
+            add(StreamDelta.Finish(finishReason))
+            val normalizedReason = finishReason.uppercase(java.util.Locale.ROOT)
+            if (normalizedReason in GEMINI_BLOCK_FINISH_REASONS) {
+                add(
+                    StreamDelta.Error(
+                        code = normalizedReason,
+                        message = "模型响应被拦截: $normalizedReason",
+                        terminal = true,
+                        onlyIfEmpty = true,
+                    )
+                )
+            }
+        }
         (root["usageMetadata"] as? Map<*, *>)?.let { usage ->
             val prompt = (usage["promptTokenCount"] as? Number)?.toInt() ?: 0
             val completion = (usage["candidatesTokenCount"] as? Number)?.toInt() ?: 0
@@ -362,7 +581,21 @@ object ModelStreamParser {
     }
 
     /** 非流式响应里的 message 对象 -> 事件。 */
-    fun messageEvents(message: JSONObject): List<StreamDelta> = StreamEventMapper.eventsOf(fieldsOf(message))
+    fun messageEvents(message: JSONObject): List<StreamDelta> = buildList {
+        addAll(StreamEventMapper.eventsOf(fieldsOf(message)))
+        val refusal = piece(message, "refusal")
+        if (refusal.isNotEmpty()) {
+            add(
+                StreamDelta.Error(
+                    code = "refusal",
+                    message = refusal,
+                    terminal = true,
+                    onlyIfEmpty = true,
+                    replaceMessage = true,
+                )
+            )
+        }
+    }
 
     /**
      * Parses a single Anthropic Messages SSE `data:` line.
@@ -376,7 +609,61 @@ object ModelStreamParser {
             return emptyList()
         }
         val eventType = piece(chunk, "type")
+        if (eventType !in ANTHROPIC_EVENT_TYPES) {
+            chunk.optJSONObject("error")?.let { errObj ->
+                return parseErrorObjectDeltas(errObj)
+            }
+        }
         return parseAnthropicChunk(chunk, eventType)
+    }
+
+    internal fun parseErrorObjectDeltas(errObj: JSONObject): List<StreamDelta> {
+        val code = piece(errObj, "type").ifBlank { piece(errObj, "code") }.ifBlank { "provider_error" }
+        val message = piece(errObj, "message").ifBlank { "模型服务返回错误: $code" }
+        return listOf(
+            StreamDelta.Error(code = code, message = message, terminal = true, onlyIfEmpty = false),
+            StreamDelta.Finish(code),
+            StreamDelta.Done,
+        )
+    }
+
+    private fun extractRefusalFromOutputItem(item: Map<*, *>): String? {
+        val contentArr = item["content"] as? List<*> ?: return null
+        for (rawPart in contentArr) {
+            val part = rawPart as? Map<*, *> ?: continue
+            if (part["type"] == "refusal") {
+                return (part["refusal"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: (part["text"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: "模型拒绝了该请求"
+            }
+        }
+        return null
+    }
+
+    private fun responseFailedDeltas(respObj: Map<*, *>?): List<StreamDelta> {
+        val errObj = respObj?.get("error") as? Map<*, *>
+        val code = (errObj?.get("code") as? String)?.takeIf { it.isNotBlank() } ?: "response_failed"
+        val msg = (errObj?.get("message") as? String)?.takeIf { it.isNotBlank() } ?: "模型响应失败: $code"
+        return listOf(
+            StreamDelta.Error(code = code, message = msg, terminal = true, onlyIfEmpty = false),
+            StreamDelta.Finish("failed"),
+            StreamDelta.Done,
+        )
+    }
+
+    private fun responseIncompleteDeltas(respObj: Map<*, *>?): List<StreamDelta> {
+        val details = respObj?.get("incomplete_details") as? Map<*, *>
+        val reason = (details?.get("reason") as? String)?.takeIf { it.isNotBlank() } ?: "incomplete"
+        return listOf(
+            StreamDelta.Error(
+                code = "incomplete",
+                message = "模型响应未完成: $reason",
+                terminal = true,
+                onlyIfEmpty = false,
+            ),
+            StreamDelta.Finish("incomplete"),
+            StreamDelta.Done,
+        )
     }
 
     private fun extractDataPayload(rawLine: String): String? {
@@ -433,6 +720,18 @@ object ModelStreamParser {
                 }
             }
             "message_stop" -> out.add(StreamDelta.Done)
+            "error" -> {
+                val errObj = chunk.optJSONObject("error")
+                val code = errObj?.let { piece(it, "type").ifBlank { piece(it, "code") } }
+                    ?.ifBlank { null }
+                    ?: piece(chunk, "code").ifBlank { "provider_error" }
+                val message = errObj?.let { piece(it, "message") }
+                    ?.ifBlank { null }
+                    ?: piece(chunk, "message").ifBlank { "模型服务返回错误: $code" }
+                out.add(StreamDelta.Error(code = code, message = message, terminal = true, onlyIfEmpty = false))
+                out.add(StreamDelta.Finish(code))
+                out.add(StreamDelta.Done)
+            }
         }
         return out
     }
@@ -490,6 +789,14 @@ object ModelStreamParser {
         return out
     }
 
+    internal val GEMINI_BLOCK_FINISH_REASONS = setOf(
+        "SAFETY",
+        "BLOCKLIST",
+        "PROHIBITED_CONTENT",
+        "SPII",
+        "RECITATION",
+    )
+
     private const val DATA_PREFIX = "data:"
     private const val DONE_MARKER = "[DONE]"
     private val ANTHROPIC_EVENT_TYPES = setOf(
@@ -498,8 +805,37 @@ object ModelStreamParser {
         "content_block_delta",
         "content_block_stop",
         "message_delta",
-        "message_stop"
+        "message_stop",
+        "error"
     )
+}
+
+/**
+ * Resolves a provider failure/refusal/block terminal into an explicit error message so non-text
+ * terminals never masquerade as blank success across main or sub-agent turns.
+ */
+internal fun terminalModelFailure(accumulator: StreamAccumulator): String? {
+    val hasUsableOutput = accumulator.content.isNotBlank() || accumulator.toolCalls().isNotEmpty()
+    val error = accumulator.error
+    if (error != null && (!error.onlyIfEmpty || !hasUsableOutput)) {
+        return when (error.code) {
+            "refusal" -> if (error.message.isNotBlank()) "模型拒绝了该请求: ${error.message}" else "模型拒绝了该请求"
+            "incomplete" -> error.message.ifBlank { "模型响应未完成" }
+            else -> if (error.message.isNotBlank()) error.message else "模型服务返回错误: ${error.code}"
+        }
+    }
+    val finish = accumulator.finishReason?.trim().orEmpty()
+    if (finish.isEmpty()) return null
+    val normalizedFinish = finish.uppercase(java.util.Locale.ROOT)
+    return when {
+        normalizedFinish == "FAILED" -> "模型响应失败"
+        normalizedFinish == "INCOMPLETE" -> "模型响应未完成"
+        !hasUsableOutput && normalizedFinish in ModelStreamParser.GEMINI_BLOCK_FINISH_REASONS ->
+            "模型响应被拦截: $normalizedFinish"
+        !hasUsableOutput && normalizedFinish == "CONTENT_FILTER" -> "模型响应被内容过滤拦截"
+        !hasUsableOutput && normalizedFinish == "REFUSAL" -> "模型拒绝了该请求"
+        else -> null
+    }
 }
 
 /**

@@ -181,12 +181,44 @@ internal object SessionCodec {
         fun text(value: String?): String {
             if (value == null) return NONE
             val available = maximum - written - pendingFields
-            if (value.length > available) throw SessionSnapshotLimitException()
+            if (available < 0L) throw SessionSnapshotLimitException()
+            val maxUtf8Bytes = (available / 4L) * 3L
+            // UTF-8 byte length is always >= UTF-16 char length (lone surrogates encode as 1-byte '?').
+            if (value.length.toLong() > maxUtf8Bytes) throw SessionSnapshotLimitException()
+            // Only scan exact UTF-8 byte length when the 3 bytes/char upper bound could exceed budget.
+            if (value.length.toLong() * 3L > maxUtf8Bytes &&
+                boundedUtf8Size(value, maxUtf8Bytes) < 0L
+            ) {
+                throw SessionSnapshotLimitException()
+            }
             val utf8 = value.toByteArray(Charsets.UTF_8)
-            val size = ((utf8.size.toLong() + 2) / 3) * 4
+            val size = ((utf8.size.toLong() + 2L) / 3L) * 4L
             if (size > available) throw SessionSnapshotLimitException()
             pendingFields += size
             return Base64.getEncoder().encodeToString(utf8)
+        }
+
+        private fun boundedUtf8Size(value: String, maxBytes: Long): Long {
+            var bytes = 0L
+            var i = 0
+            val len = value.length
+            while (i < len) {
+                val ch = value[i]
+                val step = when {
+                    ch.code < 0x80 -> 1L
+                    ch.code < 0x800 -> 2L
+                    Character.isHighSurrogate(ch) && i + 1 < len && Character.isLowSurrogate(value[i + 1]) -> {
+                        i++
+                        4L
+                    }
+                    Character.isSurrogate(ch) -> 1L
+                    else -> 3L
+                }
+                bytes += step
+                if (bytes > maxBytes) return -1L
+                i++
+            }
+            return bytes
         }
 
         fun row(vararg parts: Any) {

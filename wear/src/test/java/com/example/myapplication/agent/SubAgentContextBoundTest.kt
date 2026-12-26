@@ -17,13 +17,28 @@ class SubAgentContextBoundTest {
 
     private fun jsonValue(value: Any?): String = when (value) {
         null -> "null"
-        is String -> "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"")
-            .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "\""
+        is String -> buildString {
+            append('"')
+            for (ch in value) {
+                when (ch) {
+                    '\\' -> append("\\\\")
+                    '"' -> append("\\\"")
+                    '\b' -> append("\\b")
+                    '\u000C' -> append("\\f")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    in '\u0000'..'\u001F' -> append("\\u").append(ch.code.toString(16).padStart(4, '0'))
+                    else -> append(ch)
+                }
+            }
+            append('"')
+        }
         is Number, is Boolean -> value.toString()
-        is Map<*, *> -> value.entries.joinToString(prefix = "{", postfix = "}") {
+        is Map<*, *> -> value.entries.joinToString(separator = ",", prefix = "{", postfix = "}") {
             jsonValue(it.key.toString()) + ":" + jsonValue(it.value)
         }
-        is Iterable<*> -> value.joinToString(prefix = "[", postfix = "]") { jsonValue(it) }
+        is Iterable<*> -> value.joinToString(separator = ",", prefix = "[", postfix = "]") { jsonValue(it) }
         else -> error("Unsupported wire value: ${value::class.java.name}")
     }
 
@@ -210,5 +225,37 @@ class SubAgentContextBoundTest {
             seenSizes.maxOrNull()!! in 32 until ConversationWindow.DEFAULT_SUBAGENT_MAX_MESSAGES
         )
         assertTrue("the system prompt must remain present", seenSizes.last() >= 2)
+    }
+
+    @Test
+    fun precomputedTrimMatchesExactJsonByteBudgetWithUnicodeControlCharsAndLargeHistory() {
+        val history = buildList {
+            add(ChatMessage(AgentRole.SYSTEM, "sys-系统"))
+            add(ChatMessage(AgentRole.USER, "task-🚀\n\"quoted\""))
+            repeat(120) { index ->
+                val id = "call-$index"
+                val text = if (index == 118) "x".repeat(600) else "消息-$index-🌱-\t-\\-line\n"
+                add(ChatMessage(AgentRole.ASSISTANT, toolCalls = listOf(call(id))))
+                add(ChatMessage(AgentRole.TOOL, text, toolCallId = id, name = "probe"))
+            }
+        }
+        val budget = 1024
+        val bounded = ConversationWindow.boundSubAgentHistory(history, maxMessages = 32, maxChars = budget)
+
+        assertTrue("message count must fit cap: ${bounded.size}", bounded.size <= 32)
+        val actualBytes = jsonWireSize(bounded)
+        assertTrue("actual UTF-8 JSON bytes ($actualBytes) must fit budget ($budget)", actualBytes <= budget)
+        // Oversized unit 118 must be skipped while newer unit 119 survives
+        assertFalse(bounded.any { it.toolCallId == "call-118" })
+        assertTrue(bounded.any { it.toolCallId == "call-119" })
+        // Tight boundary: exact fit succeeds, one byte below drops the newest optional turn
+        val single = listOf(
+            ChatMessage(AgentRole.SYSTEM, "s"),
+            ChatMessage(AgentRole.USER, "u"),
+            ChatMessage(AgentRole.ASSISTANT, "中文🚀\b\u0007"),
+        )
+        val exact = jsonWireSize(single)
+        assertEquals(3, ConversationWindow.boundSubAgentHistory(single, maxMessages = 8, maxChars = exact).size)
+        assertEquals(2, ConversationWindow.boundSubAgentHistory(single, maxMessages = 8, maxChars = exact - 1).size)
     }
 }

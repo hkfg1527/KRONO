@@ -129,4 +129,110 @@ class SessionStoreTest {
         assertEquals(SessionSaveIssue.OTHER, sessionSaveIssue(java.io.IOException("private-path")))
         assertNull(sessionSaveIssue(null))
     }
+
+    @Test
+    fun `旧格式主快照健康时不读取超额或损坏的备份快照`() {
+        val target = File(temp.root, "sessions.txt")
+        val backup = File(temp.root, "sessions.txt.bak")
+        val legacy = sessions().map { it.copy(title = "主快照旧格式") }
+        val legacyBytes = SessionCodec.encode(legacy, "s1").toByteArray(Charsets.UTF_8)
+        target.writeBytes(legacyBytes)
+        // 超过单次恢复预算的损坏备份不应拖垮健康主快照
+        backup.writeBytes(ByteArray(1_024) { 'x'.code.toByte() })
+
+        val store = SessionStore(target, { _, _ -> }, maxRestoreBytes = legacyBytes.size.toLong() + 128L)
+        val restored = store.load()
+
+        assertNotNull("健康旧格式主快照不得因备份超额而失败", restored)
+        assertEquals("主快照旧格式", restored!!.sessions.single().title)
+        assertEquals(false, store.lastLoadExceededBudget)
+    }
+
+    @Test
+    fun `损坏主快照回退到旧格式备份时受聚合读取预算限制`() {
+        val target = File(temp.root, "sessions.txt")
+        val backup = File(temp.root, "sessions.txt.bak")
+        val primaryBytes = ByteArray(600) { 'x'.code.toByte() }
+        val legacyBytes = SessionCodec.encode(sessions(), "s1").toByteArray(Charsets.UTF_8)
+        target.writeBytes(primaryBytes)
+        backup.writeBytes(legacyBytes)
+
+        val store = SessionStore(
+            file = target,
+            onWrite = { _, _ -> },
+            maxRestoreBytes = primaryBytes.size.toLong() + legacyBytes.size.toLong() - 1L,
+        )
+
+        assertNull("主备份总读取超过预算时必须拒绝恢复", store.load())
+        assertTrue(store.lastLoadExceededBudget)
+        assertTrue(store.lastLoadNeedsRecovery)
+    }
+
+    @Test
+    fun `现代主索引缺分片回退到旧格式备份时共享聚合读取预算`() {
+        val target = File(temp.root, "sessions.txt")
+        val backup = File(temp.root, "sessions.txt.bak")
+        val s1 = ChatSession(
+            id = "s1",
+            title = "主分片健康",
+            createdAt = 1L,
+            conversationBlocks = emptyList(),
+            history = listOf(com.example.myapplication.agent.ChatMessage(role = "user", content = "A".repeat(400))),
+        )
+        val s2 = ChatSession(
+            id = "s2",
+            title = "主分片缺失",
+            createdAt = 2L,
+            conversationBlocks = emptyList(),
+            history = listOf(com.example.myapplication.agent.ChatMessage(role = "user", content = "B".repeat(400))),
+        )
+        val writer = SessionStore(target)
+        assertTrue(writer.save(listOf(s1, s2), "s1").isSuccess)
+        val legacyBackupBytes = SessionCodec.encode(listOf(s1, s2), "s1").toByteArray(Charsets.UTF_8)
+        backup.writeBytes(legacyBackupBytes)
+
+        val indexLines = target.readLines(Charsets.UTF_8).drop(1).filter { it.isNotBlank() }
+        val s1Entry = indexLines.first {
+            String(java.util.Base64.getDecoder().decode(it.substringBefore('\t')), Charsets.UTF_8) == "s1"
+        }.split('\t')
+        val s2Entry = indexLines.first {
+            String(java.util.Base64.getDecoder().decode(it.substringBefore('\t')), Charsets.UTF_8) == "s2"
+        }.split('\t')
+        val shardsDir = File(temp.root, "sessions.txt.tasks")
+        val s1Shard = File(shardsDir, s1Entry[1] + ".task")
+        val s2Shard = File(shardsDir, s2Entry[1] + ".task")
+        assertTrue(s2Shard.delete())
+
+        val tightBudget = target.length() + s1Shard.length() + legacyBackupBytes.size.toLong() - 1L
+        val reader = SessionStore(target, { _, _ -> }, maxRestoreBytes = tightBudget)
+        assertNull("主分片加旧备份总字节超预算时必须拒绝", reader.load())
+        assertTrue(reader.lastLoadExceededBudget)
+        assertTrue(reader.lastLoadNeedsRecovery)
+    }
+
+    @Test
+    fun `旧格式内联快照重编码超过预算时拒绝加载`() {
+        val target = File(temp.root, "sessions.txt")
+        val many = (1..20).map { idx ->
+            ChatSession(
+                id = "sess-$idx",
+                title = "会话$idx",
+                createdAt = idx.toLong(),
+                conversationBlocks = emptyList(),
+                history = listOf(com.example.myapplication.agent.ChatMessage(role = "user", content = "hi-$idx")),
+            )
+        }
+        val legacyBytes = SessionCodec.encode(many, "sess-1").toByteArray(Charsets.UTF_8)
+        target.writeBytes(legacyBytes)
+
+        // 原始文件恰好等于预算，但逐会话拆分成独立 v3 分片后头尾开销使总编码字节超预算
+        val rejecting = SessionStore(target, { _, _ -> }, maxRestoreBytes = legacyBytes.size.toLong())
+        assertNull(rejecting.load())
+        assertTrue(rejecting.lastLoadExceededBudget)
+        assertTrue(rejecting.lastLoadNeedsRecovery)
+
+        val accepting = SessionStore(target)
+        assertEquals(20, accepting.load()?.sessions?.size)
+        assertEquals(false, accepting.lastLoadExceededBudget)
+    }
 }
