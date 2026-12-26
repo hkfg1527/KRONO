@@ -754,7 +754,7 @@ class ChatViewModel(
     fun openSessionDrawer() {
         _uiState.update {
             if (it.draft.isOpen || it.isApprovalFocus || it.runtimeApprovalDetailsUnavailable) it
-            else it.copy(isSessionDrawerOpen = true)
+            else it.copy(isSessionDrawerOpen = true, openAgentShortcuts = false)
         }
     }
 
@@ -822,6 +822,24 @@ class ChatViewModel(
 
     // ======================== 草稿与文字输入 ========================
 
+    /** A shortcut only prepares an editable draft. Keep text and images bound to the same session. */
+    @Synchronized
+    fun startShortcutDraft(prefix: String) {
+        val current = _uiState.value
+        if (!current.isSessionDrawerOpen || current.historyReadOnly || current.isApprovalFocus ||
+            current.activeSessionId != controller.state.value.activeSessionId) return
+        val draft = current.draft.copy(isOpen = true, text = prefix + current.draft.text.removePrefix(prefix))
+        if (!draftVault.save(current.activeSessionId, draft)) {
+            showNotice(R.string.ui_draft_capacity, isError = true)
+            return
+        }
+        _uiState.update {
+            it.copy(draft = draft, draftSessionId = current.activeSessionId,
+                isSessionDrawerOpen = false, openAgentShortcuts = false)
+        }
+        leaveHistoryPage()
+    }
+
     fun openTextInput() = reduceDraft(TextInputEvent.Open)
 
     fun cancelTextInput() = reduceDraft(TextInputEvent.Cancel)
@@ -842,6 +860,21 @@ class ChatViewModel(
     @Synchronized
     fun submitDraft() {
         val submittedState = _uiState.value
+        if (submittedState.draft.isShortcutRequest) {
+            val id = submittedState.draftSessionId ?: return
+            if (id != submittedState.activeSessionId || id != controller.state.value.activeSessionId ||
+                submittedState.isApprovalFocus || submittedState.runtimeApprovalDetailsUnavailable) {
+                showNotice(R.string.ui_draft_bound_to_previous_chat, isError = false)
+                return
+            }
+            val retained = submittedState.draft.copy(isOpen = false, text = "")
+            if (!draftVault.save(id, retained)) return
+            _uiState.update {
+                it.copy(draft = retained, draftSessionId = null,
+                    isSessionDrawerOpen = true, openAgentShortcuts = true)
+            }
+            return
+        }
         if (submittedState.isExecuting) {
             showNotice(R.string.ui_send_busy, isError = false)
             return
@@ -1018,3 +1051,7 @@ class ChatViewModel(
         }
     }
 }
+
+
+internal val TextInputState.isShortcutRequest: Boolean
+    get() = isOpen && (text == "/" || text == "／")

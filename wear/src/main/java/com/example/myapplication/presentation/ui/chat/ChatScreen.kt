@@ -1063,6 +1063,9 @@ fun ChatScreen(
                 onCreateSession = { viewModel.createNewSession() },
                 onDeleteSession = { id -> viewModel.deleteSession(id) },
                 onCompactNow = { viewModel.compactContextNow() },
+                startOnQuickPage = state.openAgentShortcuts,
+                onShortcutDraft = viewModel::startShortcutDraft,
+                projectionLimited = state.runtimeProjectionLimited || state.storedImagesLimited,
                 onOpenSettings = {
                     viewModel.closeSessionDrawer()
                     onOpenSettings()

@@ -92,6 +92,7 @@ import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.OutlinedButton
 import androidx.wear.compose.material3.Text
 import com.example.myapplication.R
+import com.example.myapplication.presentation.isShortcutRequest
 import com.example.myapplication.presentation.TextInputState
 import com.example.myapplication.presentation.ui.M3eMotionRole
 import com.example.myapplication.presentation.ui.M3eMotionRouting
@@ -517,7 +518,10 @@ internal fun TextInputDialog(
                                         .height(layoutSpec.actionButtonHeightDp.dp)
                                 ) {
                                     Text(
-                                        text = stringResource(R.string.wearchat_dialog_send),
+                                        text = stringResource(
+                                            if (draft.isShortcutRequest) R.string.ui_agent_menu
+                                            else R.string.wearchat_dialog_send
+                                        ),
                                         modifier = Modifier.weight(1f),
                                         textAlign = TextAlign.Center,
                                         maxLines = 1

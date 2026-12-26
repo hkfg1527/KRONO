@@ -94,6 +94,7 @@ data class ChatUiState(
      * 没有它，写盘失败的唯一症状是"重启后对话回到更早的一份"，没有任何人事先知道。
      */
     val sessionSaveFailed: Boolean = false,
+    val openAgentShortcuts: Boolean = false,
     val runtimeProjectionLimited: Boolean = false,
     val runtimeApprovalDetailsUnavailable: Boolean = false,
     val storedImagesLimited: Boolean = false,

@@ -29,6 +29,18 @@
     <string name="ui_drawer_delete_session">删除会话</string>
     <string name="ui_drawer_close">关闭</string>
     <!-- 抽屉瘦身：Agent 快捷搬进二级页，快捷行与取值档位的文案全部资源化（与设置页同义的复用 settings_* 键）。 -->
+    <string name="ui_agent_menu">快捷</string>
+    <string name="ui_agent_usage">上下文占用 · 估算</string>
+    <string name="ui_agent_percent">上下文约占 %1$d%%</string>
+    <string name="ui_agent_partial">仅估算可见历史</string>
+    <string name="ui_agent_tokens">约 %1$d / %2$d tokens</string>
+    <string name="ui_agent_window">窗口 %1$d tokens</string>
+    <string name="ui_agent_goal">目标模式</string>
+    <string name="ui_agent_plan">先做计划</string>
+    <string name="ui_agent_review">复盘</string>
+    <string name="ui_agent_goal_draft">请围绕以下目标分步执行，核对结果，说明未完成项和阻碍。目标是\n</string>
+    <string name="ui_agent_plan_draft">请只拟定计划，列出步骤和验收标准，暂不执行。任务是\n</string>
+    <string name="ui_agent_review_draft">请复盘当前对话，列出已完成事项、证据、风险和下一步。补充要求可以参考下文。\n</string>
     <string name="ui_drawer_quick">Agent 快捷</string>
     <string name="ui_drawer_subagent">子代理协同</string>
     <string name="ui_drawer_sandbox_level">执行权限</string>

@@ -839,6 +839,26 @@ class ChatViewModelTest {
     // ============ 4. 草稿、语音与提示 ============
 
     @Test
+    fun slashOpensShortcutsLocallyAndKeepsAttachments() = runTest {
+        val gateway = FakeAgentGateway()
+        val vm = viewModel(gateway)
+        vm.openTextInput()
+        vm.addDraftImage("synthetic-image")
+        vm.changeDraft("/")
+        vm.submitDraft()
+        advanceUntilIdle()
+        assertTrue(gateway.sentPrompts.isEmpty())
+        assertTrue(vm.uiState.value.isSessionDrawerOpen)
+        assertTrue(vm.uiState.value.openAgentShortcuts)
+        vm.startShortcutDraft("目标：")
+        assertEquals("目标：", vm.uiState.value.draft.text)
+        assertEquals(listOf("synthetic-image"), vm.uiState.value.draft.attachedImages)
+        assertTrue(vm.uiState.value.draft.isOpen)
+        assertTrue(gateway.sentPrompts.isEmpty())
+    }
+
+
+    @Test
     fun `打一半字收起弹窗再打开，草稿仍在（IME 收起不丢字）`() = runTest {
         val gateway = FakeAgentGateway()
         val vm = viewModel(gateway)

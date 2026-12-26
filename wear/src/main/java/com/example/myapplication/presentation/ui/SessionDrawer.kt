@@ -11,6 +11,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.wear.compose.material3.SwipeToDismissBox
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.example.myapplication.agent.ContextCompactor
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -175,6 +178,9 @@ fun SessionDrawer(
     onStopTask: ((String) -> Unit)? = null,
     taskPhases: Map<String, Int> = emptyMap(),
     onChatCovered: (Boolean) -> Unit = {},
+    startOnQuickPage: Boolean = false,
+    projectionLimited: Boolean = false,
+    onShortcutDraft: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -239,7 +245,7 @@ fun SessionDrawer(
     }
     // Agent 快捷是抽屉自己的二级页：右翼共享的 WingMenuPage 只有根/模型/会话三档。
     // 层级判据仍然只有一个（在根页 / 在子页），所以这里用布尔表达，不另立第三套状态机。
-    var quickPageOpen by remember { mutableStateOf(false) }
+    var quickPageOpen by remember { mutableStateOf(startOnQuickPage) }
     var artifactsOpen by remember { mutableStateOf(false) }
     val rootState = rememberTransformingLazyColumnState()
     if (artifactsOpen) {
@@ -436,7 +442,53 @@ fun SessionDrawer(
                                     !showRoot && quickPageOpen -> {
                                         val prefs = preferences
                                         if (prefs != null) {
-                                            DrawerQuickRow.entries.forEachIndexed { index, row ->
+                                            item(key = "quick_context") {
+                                                val active = sessions.firstOrNull { it.id == activeSessionId }
+                                                val window = modelConfigsById[currentModelName.lowercase()]?.contextWindowTokens
+                                                    ?: prefs.contextWindowTokens
+                                                ContextEstimate(active, window, projectionLimited)
+                                            }
+                                            item(key = "quick_actions") {
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    FilledTonalButton(
+                                                        onClick = { context.vibrateTick(); onClose(); onCompactNow() },
+                                                        enabled = !historyReadOnly,
+                                                        modifier = Modifier.weight(1f),
+                                                        contentPadding = PaddingValues(horizontal = 4.dp),
+                                                        label = {
+                                                            DrawerTile(R.string.ui_drawer_compact_now, null) { DrawerIcon(R.drawable.ic_drawer_compress) }
+                                                        },
+                                                    )
+                                                    if (onShortcutDraft != null) {
+                                                        Button(
+                                                            onClick = { onShortcutDraft(context.getString(R.string.ui_agent_goal_draft)) },
+                                                            enabled = !historyReadOnly,
+                                                            modifier = Modifier.weight(1f),
+                                                            contentPadding = PaddingValues(horizontal = 4.dp),
+                                                            label = {
+                                                                DrawerTile(R.string.ui_agent_goal, null) { DrawerIcon(R.drawable.ic_edit_24) }
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (onShortcutDraft != null) item(key = "quick_templates") {
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    OutlinedButton(
+                                                        onClick = { onShortcutDraft(context.getString(R.string.ui_agent_plan_draft)) },
+                                                        enabled = !historyReadOnly,
+                                                        modifier = Modifier.weight(1f),
+                                                        contentPadding = PaddingValues(horizontal = 4.dp),
+                                                    ) { DrawerActionLabel(R.string.ui_agent_plan) }
+                                                    OutlinedButton(
+                                                        onClick = { onShortcutDraft(context.getString(R.string.ui_agent_review_draft)) },
+                                                        enabled = !historyReadOnly,
+                                                        modifier = Modifier.weight(1f),
+                                                        contentPadding = PaddingValues(horizontal = 4.dp),
+                                                    ) { DrawerActionLabel(R.string.ui_agent_review) }
+                                                }
+                                            }
+                                            quickSettingsOrder.forEachIndexed { index, row ->
                                                 item(key = "quick_${row.name}_$index") {
                                                     SettingsRowFrame(
                                                         index = index + 1,
@@ -929,7 +981,7 @@ fun SessionDrawer(
                                                 }
                                             }
                                         }
-                                        item(key = "root_new") {
+                                        if (preferences != null) item(key = "root_AgentQuick") {
                                             OutlinedButton(
                                                 modifier = Modifier.fillMaxWidth(0.84f).then(
                                                     if (density.fontScale <= 1.15f) Modifier.height(48.dp)
@@ -937,9 +989,8 @@ fun SessionDrawer(
                                                 ),
                                                 onClick = {
                                                     context.vibrateTick()
-                                                    onCreateSession()
+                                                    quickPageOpen = true
                                                 },
-                                                enabled = !historyReadOnly,
                                                 contentPadding = PaddingValues(horizontal = 10.dp),
                                             ) {
                                                 Row(
@@ -947,16 +998,10 @@ fun SessionDrawer(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                                                 ) {
-                                                    DrawerIcon(R.drawable.ic_drawer_add)
-                                                    DrawerLabel(R.string.ui_drawer_new_chat)
+                                                    DrawerIcon(R.drawable.ic_drawer_bolt)
+                                                    DrawerLabel(R.string.ui_drawer_quick)
                                                 }
                                             }
-                                        }
-                                        if (preferences != null) item(key = "root_AgentQuick") {
-                                            DrawerShortcut(
-                                                R.string.ui_drawer_quick, R.drawable.ic_drawer_bolt,
-                                                Modifier.transformedHeight(this, listMotion), SurfaceTransformation(listMotion),
-                                            ) { quickPageOpen = true }
                                         }
                                         item(key = "owner_artifacts") {
                                             DrawerShortcut(
@@ -1221,6 +1266,38 @@ internal fun SessionDrawerModalHost(
 }
 
 @Composable
+private fun ContextEstimate(session: ChatSession?, window: Int, limited: Boolean) {
+    val messages = session?.history.orEmpty()
+    var estimate by remember(session?.id, messages) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(session?.id, messages) {
+        if (messages.isNotEmpty()) {
+            estimate = withContext(Dispatchers.Default) { ContextCompactor.estimateTokens(messages) }
+        }
+    }
+    val used = estimate
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            when {
+                limited -> stringResource(R.string.ui_agent_partial)
+                used != null && window > 0 -> stringResource(
+                    R.string.ui_agent_percent, (used.toLong() * 100 / window).toInt()
+                )
+                else -> stringResource(R.string.ui_agent_usage)
+            },
+            style = MaterialTheme.typography.labelMedium,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            if (used == null) stringResource(R.string.ui_agent_window, window)
+            else stringResource(R.string.ui_agent_tokens, used, window),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
 private fun DrawerTile(title: Int, subtitle: String?, icon: @Composable () -> Unit) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1460,6 +1537,12 @@ internal enum class DrawerRootRow { Models, Sessions, AgentQuick, Settings }
 
 /** Agent 快捷二级页的条目，顺序即自上而下（与设置页同义的项复用 settings_* 文案）。 */
 internal enum class DrawerQuickRow { Thinking, ReasoningEffort, SubAgent, Mcp, Sandbox, Approval, AutoSpeak }
+
+// Keep delegation and permission controls adjacent, ahead of integrations and audio.
+private val quickSettingsOrder = listOf(
+    DrawerQuickRow.Thinking, DrawerQuickRow.ReasoningEffort, DrawerQuickRow.SubAgent,
+    DrawerQuickRow.Sandbox, DrawerQuickRow.Approval, DrawerQuickRow.Mcp, DrawerQuickRow.AutoSpeak,
+)
 
 internal object DrawerGestureMath {
     fun isLeftSwipe(dx: Float, dy: Float): Boolean = -dx > abs(dy) * 1.4f
