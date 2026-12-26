@@ -214,6 +214,16 @@
       if (e === 'task_rejected') return '当前无法启动任务（可能有任务正在运行或状态不可写）';
       if (e === 'session_not_found') return '未找到对应会话（404）';
       if (e === 'runtime_unavailable') return '手表运行时暂不可用（503）';
+      if (e === 'reminders_unavailable') return '手表提醒服务暂不可用（503）';
+      if (e === 'reconciliation_required') return '存在未确认的提醒对账回执，请先检查后再操作（409）';
+      if (e === 'invalid_title') return '提醒标题须为 1 至 120 字';
+      if (e === 'invalid_zone') return '时区无效';
+      if (e === 'past_due_time') return '提醒时间必须晚于当前时刻';
+      if (e === 'reminder_limit') return '待触发提醒已达上限，请先清理（409）';
+      if (e === 'invalid_state') return '当前提醒状态不允许该操作（409）';
+      if (e === 'invalid_snooze') return '稍后时间须在 1 至 1440 分钟之间';
+      if (e === 'storage_unavailable') return '提醒存储暂不可用（503）';
+      if (e === 'not_found') return '未找到对应记录（404）';
       return '服务端返回错误：' + String(e);
     }
     return err.message || '请求失败';
@@ -1442,6 +1452,269 @@
     return el;
   }
 
+  /* ---------------- 专用面板：提醒管理 (/api/reminders) ---------------- */
+  function renderReminderManagerRow(row) {
+    var el = rowShell(row, 'row--block');
+    var readinessBox = h('div', { class: 'banner reminder-readiness', role: 'status' });
+    var historyToggle = h('input', { class: 'reminder-history-toggle', type: 'checkbox' });
+    var historyLabel = h('label', { class: 'reminder-history-label' }, [
+      historyToggle,
+      h('span', { text: ' 显示历史记录' })
+    ]);
+    var reloadBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm reminder-refresh-btn', text: '刷新列表' });
+
+    var titleInp = h('input', {
+      class: 'input input--sm reminder-title-input', type: 'text', maxlength: '120',
+      placeholder: '提醒内容（1–120 字）', 'aria-label': '提醒内容'
+    });
+    var minsInp = h('input', {
+      class: 'input input--sm reminder-minutes-input', type: 'number', min: '1', step: '1', value: '15',
+      placeholder: '几分钟后', 'aria-label': '几分钟后'
+    });
+    var dtInp = h('input', {
+      class: 'input input--sm reminder-datetime-input', type: 'datetime-local',
+      'aria-label': '指定时间（可选）'
+    });
+    var addBtn = h('button', { type: 'button', class: 'btn btn--filled btn--sm reminder-add-btn', text: '添加提醒' });
+
+    var listBox = h('div', { class: 'list reminder-list' });
+    var statusEl = h('div', { class: 'action-result reminder-status', role: 'status' });
+    var items = [];
+    var readiness = null;
+    var reconciliationCount = null;
+    var includeHistory = false;
+    var loadedOnce = false;
+
+    function detectZone() {
+      try {
+        if (typeof Intl === 'object' && Intl.DateTimeFormat) {
+          return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+        }
+      } catch (e) { /* 忽略环境不支持 */ }
+      return '';
+    }
+
+    function statusLabel(raw) {
+      if (raw === 'scheduled') return '待触发';
+      if (raw === 'fired') return '已触发';
+      if (raw === 'cancelled') return '已取消';
+      if (raw === 'missed') return '已错过';
+      if (raw === 'missed_no_permission') return '缺权限未送达';
+      return String(raw || 'unknown');
+    }
+
+    function deliveryTone(mode, guaranteed) {
+      if (guaranteed === true && mode === 'exact') return 'ok';
+      if (mode === 'notification_permission_denied' || mode === 'unscheduled') return 'bad';
+      return 'warn';
+    }
+
+    function paintReadiness() {
+      readinessBox.textContent = '';
+      if (!readiness) {
+        readinessBox.className = 'banner reminder-readiness';
+        readinessBox.appendChild(h('div', { class: 'banner-body' }, [
+          h('b', { text: '提醒就绪状态' }),
+          h('span', { text: '尚未获取设备通知与闹钟权限状态。' })
+        ]));
+        return;
+      }
+      var notifOk = readiness.notificationsReady === true && readiness.postNotificationsGranted !== false;
+      var exactOk = readiness.exactAlarmAllowed === true;
+      var reconNum = typeof reconciliationCount === 'number' ? reconciliationCount : null;
+      var degraded = !notifOk || !exactOk || (reconNum !== null && reconNum > 0);
+      readinessBox.className = 'banner reminder-readiness' + (degraded ? ' banner--warn' : '');
+      var notifText = notifOk ? '通知已就绪' : '通知未授权 / 未就绪';
+      var chanText = '渠道重要性：' + String(readiness.channelImportance || (readiness.channelExists ? 'unknown' : 'missing'));
+      var exactText = exactOk ? '精确闹钟：已允许' : '精确闹钟：非精确 / 受限';
+      var reconText = reconNum === null ? '待对账回执：不可用' : ('待对账回执：' + String(reconNum));
+      readinessBox.appendChild(h('div', { class: 'banner-body' }, [
+        h('b', { text: notifText }),
+        h('span', { text: chanText + ' · ' + exactText + ' · ' + reconText })
+      ]));
+    }
+
+    async function fetchReminders() {
+      statusEl.dataset.tone = 'running';
+      statusEl.textContent = '正在加载提醒…';
+      try {
+        var path = includeHistory ? '/api/reminders?includeHistory=true' : '/api/reminders';
+        var res = await api(path);
+        items = Array.isArray(res.items) ? res.items : [];
+        readiness = res.readiness && typeof res.readiness === 'object' ? res.readiness : null;
+        if (typeof res.reconciliationCount === 'number') reconciliationCount = res.reconciliationCount;
+        else if (typeof res.reconciliation_count === 'number') reconciliationCount = res.reconciliation_count;
+        else reconciliationCount = null;
+        paintReadiness();
+        paintItems();
+        statusEl.dataset.tone = 'ok';
+        statusEl.textContent = '共 ' + items.length + ' 条提醒';
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '加载失败：' + errorText(err);
+      }
+    }
+
+    async function addReminder() {
+      var title = titleInp.value.trim();
+      if (!title || title.length > 120) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '提醒内容须为 1 至 120 字';
+        return;
+      }
+      var dueAtMs = 0;
+      var rawDt = dtInp.value.trim();
+      if (rawDt) {
+        var parsedDt = new Date(rawDt).getTime();
+        if (!isFinite(parsedDt) || parsedDt <= Date.now()) {
+          statusEl.dataset.tone = 'bad';
+          statusEl.textContent = '指定时间必须是未来的有效日期时间';
+          return;
+        }
+        dueAtMs = Math.round(parsedDt);
+      } else {
+        var mins = Number(minsInp.value.trim());
+        if (!isFinite(mins) || mins < 1) {
+          statusEl.dataset.tone = 'bad';
+          statusEl.textContent = '请输入至少 1 分钟的正数延时';
+          return;
+        }
+        dueAtMs = Date.now() + Math.round(mins * 60000);
+      }
+      var body = { title: title, dueAtMs: dueAtMs };
+      var zoneId = detectZone();
+      if (zoneId) body.zoneId = zoneId;
+      addBtn.disabled = true;
+      try {
+        await api('/api/reminders', { method: 'POST', json: body });
+        titleInp.value = '';
+        dtInp.value = '';
+        showToast('已创建提醒');
+        await fetchReminders();
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      } finally {
+        addBtn.disabled = false;
+      }
+    }
+
+    async function cancelReminder(id) {
+      try {
+        await api('/api/reminders/cancel', { method: 'POST', json: { id: id } });
+        showToast('已取消提醒');
+        await fetchReminders();
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      }
+    }
+
+    async function snoozeReminder(id, minutes) {
+      var mins = Number(minutes);
+      if (!isFinite(mins) || Math.floor(mins) !== mins || mins < 1 || mins > 1440) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '稍后分钟数须为 1 至 1440 的整数';
+        return;
+      }
+      try {
+        await api('/api/reminders/snooze', { method: 'POST', json: { id: id, delayMs: mins * 60000 } });
+        showToast('已延后 ' + mins + ' 分钟');
+        await fetchReminders();
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      }
+    }
+
+    function paintItems() {
+      listBox.textContent = '';
+      if (!items.length) {
+        listBox.appendChild(h('p', { class: 'list-empty', text: includeHistory ? '暂无提醒记录。' : '暂无待触发提醒。' }));
+        return;
+      }
+      items.forEach(function (item) {
+        var id = String(item.id || '');
+        var rawStatus = String(item.status || 'unknown');
+        var mode = String(item.delivery_mode || 'unscheduled');
+        var guaranteed = item.delivery_guaranteed === true;
+        var dueText = item.due_local ? String(item.due_local) : (item.due_at_ms ? String(item.due_at_ms) : '—');
+        var zoneText = String(item.zone_id || item.zone || '');
+        var actions = h('div', { class: 'banner-actions' });
+
+        if (rawStatus === 'scheduled') {
+          var cancelBtn = h('button', { type: 'button', class: 'btn btn--danger btn--sm reminder-cancel-btn', text: '取消' });
+          cancelBtn.addEventListener('click', function () { cancelReminder(id); });
+          actions.appendChild(cancelBtn);
+        } else if (rawStatus === 'fired' || rawStatus === 'missed') {
+          var snooze5 = h('button', { type: 'button', class: 'btn btn--tonal btn--sm reminder-snooze-5', text: '稍后 5 分钟' });
+          var snooze15 = h('button', { type: 'button', class: 'btn btn--tonal btn--sm reminder-snooze-15', text: '稍后 15 分钟' });
+          var customInp = h('input', {
+            class: 'input input--sm reminder-snooze-custom-input', type: 'number', min: '1', max: '1440', step: '1', value: '10',
+            'aria-label': '自定义稍后分钟数（1–1440）'
+          });
+          var customBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm reminder-snooze-custom-btn', text: '稍后' });
+          snooze5.addEventListener('click', function () { snoozeReminder(id, 5); });
+          snooze15.addEventListener('click', function () { snoozeReminder(id, 15); });
+          customBtn.addEventListener('click', function () { snoozeReminder(id, customInp.value.trim()); });
+          actions.appendChild(snooze5);
+          actions.appendChild(snooze15);
+          actions.appendChild(customInp);
+          actions.appendChild(customBtn);
+        }
+
+        var badges = h('div', { class: 'banner-actions reminder-badges' }, [
+          h('span', { class: 'badge reminder-status-badge', text: statusLabel(rawStatus) }),
+          h('span', {
+            class: 'badge reminder-mode-badge',
+            dataset: { tone: deliveryTone(mode, guaranteed) },
+            text: mode
+          }),
+          h('span', {
+            class: 'badge reminder-guaranteed-badge',
+            text: guaranteed ? '精确保障' : '非精确/未保障'
+          })
+        ]);
+
+        listBox.appendChild(h('div', { class: 'memory-item reminder-item' }, [
+          h('div', { class: 'memory-meta' }, [
+            h('b', { class: 'reminder-title', text: String(item.title || '') }),
+            actions
+          ]),
+          badges,
+          h('div', { class: 'row-hint reminder-meta', text: '时间：' + dueText + (zoneText ? ' · ' + zoneText : '') + (item.revision ? ' · rev ' + String(item.revision) : '') })
+        ]));
+      });
+    }
+
+    historyToggle.addEventListener('change', function () {
+      includeHistory = !!historyToggle.checked;
+      fetchReminders();
+    });
+    addBtn.addEventListener('click', addReminder);
+    reloadBtn.addEventListener('click', fetchReminders);
+
+    el.appendChild(h('div', { class: 'row-control' }, [
+      readinessBox,
+      h('div', { class: 'field' }, [historyLabel, reloadBtn]),
+      h('div', { class: 'field' }, [titleInp, minsInp, dtInp, addBtn]),
+      listBox,
+      statusEl
+    ]));
+
+    paintReadiness();
+    paintItems();
+    registry.push({
+      sync: function () {
+        if (state.ready && !loadedOnce) {
+          loadedOnce = true;
+          fetchReminders();
+        }
+      }
+    });
+    return el;
+  }
+
   /* ---------------- 专用面板：手机传图到手表 (/api/chat/draft-image) ---------------- */
   function compressImageFile(file) {
     return new Promise(function (resolve, reject) {
@@ -1736,6 +2009,10 @@
           { id: 'toolCalendarEnabled', type: 'switch', label: '新建日程', hint: '打开手表日历的新建界面并预填内容', keys: ['toolCalendarEnabled'], def: true, kw: 'calendar event 日程 日历' }
         ]
       }, {
+        title: '提醒管理', rows: [
+          { id: 'reminderManager', type: 'reminderManager', label: '提醒列表与调度 (/api/reminders)', hint: '查看权限就绪与待对账计数，快速新建、取消或延后提醒', kw: 'reminder 提醒 闹钟 稍后 snooze cancel' }
+        ]
+      }, {
         title: 'Agent 调度与权限矩阵', rows: [
           { id: 'toolApprovalPolicy', type: 'segmented', label: '全局审批策略', hint: '全部确认或不确认会覆盖普通工具的审查等级。建议保留风险确认', keys: ['toolApprovalPolicy'], def: 'RISKY', options: [{ v: 'ALWAYS', t: '全部确认' }, { v: 'RISKY', t: '风险确认' }, { v: 'NEVER', t: '不确认' }], kw: 'toolApprovalPolicy 审批 策略' },
           { id: 'parallelToolCalls', type: 'switch', label: '并行工具调用', hint: '允许模型单轮同时发起多个无依赖工具', keys: ['parallelToolCalls'], def: true, kw: 'parallelToolCalls 并行 工具' },
@@ -1970,6 +2247,7 @@
       case 'modelConfigs': el = renderModelConfigsRow(row); break;
       case 'toolRules': el = renderToolRulesRow(row); break;
       case 'memoryManager': el = renderMemoryManagerRow(row); break;
+      case 'reminderManager': el = renderReminderManagerRow(row); break;
       case 'imagePush': el = renderImagePushRow(row); break;
       default: el = h('div', { class: 'row', text: row.label }); break;
     }

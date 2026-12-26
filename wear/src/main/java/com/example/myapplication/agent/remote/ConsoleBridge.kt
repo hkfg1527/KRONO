@@ -46,6 +46,9 @@ import com.example.myapplication.agent.net.DiagnosticTimeouts
 import com.example.myapplication.agent.net.NetworkDiagnosisStore
 import com.example.myapplication.agent.net.NetworkDiagnostics
 import com.example.myapplication.agent.privilege.PrivilegeManager
+import com.example.myapplication.agent.toolbox.AndroidReminderNotifier
+import com.example.myapplication.agent.toolbox.ReminderReceiver
+import com.example.myapplication.agent.toolbox.ReminderStatus
 import com.example.myapplication.presentation.ui.settings.AccentPreset
 import com.example.myapplication.presentation.ui.settings.AppearanceStore
 import com.example.myapplication.presentation.ui.settings.ClockFormat
@@ -63,6 +66,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * 令牌持久化：独立 prefs 文件，避免用户点"清空记忆"（AgentPreferences.resetAll）时把控制台令牌一起清掉。
@@ -563,6 +568,143 @@ internal class AgentMemoryConsolePort(
     override fun delete(id: String): Boolean = memory.deleteEntry(id)
 }
 
+/** 提醒管理端口适配：将 /api/reminders* 读写委托给 [ReminderReceiver.createReminderStore]。 */
+internal class ReminderStoreConsolePort(
+    private val appContext: Context,
+) : ConsoleReminderPort {
+
+    override fun list(includeHistory: Boolean): Map<String, Any?> {
+        val store = ReminderReceiver.createReminderStore(appContext)
+        val raw = runCatching { store.list(includeHistory = includeHistory) }.getOrElse {
+            return linkedMapOf("ok" to false, "status" to "error", "error" to "storage_unavailable")
+        }
+        val status = raw.optString("status", "")
+        if (status != "success") return reminderErrorMap(raw)
+        val readiness = AndroidReminderNotifier.readiness(appContext)
+        val reconciliationCount = runCatching { store.reconciliationReceipts().size }.getOrNull()
+        val items = jsonArrayToList(raw.optJSONArray("items")).mapNotNull { entry ->
+            (entry as? Map<*, *>)?.let(::normalizeReminderItem)
+        }
+        return linkedMapOf<String, Any?>(
+            "ok" to true,
+            "status" to status,
+            "count" to raw.optInt("count", items.size),
+            "items" to items,
+            "readiness" to linkedMapOf<String, Any?>(
+                "postNotificationsGranted" to readiness.postNotificationsGranted,
+                "appNotificationsEnabled" to readiness.appNotificationsEnabled,
+                "channelExists" to readiness.channelExists,
+                "channelImportance" to readiness.channelImportance,
+                "notificationsReady" to readiness.notificationsReady,
+                "exactAlarmAllowed" to readiness.exactAlarmAllowed,
+            ),
+            "reconciliationCount" to reconciliationCount,
+            "reconciliation_count" to reconciliationCount,
+            "reconciliationAvailable" to (reconciliationCount != null),
+        )
+    }
+
+    override fun add(title: String, dueAtMs: Long, zoneId: String, dedupeKey: String?): Map<String, Any?> {
+        val store = ReminderReceiver.createReminderStore(appContext)
+        val raw = runCatching {
+            store.add(title = title, dueAtMs = dueAtMs, zoneId = zoneId, dedupeKey = dedupeKey)
+        }.getOrElse {
+            return linkedMapOf("ok" to false, "status" to "error", "error" to "storage_unavailable")
+        }
+        return reminderResultMap(raw, setOf(ReminderStatus.SCHEDULED.wire))
+    }
+
+    override fun cancel(id: String): Map<String, Any?> {
+        val store = ReminderReceiver.createReminderStore(appContext)
+        val raw = runCatching { store.cancel(id = id) }.getOrElse {
+            return linkedMapOf("ok" to false, "status" to "error", "error" to "storage_unavailable")
+        }
+        return reminderResultMap(raw, setOf(ReminderStatus.CANCELLED.wire))
+    }
+
+    override fun snooze(id: String, delayMs: Long): Map<String, Any?> {
+        val store = ReminderReceiver.createReminderStore(appContext)
+        val raw = runCatching { store.snooze(id = id, delayMs = delayMs) }.getOrElse {
+            return linkedMapOf("ok" to false, "status" to "error", "error" to "storage_unavailable")
+        }
+        return reminderResultMap(raw, setOf(ReminderStatus.SCHEDULED.wire))
+    }
+
+    private fun reminderResultMap(raw: JSONObject, successStatuses: Set<String>): Map<String, Any?> {
+        val status = raw.optString("status", "")
+        if (status == "error" || status !in successStatuses) {
+            return reminderErrorMap(raw)
+        }
+        val item = normalizeReminderItem(jsonObjectToMap(raw))
+        return LinkedHashMap<String, Any?>(item).apply {
+            put("ok", true)
+            put("item", item)
+        }
+    }
+
+    private fun reminderErrorMap(raw: JSONObject): Map<String, Any?> {
+        val errorCode = raw.optString("error_type", "")
+            .ifBlank { raw.optString("error", "") }
+            .ifBlank { "reminder_rejected" }
+        return linkedMapOf<String, Any?>(
+            "ok" to false,
+            "status" to "error",
+            "error" to errorCode,
+        ).apply {
+            if (raw.has("reconciliation_persisted") && !raw.isNull("reconciliation_persisted")) {
+                put("reconciliation_persisted", raw.optBoolean("reconciliation_persisted"))
+            }
+        }
+    }
+
+    private fun normalizeReminderItem(source: Map<*, *>): Map<String, Any?> {
+        val out = LinkedHashMap<String, Any?>()
+        for ((k, v) in source) {
+            val key = k?.toString() ?: continue
+            if (key in DROPPED_KEYS) continue
+            out[key] = v
+        }
+        if (!out.containsKey("zone_id") && out.containsKey("zone")) {
+            out["zone_id"] = out["zone"]
+        }
+        return out
+    }
+
+    private fun jsonObjectToMap(obj: JSONObject?): Map<String, Any?> {
+        if (obj == null) return emptyMap()
+        val out = LinkedHashMap<String, Any?>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            out[key] = jsonValueToAny(obj.opt(key))
+        }
+        return out
+    }
+
+    private fun jsonArrayToList(arr: JSONArray?): List<Any?> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<Any?>(arr.length())
+        for (i in 0 until arr.length()) {
+            out += jsonValueToAny(arr.opt(i))
+        }
+        return out
+    }
+
+    private fun jsonValueToAny(value: Any?): Any? = when (value) {
+        null, JSONObject.NULL -> null
+        is JSONObject -> jsonObjectToMap(value)
+        is JSONArray -> jsonArrayToList(value)
+        is Boolean, is Int, is Long, is Short, is Byte, is Float, is Double, is String -> value
+        else -> value.toString()
+    }
+
+    companion object {
+        private val DROPPED_KEYS = setOf(
+            "dedupe_key", "dedupeKey", "reconciliation_key", "operationKey", "operation_key",
+        )
+    }
+}
+
 /** 把控制台接线到 App 现有的业务实现：偏好、特权层、ASR 网关、模型发现、assets。 */
 internal object ConsoleBridge {
 
@@ -800,6 +942,7 @@ internal object ConsoleBridge {
                 }
             },
             taskControl = buildTaskControlPort(runtime.runtime),
+            reminders = ReminderStoreConsolePort(appContext),
         )
     }
 

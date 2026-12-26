@@ -73,6 +73,10 @@ class AgentToolRegistry(
     private val uiHost: AgentToolRegistry? = null
 ) {
 
+    private val workspaceScriptRegistry by lazy {
+        com.example.myapplication.agent.toolbox.WorkspaceScriptRegistry(File(context.filesDir, WORKSPACE_DIRECTORY))
+    }
+
     private val shellJobManager by lazy {
         val manager = sharedShellJobManager ?: ShellJobManager(
             workspaceRoot = File(context.filesDir, WORKSPACE_DIRECTORY),
@@ -754,7 +758,7 @@ class AgentToolRegistry(
         toolName == ShellPolicy.TOOL_REMEMBER_FACT || toolName == "memory_forget" -> "memory_write"
         toolName == SubAgentPolicy.TOOL_NAME -> "delegate"
         toolName == ShellPolicy.TOOL_RUN_SHELL || toolName == "root_diagnose" ||
-            selfDefinedTool(toolName) != null -> "root_execute"
+            toolName == "workspace_script" || selfDefinedTool(toolName) != null -> "root_execute"
         toolName in setOf(
             "device", "get_device_status", "vibrate_device", "adjust_matrix_density",
             "change_matrix_mode", "set_system_power_mode", "query_time_weather",
@@ -940,6 +944,7 @@ class AgentToolRegistry(
                             PocketLists.execute(context, call.name == "plan", args)
                         }
                         "reminder" -> withContext(Dispatchers.IO) { executeReminder(args) }
+                        "workspace_script" -> withContext(Dispatchers.IO) { executeWorkspaceScript(args) }
                         "monitor" -> withContext(Dispatchers.IO) { WatchTools.monitor(context) }
                         "root_diagnose" -> {
                             val command = shellCommandOf(call) ?: error("未知诊断项")
@@ -1290,6 +1295,66 @@ class AgentToolRegistry(
         return WebSearchService.providerFallback(executeWebSearch(query, fetchTop))
     }
 
+    private fun executeWorkspaceScript(args: JSONObject): JSONObject {
+        return when (args.optString("action")) {
+            "list" -> synchronized(workspaceLock) { workspaceScriptRegistry.list() }
+            "remove" -> {
+                val id = args.optString("id", "").trim()
+                if (id.isEmpty()) errorJson("invalid_script_id", "id 不可为空")
+                else synchronized(workspaceLock) { workspaceScriptRegistry.remove(id) }
+            }
+            "register" -> {
+                val id = args.optString("id", "").trim()
+                val relativePath = args.optString("relative_path", "").trim()
+                val description = args.optString("description", "")
+                val timeoutMs = if (args.has("timeout_ms")) args.optLong("timeout_ms", -1L)
+                    else com.example.myapplication.agent.toolbox.WorkspaceScriptRegistry.DEFAULT_TIMEOUT_MS
+                val schemaArray = args.optJSONArray("args_schema")
+                val schema = mutableListOf<com.example.myapplication.agent.toolbox.ScriptArgSpec>()
+                if (args.has("args_schema") && schemaArray == null) {
+                    return errorJson("invalid_arg_schema", "args_schema 必须是数组")
+                }
+                if (schemaArray != null) {
+                    for (i in 0 until schemaArray.length()) {
+                        val item = schemaArray.optJSONObject(i)
+                            ?: return errorJson("invalid_arg_schema", "args_schema 项必须是对象")
+                        val name = item.optString("name", "").trim()
+                        val type = when (item.optString("type", "").lowercase()) {
+                            "string" -> com.example.myapplication.agent.toolbox.ScriptArgType.STRING
+                            "int" -> com.example.myapplication.agent.toolbox.ScriptArgType.INT
+                            "boolean" -> com.example.myapplication.agent.toolbox.ScriptArgType.BOOLEAN
+                            else -> return errorJson("invalid_arg_schema", "不支持的参数类型")
+                        }
+                        val minValue = if (item.has("min_value") && !item.isNull("min_value")) item.optLong("min_value") else null
+                        val maxValue = if (item.has("max_value") && !item.isNull("max_value")) item.optLong("max_value") else null
+                        schema += com.example.myapplication.agent.toolbox.ScriptArgSpec(
+                            name = name,
+                            type = type,
+                            required = item.optBoolean("required", true),
+                            maxLength = item.optInt("max_length", 128),
+                            minValue = minValue,
+                            maxValue = maxValue,
+                        )
+                    }
+                }
+                synchronized(workspaceLock) {
+                    workspaceScriptRegistry.register(id, relativePath, description, schema, timeoutMs)
+                }
+            }
+            "run" -> {
+                val id = args.optString("id", "").trim()
+                if (id.isEmpty()) return errorJson("invalid_script_id", "id 不可为空")
+                val scriptArgs = when {
+                    !args.has("args") || args.isNull("args") -> JSONObject()
+                    else -> args.optJSONObject("args")
+                        ?: return errorJson("invalid_args", "args 必须是对象")
+                }
+                workspaceScriptRegistry.run(id, scriptArgs).toJson()
+            }
+            else -> errorJson("invalid_action", "未知 workspace_script 操作")
+        }
+    }
+
     private fun executeReminder(args: JSONObject): JSONObject {
         val store = ReminderReceiver.createReminderStore(context)
         val zone = args.optString("zone", java.time.ZoneId.systemDefault().id)
@@ -1393,7 +1458,7 @@ class AgentToolRegistry(
      * 于是"接了个 MCP"就等于"把远端能力接到无人值守通道上"。审批是唯一能让人看见"这次要动远端什么"的地方。
      */
     fun requiresApprovalAlways(toolName: String): Boolean =
-        toolName in setOf("root_diagnose", "memory_update", "memory_forget", "copy_to_clipboard") ||
+        toolName in setOf("root_diagnose", "memory_update", "memory_forget", "copy_to_clipboard", "workspace_script") ||
         ShellPolicy.requiresApprovalAlways(toolName, selfDefinedToolNames()) ||
             (mcpTools.isMcpToolName(toolName) && selfDefinedTool(toolName) == null)
 

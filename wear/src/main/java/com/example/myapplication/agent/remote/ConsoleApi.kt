@@ -5,8 +5,10 @@ import java.io.InputStream
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.floor
 
 /** 与传输层解耦的请求模型：NanoHTTPD 的 session 只在这里被翻译一次。 */
 data class ConsoleRequest(
@@ -137,6 +139,14 @@ interface ConsoleTaskControlPort {
         decision: ConsoleApprovalDecision,
         requestId: String,
     ): ConsoleControlResult
+}
+
+/** 提醒管理端口：纯接口，避免控制台 API 直接依赖 Android Context。 */
+interface ConsoleReminderPort {
+    fun list(includeHistory: Boolean): Map<String, Any?>
+    fun add(title: String, dueAtMs: Long, zoneId: String, dedupeKey: String?): Map<String, Any?>
+    fun cancel(id: String): Map<String, Any?>
+    fun snooze(id: String, delayMs: Long): Map<String, Any?>
 }
 
 /**
@@ -367,6 +377,7 @@ class ConsoleApi(
     private val memory: ConsoleMemoryPort? = null,
     private val tasks: ConsoleTaskPort? = null,
     private val taskControl: ConsoleTaskControlPort? = null,
+    private val reminders: ConsoleReminderPort? = null,
 ) {
     private val idempotency = ConsoleIdempotencyCache()
 
@@ -414,6 +425,18 @@ class ConsoleApi(
 
                 path == "/api/tasks/approve" ->
                     if (method == "POST") controlApprove(request) else errorJson(405, "method_not_allowed")
+
+                path == "/api/reminders" -> when (method) {
+                    "GET" -> listReminders(request)
+                    "POST" -> addReminder(request)
+                    else -> errorJson(405, "method_not_allowed")
+                }
+
+                path == "/api/reminders/cancel" ->
+                    if (method == "POST") cancelReminder(request) else errorJson(405, "method_not_allowed")
+
+                path == "/api/reminders/snooze" ->
+                    if (method == "POST") snoozeReminder(request) else errorJson(405, "method_not_allowed")
 
                 path == "/api/settings" ->
                     if (method == "POST") updateSettings(request) else errorJson(405, "method_not_allowed")
@@ -624,6 +647,156 @@ class ConsoleApi(
         if (name !in ACTION_NAMES) return errorJson(404, "not_found")
         val result = runCatching { actions(name) }.getOrNull() ?: return errorJson(500, "action_failed")
         return jsonResponse(200, linkedMapOf<String, Any?>("ok" to true, "result" to result))
+    }
+
+    private fun listReminders(request: ConsoleRequest): ConsoleResponse {
+        val port = reminders ?: return errorJson(503, "reminders_unavailable")
+        val rawInclude = request.queryParam("includeHistory")?.trim()?.lowercase(Locale.ROOT)
+        val includeHistory = rawInclude == "true" || rawInclude == "1"
+        return reminderResultResponse(port.list(includeHistory))
+    }
+
+    private fun addReminder(request: ConsoleRequest): ConsoleResponse {
+        val parsed = parseControlRequest(request) ?: return controlPreflightError(request)
+        val rawTitle = parsed["title"]
+        if (rawTitle !is String) return errorJson(400, "bad_type", "title")
+        val title = rawTitle.trim()
+        if (title.isEmpty() || title.length > MAX_REMINDER_TITLE_CHARS) {
+            return errorJson(400, "bad_value", "title")
+        }
+        val rawDue = parsed["dueAtMs"]
+        if (rawDue !is Number) return errorJson(400, "bad_type", "dueAtMs")
+        val dueAtMs = parseExactPositiveLong(rawDue) ?: return errorJson(400, "bad_value", "dueAtMs")
+        val zoneId = if (!parsed.containsKey("zoneId") || parsed["zoneId"] == null) {
+            ZoneId.systemDefault().id
+        } else {
+            val rawZone = parsed["zoneId"]
+            if (rawZone !is String) return errorJson(400, "bad_type", "zoneId")
+            val trimmed = rawZone.trim()
+            if (trimmed.isEmpty()) {
+                ZoneId.systemDefault().id
+            } else if (trimmed.length > MAX_REMINDER_ZONE_CHARS || runCatching { ZoneId.of(trimmed) }.isFailure) {
+                return errorJson(400, "bad_value", "zoneId")
+            } else {
+                trimmed
+            }
+        }
+        val dedupeKey = if (!parsed.containsKey("dedupeKey") || parsed["dedupeKey"] == null) {
+            null
+        } else {
+            val rawKey = parsed["dedupeKey"]
+            if (rawKey !is String) return errorJson(400, "bad_type", "dedupeKey")
+            val trimmed = rawKey.trim()
+            if (trimmed.isEmpty()) {
+                null
+            } else if (trimmed.length > MAX_REMINDER_DEDUPE_KEY_CHARS) {
+                return errorJson(400, "bad_value", "dedupeKey")
+            } else {
+                trimmed
+            }
+        }
+        val port = reminders ?: return errorJson(503, "reminders_unavailable")
+        return reminderResultResponse(port.add(title, dueAtMs, zoneId, dedupeKey))
+    }
+
+    private fun cancelReminder(request: ConsoleRequest): ConsoleResponse {
+        val parsed = parseControlRequest(request) ?: return controlPreflightError(request)
+        val rawId = parsed["id"]
+        if (rawId !is String) return errorJson(400, "bad_type", "id")
+        val id = validReminderId(rawId) ?: return errorJson(400, "bad_value", "id")
+        val port = reminders ?: return errorJson(503, "reminders_unavailable")
+        return reminderResultResponse(port.cancel(id))
+    }
+
+    private fun snoozeReminder(request: ConsoleRequest): ConsoleResponse {
+        val parsed = parseControlRequest(request) ?: return controlPreflightError(request)
+        val rawId = parsed["id"]
+        if (rawId !is String) return errorJson(400, "bad_type", "id")
+        val id = validReminderId(rawId) ?: return errorJson(400, "bad_value", "id")
+        val rawDelay = parsed["delayMs"]
+        if (rawDelay !is Number) return errorJson(400, "bad_type", "delayMs")
+        val delayMs = parseExactPositiveLong(rawDelay) ?: return errorJson(400, "bad_value", "delayMs")
+        if (delayMs !in MIN_REMINDER_SNOOZE_MS..MAX_REMINDER_SNOOZE_MS) {
+            return jsonResponse(
+                400,
+                linkedMapOf<String, Any?>(
+                    "ok" to false,
+                    "error" to "bad_value",
+                    "field" to "delayMs",
+                    "min" to MIN_REMINDER_SNOOZE_MS,
+                    "max" to MAX_REMINDER_SNOOZE_MS,
+                ),
+            )
+        }
+        val port = reminders ?: return errorJson(503, "reminders_unavailable")
+        return reminderResultResponse(port.snooze(id, delayMs))
+    }
+
+    private fun validReminderId(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.length !in 1..MAX_REMINDER_ID_CHARS) return null
+        return if (trimmed.all(::isSafeIdChar)) trimmed else null
+    }
+
+    /**
+     * ConsoleJson parses integers outside Int range (such as epoch ms) as Double.
+     * Accept only exact finite positive integer values within IEEE-754 safe range.
+     */
+    private fun parseExactPositiveLong(number: Number): Long? = when (number) {
+        is Int, is Long, is Short, is Byte -> number.toLong().takeIf { it > 0L }
+        is Double, is Float -> {
+            val d = number.toDouble()
+            if (!d.isFinite() || d < 1.0 || d > MAX_SAFE_JSON_INT || floor(d) != d) null
+            else d.toLong()
+        }
+        else -> null
+    }
+
+    private fun reminderResultResponse(result: Map<String, Any?>): ConsoleResponse {
+        if (result["ok"] == true) {
+            val sanitized = LinkedHashMap<String, Any?>(sanitizeReminderMap(result))
+            sanitized["ok"] = true
+            return jsonResponse(200, sanitized)
+        }
+        val rawError = (result["error"] as? String) ?: (result["error_type"] as? String)
+        val code = sanitizeReminderErrorCode(rawError)
+        val status = when (code) {
+            "not_found" -> 404
+            "reconciliation_required", "invalid_state", "reminder_limit" -> 409
+            "storage_unavailable", "reminders_unavailable" -> 503
+            "invalid_title", "invalid_zone", "past_due_time", "invalid_snooze",
+            "bad_value", "bad_type", "bad_request" -> 400
+            else -> 409
+        }
+        val payload = linkedMapOf<String, Any?>("ok" to false, "error" to code)
+        if (code == "reconciliation_required" && result["reconciliation_persisted"] is Boolean) {
+            payload["reconciliation_persisted"] = result["reconciliation_persisted"]
+        }
+        return jsonResponse(status, payload)
+    }
+
+    private fun sanitizeReminderErrorCode(raw: String?): String = raw
+        ?.trim()
+        ?.lowercase(Locale.ROOT)
+        ?.filter { it in 'a'..'z' || it in '0'..'9' || it == '_' }
+        ?.take(64)
+        ?.takeIf(String::isNotEmpty)
+        ?: "reminder_rejected"
+
+    private fun sanitizeReminderMap(source: Map<*, *>): Map<String, Any?> {
+        val out = LinkedHashMap<String, Any?>()
+        for ((key, value) in source) {
+            val name = key?.toString() ?: continue
+            if (name in SENSITIVE_REMINDER_KEYS) continue
+            out[name] = sanitizeReminderValue(value)
+        }
+        return out
+    }
+
+    private fun sanitizeReminderValue(value: Any?): Any? = when (value) {
+        is Map<*, *> -> sanitizeReminderMap(value)
+        is List<*> -> value.map(::sanitizeReminderValue)
+        else -> value
     }
 
     private fun listMemory(): ConsoleResponse {
@@ -1115,6 +1288,16 @@ class ConsoleApi(
         const val MAX_RUN_ID_CHARS = 64
         const val MAX_REQUEST_ID_CHARS = 64
         const val MAX_CONTROL_PROMPT_CHARS = 4096
+        const val MAX_REMINDER_TITLE_CHARS = 120
+        const val MAX_REMINDER_ID_CHARS = 128
+        const val MAX_REMINDER_ZONE_CHARS = 64
+        const val MAX_REMINDER_DEDUPE_KEY_CHARS = 128
+        const val MIN_REMINDER_SNOOZE_MS = 60_000L
+        const val MAX_REMINDER_SNOOZE_MS = 86_400_000L
+        private const val MAX_SAFE_JSON_INT = 9_007_199_254_740_991.0
+        private val SENSITIVE_REMINDER_KEYS = setOf(
+            "dedupeKey", "dedupe_key", "operationKey", "operation_key", "reconciliation_key",
+        )
         const val SSE_HEARTBEAT_MS = 15_000L
         private const val MAX_TASK_COUNTER = 99
         private const val MAX_HARNESS_EVENT_COUNT = 4096

@@ -31,7 +31,7 @@ internal object WatchTools {
     val files = setOf("fs.read", "fs.write", "fs.edit", "fs.grep", "fs.glob",
         "fs_copy", "fs_compare", "fs_inspect", "fs_append")
     val wireAliases = files.filter { '.' in it }.associateBy { it.replace('.', '_') }
-    val names = DailyPages.routes.keys + files + wireAliases.keys + setOf("monitor", "personal", "plan", "reminder", "time_calc", "device", "root_diagnose",
+    val names = DailyPages.routes.keys + files + wireAliases.keys + setOf("monitor", "personal", "plan", "reminder", "workspace_script", "time_calc", "device", "root_diagnose",
         "memory_search", "memory_update", "memory_forget", "next_alarm", "calendar_view", "web_fetch", "copy_to_clipboard")
 
     fun enabled(name: String, prefs: AgentPreferences?, rootReady: Boolean): Boolean = when (name) {
@@ -45,7 +45,7 @@ internal object WatchTools {
         "plan", "reminder" -> prefs?.toolPlanningEnabled != false
         "monitor" -> prefs?.toolMonitorEnabled != false
         "root_diagnose" -> rootReady && prefs?.toolMonitorEnabled != false
-        in files -> prefs?.toolWorkspaceEnabled != false
+        in files, "workspace_script" -> prefs?.toolWorkspaceEnabled != false
         "memory_search", "memory_update", "memory_forget" -> prefs?.memoryEnabled != false
         "web_fetch", "web_search" -> prefs?.toolWebSearchEnabled != false
         "provider_web_search" -> prefs?.providerManagedSearchEnabled ?: AgentPreferences.DEFAULT_PROVIDER_MANAGED_SEARCH
@@ -113,6 +113,23 @@ internal object WatchTools {
                     .property("maximum", ReminderStore.MAX_SNOOZE_MS))
                 .property("window", field(options = listOf("today", "tomorrow", "next_7_days")))
                 .property("include_history", field("boolean"))))
+        add(tool("workspace_script", "工作区受限脚本注册与执行（路径须以 scripts/ 开头，零 Root/网络/密钥继承）：list 仅列元数据，register 绑定 SHA-256 摘要与固定参数 schema，remove 移除注册项（不删文件），run 校验摘要与参数后经 KRONO_ARG_<NAME> 环境变量传参执行（超时 500-30000ms，stdout/stderr 各上限 16 KiB）。",
+            listOf("action"), JSONObject()
+                .property("action", field(options = listOf("list", "register", "remove", "run")))
+                .property("id", field())
+                .property("relative_path", field())
+                .property("description", field())
+                .property("timeout_ms", field("integer").property("minimum", WorkspaceScriptRegistry.MIN_TIMEOUT_MS)
+                    .property("maximum", WorkspaceScriptRegistry.MAX_TIMEOUT_MS))
+                .property("args_schema", JSONObject().property("type", "array").property("items",
+                    JSONObject().property("type", "object")
+                        .property("name", field())
+                        .property("type", field(options = listOf("string", "int", "boolean")))
+                        .property("required", field("boolean"))
+                        .property("max_length", field("integer"))
+                        .property("min_value", field("integer"))
+                        .property("max_value", field("integer"))))
+                .property("args", JSONObject().property("type", "object"))))
         add(tool("time_calc", "日期加减 days 天，date 格式 YYYY-MM-DD，默认今天。或用 instant (ISO UTC) 转 zone 时区。",
             emptyList(), JSONObject().property("date", field()).property("days", field("integer"))
                 .property("zone", field()).property("instant", field())))

@@ -1,20 +1,23 @@
 package com.example.myapplication.presentation.ui.settings
 
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import androidx.wear.compose.material3.Card
+import androidx.wear.compose.material3.CardDefaults
+import androidx.wear.compose.material3.FilledTonalButton
+import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.TitleCard
 import com.example.myapplication.BuildConfig
 import com.example.myapplication.R
 
@@ -40,30 +43,57 @@ internal fun AboutPage(onBack: () -> Unit) {
             SettingsHeaderRow(title = stringResource(R.string.settings_about), motion = motion, onBack = onBack)
         }
         item(key = "product") {
-            Text(
-                text = stringResource(R.string.app_name) + "\n" + BuildConfig.VERSION_NAME,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
-                textAlign = TextAlign.Center,
+            TitleCard(
+                title = {
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                subtitle = {
+                    Text(
+                        text = BuildConfig.VERSION_NAME,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                contentPadding = SettingsLayout.RowContentPadding,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
         item(key = "author") {
-            Text(
-                text = stringResource(R.string.settings_about_author) + "\n花开富贵1527\n(hkfg1527)",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
+            TitleCard(
+                title = { Text(text = stringResource(R.string.settings_about_author)) },
+                content = {
+                    Text(
+                        text = "花开富贵1527\n(hkfg1527)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                },
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                contentPadding = SettingsLayout.RowContentPadding,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
         item(key = "local-owner-tools") {
-            SettingsNavRow(
-                title = stringResource(R.string.settings_owner_tools), value = "",
+            FilledTonalButton(
                 onClick = { ownerTools = true },
+                modifier = Modifier.fillMaxWidth(),
+                label = {
+                    Text(
+                        text = stringResource(R.string.settings_owner_tools),
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = TextAlign.Center,
+                    )
+                },
             )
         }
-        item(key = "disclaimer") { SettingsGroupLabel(stringResource(R.string.settings_about_disclaimer)) }
+        item(key = "disclaimer") {
+            ListHeader { Text(stringResource(R.string.settings_about_disclaimer)) }
+        }
         listOf(
             R.string.settings_about_accuracy,
             R.string.settings_about_privacy,
@@ -71,21 +101,28 @@ internal fun AboutPage(onBack: () -> Unit) {
             R.string.settings_about_cost,
             R.string.settings_about_warranty,
         ).forEach { id ->
-            item(key = id) { AboutParagraph(stringResource(id)) }
+            item(key = id) { AboutCard(stringResource(id)) }
         }
-        item(key = "license") { SettingsGroupLabel(stringResource(R.string.settings_about_license)) }
+        item(key = "license") {
+            ListHeader { Text(stringResource(R.string.settings_about_license)) }
+        }
         license.forEachIndexed { index, text ->
-            item(key = "mit-$index") { AboutParagraph(text) }
+            item(key = "mit-$index") { AboutCard(text) }
         }
     }
 }
 
 @Composable
-private fun AboutParagraph(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
-    )
+private fun AboutCard(text: String) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        contentPadding = SettingsLayout.RowContentPadding,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }

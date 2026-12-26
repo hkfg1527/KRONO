@@ -4,15 +4,17 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -22,27 +24,36 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import com.example.myapplication.presentation.ui.metrics.currentScreenOrientation
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import androidx.wear.compose.material3.Button
+import androidx.wear.compose.material3.Card
+import androidx.wear.compose.material3.CardDefaults
+import androidx.wear.compose.material3.CircularProgressIndicator
+import androidx.wear.compose.material3.FilledTonalButton
+import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.OutlinedButton
 import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.TitleCard
 import com.example.myapplication.R
 import com.example.myapplication.agent.ExtensionKind
 import com.example.myapplication.agent.extensions.TrustedExtensionRelease
+import com.example.myapplication.agent.terminal.EphemeralTerminalOutput
 import com.example.myapplication.agent.terminal.LocalTerminalAction
 import com.example.myapplication.agent.terminal.LocalTerminalEnd
 import com.example.myapplication.agent.terminal.LocalTerminalInput
-import com.example.myapplication.agent.terminal.EphemeralTerminalOutput
 import com.example.myapplication.agent.terminal.parseLocalTerminalInput
+import com.example.myapplication.presentation.ui.metrics.currentScreenOrientation
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -87,7 +98,10 @@ internal fun OwnerToolsPage(operations: OwnerOperations, onBack: () -> Unit) {
         }
         OwnerPage.entries.forEach { page ->
             item(key = page.name) {
-                SettingsNavRow(title = stringResource(page.text), value = "", onClick = { selected = page })
+                OwnerTonalButton(
+                    text = stringResource(page.text),
+                    onClick = { selected = page },
+                )
             }
         }
     }
@@ -226,32 +240,46 @@ private fun OwnerActionPage(
         }
         when {
             kind != null -> {
-                item(key = "policy") { OwnerNote(stringResource(R.string.settings_owner_import_policy)) }
+                item(key = "policy") { OwnerInfoCard(stringResource(R.string.settings_owner_import_policy)) }
                 if (trusted == false) {
-                    item(key = "no-pins") { OwnerNote(stringResource(R.string.settings_owner_no_pins)) }
+                    item(key = "no-pins") {
+                        OwnerInfoCard(stringResource(R.string.settings_owner_no_pins), isError = true)
+                    }
                 }
                 release?.let { pinned ->
+                    item(key = "release-meta") {
+                        OwnerInfoCard(
+                            text = stringResource(
+                                R.string.settings_owner_download_from,
+                                pinned.source.host,
+                                pinned.version,
+                                pinned.bytes,
+                            ),
+                        )
+                    }
                     item(key = "confirm-download") {
-                        SettingsNavRow(
-                            title = stringResource(R.string.settings_owner_confirm_download),
-                            subtitle = stringResource(R.string.settings_owner_download_from, pinned.source.host,
-                                pinned.version, pinned.bytes),
-                            value = "", enabled = !busy,
+                        OwnerPrimaryButton(
+                            text = stringResource(R.string.settings_owner_confirm_download),
+                            enabled = !busy,
                             onClick = { approve(OwnerAction.Download(pinned)) },
                         )
                     }
                 }
                 item(key = "pick") {
-                    SettingsNavRow(
-                        title = stringResource(R.string.settings_owner_choose_zip),
-                        value = if (selectedArchive != null) stringResource(R.string.settings_owner_selected) else "",
+                    OwnerTonalButton(
+                        text = stringResource(R.string.settings_owner_choose_zip),
+                        secondaryText = if (selectedArchive != null) {
+                            stringResource(R.string.settings_owner_selected)
+                        } else {
+                            null
+                        },
                         enabled = !busy && trusted == true,
                         onClick = { pickArchive.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
                     )
                 }
                 item(key = "confirm-import") {
-                    SettingsNavRow(
-                        title = stringResource(R.string.settings_owner_confirm_import), value = "",
+                    OwnerPrimaryButton(
+                        text = stringResource(R.string.settings_owner_confirm_import),
                         enabled = !busy && trusted == true && selectedArchive != null,
                         onClick = {
                             selectedArchive?.let { uri ->
@@ -263,19 +291,20 @@ private fun OwnerActionPage(
                 }
             }
             page == OwnerPage.Terminal -> {
-                item(key = "terminal-policy") { OwnerNote(stringResource(R.string.settings_owner_pty_policy)) }
+                item(key = "terminal-policy") { OwnerInfoCard(stringResource(R.string.settings_owner_pty_policy)) }
                 item(key = "confirm-terminal") {
-                    SettingsNavRow(
-                        title = stringResource(R.string.settings_owner_confirm_pty), value = "",
+                    OwnerPrimaryButton(
+                        text = stringResource(R.string.settings_owner_confirm_pty),
                         enabled = !busy && !terminalBusy && terminalForeground,
                         onClick = { approve(OwnerAction.TerminalDiagnostic) },
                     )
                 }
                 item(key = "terminal-interactive-policy") {
-                    OwnerNote(stringResource(R.string.settings_owner_terminal_interactive_policy))
+                    OwnerInfoCard(stringResource(R.string.settings_owner_terminal_interactive_policy))
                 }
                 item(key = "terminal-interactive-start") {
-                    SettingsNavRow(title = stringResource(R.string.settings_owner_terminal_start), value = "",
+                    OwnerPrimaryButton(
+                        text = stringResource(R.string.settings_owner_terminal_start),
                         enabled = !busy && !terminalBusy && terminalAvailable && terminalForeground,
                         onClick = {
                             if (!terminalBusy && terminalAvailable &&
@@ -308,7 +337,8 @@ private fun OwnerActionPage(
                                     }
                                 }
                             }
-                        })
+                        },
+                    )
                 }
                 if (terminalBusy) {
                     val operationsByLabel = listOf(
@@ -318,17 +348,22 @@ private fun OwnerActionPage(
                     )
                     operationsByLabel.forEach { (action, label) ->
                         item(key = "pty-${action.name}") {
-                            SettingsNavRow(title = stringResource(label), value = "",
-                                onClick = { submitTerminalInput(action) })
+                            OwnerTonalButton(
+                                text = stringResource(label),
+                                enabled = terminalForeground,
+                                onClick = { submitTerminalInput(action) },
+                            )
                         }
                     }
                     item(key = "terminal-command") {
+                        // Wear Compose M3 1.7.1 AAR has no TextField; reuse M3ESettingsTextField
+                        // (BasicTextField styled with surfaceContainerHigh + focus/error border).
                         M3ESettingsTextField(
                             value = terminalDraft,
                             onValueChange = { terminalDraft = it.take(160); terminalInputError = null },
                             placeholder = stringResource(R.string.settings_owner_terminal_input_hint),
                             hintLines = 3,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = MaterialTheme.shapes.medium,
                             textAlign = TextAlign.Start,
                             enabled = terminalForeground,
                             isError = terminalInputError != null,
@@ -341,64 +376,112 @@ private fun OwnerActionPage(
                         )
                     }
                     item(key = "terminal-send") {
-                        SettingsNavRow(title = stringResource(R.string.settings_owner_terminal_send), value = "",
+                        OwnerPrimaryButton(
+                            text = stringResource(R.string.settings_owner_terminal_send),
                             enabled = terminalForeground && terminalDraft.isNotBlank(),
-                            onClick = { submitTerminalInput(parseLocalTerminalInput(terminalDraft)) })
+                            onClick = { submitTerminalInput(parseLocalTerminalInput(terminalDraft)) },
+                        )
                     }
                     terminalInputError?.let { error ->
-                        item(key = "terminal-input-error") { OwnerNote(stringResource(error)) }
+                        item(key = "terminal-input-error") {
+                            OwnerInfoCard(stringResource(error), isError = true)
+                        }
                     }
                     item(key = "terminal-stop") {
-                        SettingsNavRow(title = stringResource(R.string.settings_owner_terminal_stop), value = "",
-                            onClick = { stopTerminal() })
+                        OwnerOutlinedButton(
+                            text = stringResource(R.string.settings_owner_terminal_stop),
+                            onClick = { stopTerminal() },
+                        )
                     }
                     item(key = "terminal-exit") {
-                        SettingsNavRow(title = stringResource(R.string.settings_owner_terminal_exit), value = "",
-                            onClick = { stopTerminal() })
+                        OwnerOutlinedButton(
+                            text = stringResource(R.string.settings_owner_terminal_exit),
+                            onClick = { stopTerminal() },
+                        )
                     }
                 }
                 item(key = "terminal-transcript") {
                     val transcript by terminalLog.state.collectAsState()
                     if (transcript.isNotEmpty()) {
-                        Box(Modifier.fillMaxWidth().heightIn(max = 100.dp).verticalScroll(rememberScrollState())
-                            .padding(horizontal = 10.dp, vertical = 6.dp)) {
-                            OwnerNote(transcript)
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            ),
+                            contentPadding = SettingsLayout.RowContentPadding,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 100.dp)
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                Text(
+                                    text = transcript,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
                         }
                     }
                 }
                 terminalEnd?.let { ended ->
                     item(key = "terminal-end") {
-                        OwnerNote(stringResource(when (ended) {
-                            LocalTerminalEnd.Closed -> R.string.settings_owner_terminal_closed
-                            LocalTerminalEnd.Expired -> R.string.settings_owner_terminal_expired
-                            LocalTerminalEnd.OutputLimit -> R.string.settings_owner_terminal_full
-                            LocalTerminalEnd.WriteFailed, LocalTerminalEnd.Unavailable -> R.string.settings_owner_terminal_fail
-                        }))
+                        OwnerInfoCard(
+                            text = stringResource(
+                                when (ended) {
+                                    LocalTerminalEnd.Closed -> R.string.settings_owner_terminal_closed
+                                    LocalTerminalEnd.Expired -> R.string.settings_owner_terminal_expired
+                                    LocalTerminalEnd.OutputLimit -> R.string.settings_owner_terminal_full
+                                    LocalTerminalEnd.WriteFailed, LocalTerminalEnd.Unavailable -> R.string.settings_owner_terminal_fail
+                                },
+                            ),
+                            isError = ended == LocalTerminalEnd.WriteFailed || ended == LocalTerminalEnd.Unavailable,
+                        )
                     }
                 }
             }
             page == OwnerPage.Models -> {
-                item(key = "model-policy") { OwnerNote(stringResource(R.string.settings_owner_model_policy)) }
+                item(key = "model-policy") { OwnerInfoCard(stringResource(R.string.settings_owner_model_policy)) }
                 val current = choices
                 if (current != null && current.session != null && current.available.size >= 2) {
-                    item(key = "session") { OwnerNote(stringResource(R.string.settings_owner_session, current.title)) }
+                    item(key = "session") {
+                        OwnerInfoCard(stringResource(R.string.settings_owner_session, current.title))
+                    }
                     current.available.forEach { profile ->
                         item(key = "profile-${profile.id}") {
-                            val enabled = profile in selectedProfiles
-                            SettingsNavRow(
-                                title = profile.label,
-                                subtitle = profile.host + " · " + profile.model,
-                                value = if (enabled) stringResource(R.string.settings_owner_selected) else "",
-                                enabled = !busy && outcome != OwnerOutcome.ModelAccepted &&
-                                    (enabled || selectedProfiles.size < 2),
-                                onClick = {
-                                    selectedProfiles = if (enabled) selectedProfiles - profile
-                                        else selectedProfiles + profile
-                                },
-                            )
+                            val isSelected = profile in selectedProfiles
+                            val isEnabled = !busy && outcome != OwnerOutcome.ModelAccepted &&
+                                (isSelected || selectedProfiles.size < 2)
+                            val subtitle = if (isSelected) {
+                                "${profile.host} · ${profile.model} · ${stringResource(R.string.settings_owner_selected)}"
+                            } else {
+                                "${profile.host} · ${profile.model}"
+                            }
+                            val onToggle: () -> Unit = {
+                                selectedProfiles = if (isSelected) selectedProfiles - profile
+                                    else selectedProfiles + profile
+                            }
+                            if (isSelected) {
+                                OwnerPrimaryButton(
+                                    text = profile.label,
+                                    secondaryText = subtitle,
+                                    enabled = isEnabled,
+                                    onClick = onToggle,
+                                )
+                            } else {
+                                OwnerTonalButton(
+                                    text = profile.label,
+                                    secondaryText = subtitle,
+                                    enabled = isEnabled,
+                                    onClick = onToggle,
+                                )
+                            }
                         }
                     }
                     item(key = "prompt") {
+                        // Wear Compose M3 1.7.1 AAR has no TextField; reuse M3ESettingsTextField
+                        // (BasicTextField styled with surfaceContainerHigh + focus/error border).
                         M3ESettingsTextField(
                             value = prompt,
                             onValueChange = { prompt = it.take(OwnerActionRunner.MODEL_PROMPT_MAX) },
@@ -407,35 +490,56 @@ private fun OwnerActionPage(
                             maxLines = 4,
                             textAlign = TextAlign.Start,
                             keyboardOptions = KeyboardOptions.Default,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = MaterialTheme.shapes.medium,
                         )
                     }
                     item(key = "rounds") {
-                        SettingsNavRow(title = stringResource(R.string.settings_owner_review_rounds),
-                            value = rounds.toString(), enabled = !busy && outcome != OwnerOutcome.ModelAccepted,
-                            onClick = { rounds = rounds % 3 + 1 })
+                        OwnerTonalButton(
+                            text = stringResource(R.string.settings_owner_review_rounds),
+                            secondaryText = rounds.toString(),
+                            enabled = !busy && outcome != OwnerOutcome.ModelAccepted,
+                            onClick = { rounds = rounds % 3 + 1 },
+                        )
                     }
                     current.main?.let { main ->
                         item(key = "synthesis") {
-                            SettingsNavRow(title = stringResource(R.string.settings_owner_review_synthesis),
-                                subtitle = main.host + " · " + main.model,
-                                value = if (synthesize) "✓" else "",
-                                enabled = !busy && outcome != OwnerOutcome.ModelAccepted,
-                                onClick = { synthesize = !synthesize })
+                            val subtitle = if (synthesize) {
+                                "✓ · ${main.host} · ${main.model}"
+                            } else {
+                                "${main.host} · ${main.model}"
+                            }
+                            val isEnabled = !busy && outcome != OwnerOutcome.ModelAccepted
+                            if (synthesize) {
+                                OwnerPrimaryButton(
+                                    text = stringResource(R.string.settings_owner_review_synthesis),
+                                    secondaryText = subtitle,
+                                    enabled = isEnabled,
+                                    onClick = { synthesize = !synthesize },
+                                )
+                            } else {
+                                OwnerTonalButton(
+                                    text = stringResource(R.string.settings_owner_review_synthesis),
+                                    secondaryText = subtitle,
+                                    enabled = isEnabled,
+                                    onClick = { synthesize = !synthesize },
+                                )
+                            }
                         }
                     }
                     val main = current.main.takeIf { synthesize }
                     val maxCalls = current.maximum(rounds, main != null)
                     val required = rounds * 2 + if (main == null) 0 else 1
                     item(key = "review-flow") {
-                        OwnerNote(stringResource(R.string.settings_owner_review_flow, maxCalls))
+                        OwnerInfoCard(stringResource(R.string.settings_owner_review_flow, maxCalls))
                     }
                     if (maxCalls < required) {
-                        item(key = "budget") { OwnerNote(stringResource(R.string.settings_owner_review_short_budget)) }
+                        item(key = "budget") {
+                            OwnerInfoCard(stringResource(R.string.settings_owner_review_short_budget), isError = true)
+                        }
                     }
                     item(key = "confirm-models") {
-                        SettingsNavRow(
-                            title = stringResource(R.string.settings_owner_confirm_models), value = "",
+                        OwnerPrimaryButton(
+                            text = stringResource(R.string.settings_owner_confirm_models),
                             enabled = !busy && outcome != OwnerOutcome.ModelAccepted &&
                                 selectedProfiles.size == 2 && prompt.isNotBlank() && maxCalls >= required,
                             onClick = {
@@ -447,24 +551,98 @@ private fun OwnerActionPage(
                         )
                     }
                 } else if (current != null) {
-                    item(key = "no-models") { OwnerNote(stringResource(R.string.settings_owner_model_unavailable)) }
+                    item(key = "no-models") { OwnerInfoCard(stringResource(R.string.settings_owner_model_unavailable)) }
                 }
             }
         }
-        if (busy) item(key = "working") { OwnerNote(stringResource(R.string.settings_owner_working)) }
+        if (busy) {
+            item(key = "working") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    contentPadding = SettingsLayout.RowContentPadding,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.5.dp,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_owner_working),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+        }
         outcome?.let { result ->
-            item(key = "result") { OwnerNote(stringResource(outcomeText(result))) }
+            item(key = "result") {
+                OwnerInfoCard(
+                    text = stringResource(outcomeText(result)),
+                    isError = isErrorOutcome(result),
+                )
+            }
         }
         if (page == OwnerPage.Models) {
             item(key = "model-review") {
                 val reports by operations.modelReports.collectAsState()
-                if (reports.isNotEmpty()) OwnerNote(stringResource(R.string.settings_owner_latest_review))
-                reports.forEach { report ->
-                    OwnerNote(listOf(report.supplier, report.text).filter(String::isNotBlank).joinToString("\n"))
+                if (reports.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(SettingsLayout.DetailRowSpacing)) {
+                        ListHeader { Text(stringResource(R.string.settings_owner_latest_review)) }
+                        reports.forEach { report ->
+                            if (report.supplier.isNotBlank()) {
+                                if (report.text.isNotBlank()) {
+                                    TitleCard(
+                                        title = { Text(report.supplier) },
+                                        content = {
+                                            Text(
+                                                text = report.text,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        },
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                        ),
+                                        contentPadding = SettingsLayout.RowContentPadding,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                } else {
+                                    TitleCard(
+                                        title = { Text(report.supplier) },
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                        ),
+                                        contentPadding = SettingsLayout.RowContentPadding,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            } else if (report.text.isNotBlank()) {
+                                OwnerInfoCard(report.text)
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+private fun isErrorOutcome(status: OwnerOutcome): Boolean = when (status) {
+    OwnerOutcome.Installed, OwnerOutcome.TerminalPassed, OwnerOutcome.ModelAccepted -> false
+    OwnerOutcome.Refused,
+    OwnerOutcome.Unavailable,
+    OwnerOutcome.InstallCommitUncertain,
+    OwnerOutcome.UntrustedArchive,
+    OwnerOutcome.Downgrade,
+    OwnerOutcome.Failure,
+    OwnerOutcome.TerminalFailed,
+    OwnerOutcome.Busy,
+    -> true
 }
 
 private fun outcomeText(status: OwnerOutcome): Int = when (status) {
@@ -482,8 +660,122 @@ private fun outcomeText(status: OwnerOutcome): Int = when (status) {
 }
 
 @Composable
-private fun OwnerNote(text: String) {
-    Text(text = text, style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp))
+private fun OwnerInfoCard(text: String, isError: Boolean = false) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        contentPadding = SettingsLayout.RowContentPadding,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun OwnerPrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    secondaryText: String? = null,
+) {
+    if (secondaryText != null) {
+        Button(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth(),
+            label = {
+                Text(
+                    text = text,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                )
+            },
+            secondaryLabel = {
+                Text(
+                    text = secondaryText,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                )
+            },
+        )
+    } else {
+        Button(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth(),
+            label = {
+                Text(
+                    text = text,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                )
+            },
+        )
+    }
+}
+
+@Composable
+private fun OwnerTonalButton(
+    text: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    secondaryText: String? = null,
+) {
+    if (secondaryText != null) {
+        FilledTonalButton(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth(),
+            label = {
+                Text(
+                    text = text,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                )
+            },
+            secondaryLabel = {
+                Text(
+                    text = secondaryText,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                )
+            },
+        )
+    } else {
+        FilledTonalButton(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth(),
+            label = {
+                Text(
+                    text = text,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                )
+            },
+        )
+    }
+}
+
+@Composable
+private fun OwnerOutlinedButton(
+    text: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth(),
+        label = {
+            Text(
+                text = text,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+            )
+        },
+    )
 }
