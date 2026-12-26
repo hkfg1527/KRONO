@@ -12,6 +12,9 @@
 
 ## [未发布]
 
+- 手表任务产物可搜索正文、分页预览、切换排序、查看容量与到期时间，并可确认删除指定副本。提醒支持标题搜索、状态筛选、排序、改名及按分钟顺延。
+- 清单工具支持编辑内容与支出金额、跨清单移动、批量完成和重开、按项目汇总支出。网页新增跨页账单统计、提醒筛选与草稿复用、按阶段和工具排查调用证据。
+
 - 网页控制台工具页新增「清单管理」面板（`GET/POST /api/lists`），复用手表端 `PocketLists` 支持个人/计划清单增删、完成/重开、检索、去重合并与摘要；「提醒管理」新增重复规则（`once`/`daily`/`weekdays`/`weekly`）及暂停/恢复（`/api/reminders/pause`、`/resume`）。
 - 手表「本地任务详情」升级为逐调用脱敏 `ToolOutcomeVerifier` 阶段与安全下一步引导（`LocalTaskDetailsPage`、`RunReceiptDetails`），保守保留 `REPORTED_OK` 未独立核验与 `UNKNOWN` 禁止盲重放提示。
 - 新增官方 Wear M3 逐工具策略页（`ToolRulesPage`，从「当前能力」直达），支持逐项切换默认/允许/询问/拒绝并安全保留其他覆盖项、二次确认重置；同步放行 `personal` 的 `search`/`summary` 为只读免审批，并将 `plan` 的 `merge_duplicates` 纳入审批。

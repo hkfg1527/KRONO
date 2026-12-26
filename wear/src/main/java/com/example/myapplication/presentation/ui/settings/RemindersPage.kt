@@ -6,9 +6,11 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -20,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.foundation.lazy.items
@@ -32,7 +35,6 @@ import androidx.wear.compose.material3.CardDefaults
 import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
-import androidx.wear.compose.material3.OutlinedButton
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TitleCard
 import com.example.myapplication.R
@@ -279,6 +281,65 @@ internal fun parseReminderActionMessage(
     )
 }
 
+internal enum class ReminderFilter(val zh: String, val en: String) {
+    ALL("全部", "All"),
+    ACTIVE("待触发", "Upcoming"),
+    PAUSED("已暂停", "Paused"),
+    MISSED("错过", "Missed"),
+    FIRED("已送达", "Delivered"),
+    CANCELLED("已取消", "Cancelled");
+
+    fun matches(item: ReminderItemUi): Boolean = when (this) {
+        ALL -> true
+        ACTIVE -> item.canPause
+        PAUSED -> item.canResume
+        MISSED -> item.status == ReminderStatus.MISSED || item.status == ReminderStatus.MISSED_NO_PERMISSION
+        FIRED -> item.status == ReminderStatus.FIRED
+        CANCELLED -> item.status == ReminderStatus.CANCELLED
+    }
+}
+
+internal enum class ReminderOrder(val zh: String, val en: String) {
+    DEFAULT("默认", "Default"), UPDATED("最近修改", "Recently changed"), TITLE("标题", "Title")
+}
+
+internal fun ReminderListState.organize(
+    query: String,
+    filter: ReminderFilter,
+    order: ReminderOrder,
+): ReminderListState {
+    val term = query.trim()
+    if (term.isEmpty() && filter == ReminderFilter.ALL && order == ReminderOrder.DEFAULT) return this
+    fun project(rows: List<ReminderItemUi>): List<ReminderItemUi> {
+        val matches = rows.filter { filter.matches(it) && it.title.contains(term, ignoreCase = true) }
+        return when (order) {
+            ReminderOrder.DEFAULT -> matches
+            ReminderOrder.UPDATED -> matches.sortedByDescending { it.updatedAtMs }
+            ReminderOrder.TITLE -> matches.sortedBy { it.title.lowercase(Locale.ROOT) }
+        }
+    }
+    return copy(
+        scheduled = project(scheduled),
+        actionableHistory = project(actionableHistory),
+        otherHistory = project(otherHistory),
+    )
+}
+
+internal data class ReminderEdit(val title: String?, val delayMs: Long?)
+
+internal fun ReminderItemUi.edit(input: String, minutes: String): ReminderEdit? {
+    if (!canCancel && !canSnooze) return null
+    val clean = input.trim()
+    if (canCancel && clean.length !in 1..ReminderStore.MAX_TITLE_LENGTH) return null
+    val rename = clean.takeIf { canCancel && it != title }
+    if (minutes.isBlank()) return rename?.let { ReminderEdit(it, null) }
+    val count = minutes.trim().toIntOrNull() ?: return null
+    val delay = count * 60_000L
+    if (delay !in ReminderStore.MIN_SNOOZE_MS..ReminderStore.MAX_SNOOZE_MS) return null
+    if (canCancel && dueAtMs > Long.MAX_VALUE - delay) return null
+    return ReminderEdit(rename, delay)
+}
+
 @Composable
 internal fun RemindersPage(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -376,8 +437,39 @@ internal fun RemindersPage(onBack: () -> Unit) {
         if (!refreshing && busyId == null) scope.launch { reload() }
     }
 
-    val current = listState
+    var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf(ReminderFilter.ALL) }
+    var order by remember { mutableStateOf(ReminderOrder.DEFAULT) }
+    var showFilters by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<ReminderItemUi?>(null) }
+    val current = remember(listState, query, filter, order) { listState?.organize(query, filter, order) }
     val controlsEnabled = busyId == null && !refreshing
+    val target = editing
+    if (target != null) {
+        val latest = listState?.let { it.scheduled + it.actionableHistory }?.firstOrNull { it.id == target.id }
+        ReminderEditor(
+            item = target,
+            isZh = isZh,
+            enabled = controlsEnabled,
+            stale = latest == null || latest.revision != target.revision || latest.status != target.status,
+            onBack = { editing = null },
+            onSave = { edit ->
+                editing = null
+                if (target.canSnooze) {
+                    runStoreAction(target, snoozedFallback) { store.snooze(target.id, requireNotNull(edit.delayMs)) }
+                } else {
+                    runStoreAction(target, if (isZh) "已更新提醒" else "Reminder updated") {
+                        store.update(
+                            id = target.id,
+                            title = edit.title,
+                            dueAtMs = edit.delayMs?.let { target.dueAtMs + it },
+                        )
+                    }
+                }
+            },
+        )
+        return
+    }
     SettingsScreenScaffold(
         state = rememberTransformingLazyColumnState(),
         onBack = onBack,
@@ -410,6 +502,58 @@ internal fun RemindersPage(onBack: () -> Unit) {
                     }
                 }
                 ReminderNoteCard(text = text, isWarning = summaryCounts.unavailable)
+            }
+        }
+        if (listState?.isEmpty == false && !loadFailed) {
+            item(key = "tools") {
+                val count = current?.let { it.scheduled.size + it.actionableHistory.size + it.otherHistory.size } ?: 0
+                FilledTonalButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { showFilters = !showFilters },
+                    label = {
+                        Text(
+                            if (showFilters) {
+                                if (isZh) "查看结果 · $count" else "Results · $count"
+                            } else if (isZh) "搜索与筛选 · $count" else "Find & filter · $count",
+                        )
+                    },
+                )
+            }
+            if (showFilters) {
+                item(key = "search") {
+                    M3ESettingsTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = if (isZh) "搜索提醒标题" else "Find by title",
+                    )
+                }
+                item(key = "filter") {
+                    FilledTonalButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { filter = ReminderFilter.entries[(filter.ordinal + 1) % ReminderFilter.entries.size] },
+                        label = { Text(if (isZh) "状态 · ${filter.zh}" else "Status · ${filter.en}") },
+                    )
+                }
+                item(key = "order") {
+                    FilledTonalButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { order = ReminderOrder.entries[(order.ordinal + 1) % ReminderOrder.entries.size] },
+                        label = { Text(if (isZh) "组内排序 · ${order.zh}" else "Sort group · ${order.en}") },
+                    )
+                }
+            }
+            if (query.isNotEmpty() || filter != ReminderFilter.ALL || order != ReminderOrder.DEFAULT) {
+                item(key = "reset") {
+                    FilledTonalButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            query = ""
+                            filter = ReminderFilter.ALL
+                            order = ReminderOrder.DEFAULT
+                        },
+                        label = { Text(if (isZh) "清除筛选与排序" else "Reset view") },
+                    )
+                }
             }
         }
         val activeFeedback = feedback
@@ -447,7 +591,9 @@ internal fun RemindersPage(onBack: () -> Unit) {
             }
             current.isEmpty -> {
                 item(key = "empty") {
-                    ReminderNoteCard(text = stringResource(R.string.reminders_empty), isWarning = false)
+                    val message = if (listState?.isEmpty == true) stringResource(R.string.reminders_empty)
+                        else if (isZh) "没有匹配的提醒" else "No matching reminders"
+                    ReminderNoteCard(text = message, isWarning = false)
                 }
             }
             else -> {
@@ -461,6 +607,7 @@ internal fun RemindersPage(onBack: () -> Unit) {
                             isZh = isZh,
                             busy = busyId == item.id,
                             controlsEnabled = controlsEnabled,
+                            onEdit = { editing = item },
                             onPause = { runStoreAction(item, reminderPausedFallback(isZh)) { store.pause(item.id) } },
                             onResume = { runStoreAction(item, reminderResumedFallback(isZh)) { store.resume(item.id) } },
                             onCycleRepeat = { runCycleRepeat(item) },
@@ -483,6 +630,7 @@ internal fun RemindersPage(onBack: () -> Unit) {
                             onResume = null,
                             onCycleRepeat = null,
                             onCancel = null,
+                            onEdit = { editing = item },
                             onSnooze = {
                                 runStoreAction(item, snoozedFallback) {
                                     store.snooze(item.id, ReminderStore.DEFAULT_SNOOZE_MS)
@@ -512,7 +660,7 @@ internal fun RemindersPage(onBack: () -> Unit) {
             }
         }
         item(key = "refresh") {
-            OutlinedButton(
+            FilledTonalButton(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = controlsEnabled,
                 onClick = { scope.launch { reload() } },
@@ -594,7 +742,7 @@ private fun ReminderReadinessCard(
                 )
             }
             actions.forEach { action ->
-                OutlinedButton(
+                FilledTonalButton(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { onOpenAction(action) },
                     label = {
@@ -621,6 +769,7 @@ private fun ReminderEntryCard(
     onCycleRepeat: (() -> Unit)?,
     onCancel: (() -> Unit)?,
     onSnooze: (() -> Unit)?,
+    onEdit: (() -> Unit)? = null,
 ) {
     // FilledTonalButton defaults to surfaceContainer; use surfaceContainerLow on the card so the button stays visible.
     TitleCard(
@@ -705,7 +854,7 @@ private fun ReminderEntryCard(
                     )
                 }
                 if (item.canEditRepeat && onCycleRepeat != null) {
-                    OutlinedButton(
+                    FilledTonalButton(
                         modifier = Modifier.fillMaxWidth(),
                         enabled = controlsEnabled && !busy,
                         onClick = onCycleRepeat,
@@ -718,8 +867,24 @@ private fun ReminderEntryCard(
                         },
                     )
                 }
+                if (onEdit != null) {
+                    FilledTonalButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = controlsEnabled && !busy,
+                        onClick = onEdit,
+                        label = {
+                            Text(
+                                if (item.canSnooze) {
+                                    if (isZh) "自定稍后时间" else "Custom snooze"
+                                } else if (isZh) "编辑与延期" else "Edit or delay",
+                                modifier = Modifier.fillMaxWidth(),
+                                textAlign = TextAlign.Center,
+                            )
+                        },
+                    )
+                }
                 if (item.canCancel && onCancel != null) {
-                    OutlinedButton(
+                    FilledTonalButton(
                         modifier = Modifier.fillMaxWidth(),
                         enabled = controlsEnabled && !busy,
                         onClick = onCancel,
@@ -749,6 +914,65 @@ private fun ReminderEntryCard(
             }
         },
     )
+}
+
+@Composable
+private fun ReminderEditor(
+    item: ReminderItemUi,
+    isZh: Boolean,
+    enabled: Boolean,
+    stale: Boolean,
+    onBack: () -> Unit,
+    onSave: (ReminderEdit) -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    var title by remember(item.id) { mutableStateOf(item.title) }
+    var minutes by remember(item.id) { mutableStateOf("") }
+    val edit = item.edit(title, minutes)
+    val header = if (item.canSnooze) {
+        if (isZh) "稍后提醒" else "Snooze"
+    } else if (isZh) "编辑提醒" else "Edit reminder"
+    SettingsScreenScaffold(state = rememberTransformingLazyColumnState(), onBack = onBack) { motion ->
+        item { SettingsHeaderRow(title = header, motion = motion, onBack = onBack) }
+        item {
+            ReminderNoteCard("${item.title}\n${formatReminderDisplayTime(item.dueLocal)}", false)
+        }
+        if (!item.canSnooze) item {
+            M3ESettingsTextField(
+                value = title,
+                onValueChange = { title = it },
+                placeholder = if (isZh) "提醒标题" else "Reminder title",
+                isError = title.trim().length !in 1..ReminderStore.MAX_TITLE_LENGTH,
+                maxLines = 3,
+            )
+        }
+        item {
+            val hint = if (item.canSnooze) {
+                if (isZh) "从现在起 1–1440 分钟" else "From now, 1–1440 min"
+            } else if (isZh) "原时间顺延 1–1440 分钟，可留空" else "Add 1–1440 min to due time (optional)"
+            Text(hint, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+        }
+        item {
+            M3ESettingsTextField(
+                value = minutes,
+                onValueChange = { minutes = it },
+                placeholder = if (isZh) "分钟" else "Minutes",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                isError = minutes.isNotBlank() && item.edit(item.title, minutes) == null,
+            )
+        }
+        if (stale) item {
+            ReminderNoteCard(if (isZh) "提醒已变化，请返回刷新" else "Reminder changed. Go back and refresh.", true)
+        }
+        item {
+            Button(
+                modifier = Modifier.fillMaxWidth(),
+                enabled = enabled && !stale && edit != null,
+                onClick = { edit?.let(onSave) },
+                label = { Text(if (isZh) "保存" else "Save") },
+            )
+        }
+    }
 }
 
 @Composable

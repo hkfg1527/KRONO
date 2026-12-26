@@ -483,6 +483,62 @@ class PocketListsTest {
     }
 
     @Test
+    fun editsAndMovesAreScopedAndDoNotLoseMoneyOrCompletionState() {
+        seed("personal", item("a", "notes", "Bread", 3, true), item("b", "expenses", "Milk", 5, false, "1.00"))
+        fun act(json: String) = PocketLists.execute(countingContext, false, JSONObject(json))
+        val original = prefs.getString("personal", null)
+        assertThrowsIllegalArgument { act("""{"action":"edit","id":"b","text":"Other","amount":"-1"}""") }
+        assertThrowsIllegalArgument { act("""{"action":"move","id":"b","target_list":"notes"}""") }
+        assertThrowsIllegalArgument { act("""{"action":"edit","id":"a","amount":"1.23"}""") }
+        assertThrowsIllegalArgument { act("""{"action":"edit","id":"a","list":"shopping","text":"bad"}""") }
+        assertEquals(original, prefs.getString("personal", null))
+        act("""{"action":"edit","id":"b","amount":"2.5"}""")
+        act("""{"action":"edit","id":"a","text":"Toast"}""")
+        act("""{"action":"move","id":"a","target_list":"shopping"}""")
+        val row = act("""{"action":"list","list":"shopping"}""").getJSONArray("items").getJSONObject(0)
+        assertEquals("Toast", row.getString("text"))
+        assertEquals("a", row.getString("id"))
+        assertEquals(3L, row.getLong("created_ms"))
+        assertTrue(row.getBoolean("done"))
+        assertEquals("2.50", act("""{"action":"list","list":"expenses"}""").getString("total"))
+    }
+
+    @Test
+    fun batchesAreAtomicScopedAndIdempotentInBothStores() {
+        for (plan in listOf(false, true)) {
+            val list = if (plan) "plan" else "todo"
+            seed(if (plan) "plan" else "personal", item("a", list, "A", 1, false), item("b", list, "B", 2, false))
+            countingContext.resetCounts()
+            fun batch(action: String, second: String) = PocketLists.execute(countingContext, plan,
+                JSONObject().put("action", action).put("ids", JSONArray(listOf("a", second))))
+            assertThrowsIllegalArgument { batch("complete_many", "missing") }
+            assertThrowsIllegalArgument { batch("complete_many", "a") }
+            assertEquals(0, countingContext.editCount)
+            assertEquals(2, batch("complete_many", "b").getInt("changed_count"))
+            assertEquals(0, batch("complete_many", "b").getInt("changed_count"))
+            assertEquals(1, countingContext.commitCount)
+            assertEquals(2, batch("reopen_many", "b").getInt("changed_count"))
+            assertEquals(2, countingContext.commitCount)
+        }
+    }
+
+    @Test
+    fun expensesGroupByNormalizedNameAndUseExactTotalsBeforePagination() {
+        seed("personal", item("a", "expenses", "Tea", 1, true, "0.10"),
+            item("b", "expenses", " tea ", 2, false, "0.20"), item("c", "expenses", "Cake", 3, false, "0.50"),
+            item("d", "todo", "Tea", 4, false))
+        val args = JSONObject().put("action", "spending").put("offset", 1)
+        val report = PocketLists.execute(countingContext, false, args)
+        assertEquals("0.80", report.getString("total"))
+        assertEquals(2, report.getInt("group_count"))
+        val group = report.getJSONArray("groups").getJSONObject(0)
+        assertEquals("0.30", group.getString("total"))
+        assertEquals(2, group.getInt("count"))
+        assertThrowsIllegalArgument { PocketLists.execute(countingContext, true, args) }
+        assertEquals(0, countingContext.editCount)
+    }
+
+    @Test
     fun watchToolsSchemaExposesSearchMergeDuplicatesAndSummary() {
         val defs = WatchTools.definitions { true }.associateBy { it.name }
         for (name in listOf("personal", "plan")) {
@@ -492,9 +548,13 @@ class PocketListsTest {
             val props = schema.getJSONObject("properties")
             val actions = strings(props.getJSONObject("action").getJSONArray("enum")).toSet()
             assertEquals(
-                setOf("add", "list", "search", "merge_duplicates", "summary", "complete", "reopen", "remove"),
+                setOf("add", "list", "search", "merge_duplicates", "summary", "complete", "reopen", "remove",
+                    "edit", "complete_many", "reopen_many") +
+                    if (name == "personal") setOf("move", "spending") else emptySet<String>(),
                 actions,
             )
+            assertEquals("array", props.getJSONObject("ids").getString("type"))
+            assertEquals(name == "personal", props.has("target_list"))
             assertEquals("string", props.getJSONObject("query").getString("type"))
             assertEquals("boolean", props.getJSONObject("include_done").getString("type"))
             if (name == "personal") {

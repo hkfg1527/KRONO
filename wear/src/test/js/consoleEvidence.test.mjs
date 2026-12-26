@@ -283,3 +283,22 @@ test('evidencePanel shows clear error on 503 unavailable response', async t => {
   assert.equal(panel.find('evidence-status').dataset.tone, 'bad');
   assert.match(panel.find('evidence-status').textContent, /503/);
 });
+
+test('stage drilldown and tool triage inspect only the current snapshot', async t => {
+  const {content,calls}=await openTasksWithEvidence(t, {evidencePayload: {
+    ok:true, outcome_summary:{failed:2}, recent_invocations:[
+      {stage:'failed',tool_name:'search',reason:'timeout'},
+      {stage:'succeeded',tool_name:'search',verified:true},
+      {stage:'failed',tool_name:'files',reason:'denied'}
+    ]
+  }});
+  const count=calls.length;
+  content.find('evidence-stage-failed').click();
+  assert.equal(content.findAll('evidence-invocation-item').length,2);
+  content.find('evidence-tool-filter').click();
+  assert.equal(content.findAll('evidence-invocation-item').length,1);
+  assert.match(collectText(content.find('evidence-invocations')), /timeout/);
+  content.find('evidence-reset').click();
+  assert.equal(content.findAll('evidence-invocation-item').length,3);
+  assert.equal(calls.length,count);
+});

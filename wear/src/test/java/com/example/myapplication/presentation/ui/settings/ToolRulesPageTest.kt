@@ -235,9 +235,16 @@ class ToolRulesPageTest {
         assertEquals(ToolPermissionRule.ALLOW, registry.resolveToolApproval(call("plan", "summary")))
         assertEquals(ToolPermissionRule.ASK, registry.resolveToolApproval(call("plan", "remove")))
         assertEquals(ToolPermissionRule.ASK, registry.resolveToolApproval(call("plan", "merge_duplicates")))
+        for (action in listOf("edit", "complete_many", "reopen_many")) {
+            assertEquals(ToolPermissionRule.ASK, registry.resolveToolApproval(call("plan", action)))
+            assertEquals(ToolPermissionRule.ASK, registry.resolveToolApproval(call("personal", action)))
+        }
+        assertEquals(ToolPermissionRule.ASK, registry.resolveToolApproval(call("personal", "move")))
+        assertEquals(ToolPermissionRule.ALLOW, registry.resolveToolApproval(call("personal", "spending")))
 
         // DENY always wins even for read-only actions.
         prefs.toolRulesJson = """{"personal":"deny","plan":"deny"}"""
+        assertEquals(ToolPermissionRule.DENY, registry.resolveToolApproval(call("personal", "spending")))
         assertEquals(ToolPermissionRule.DENY, registry.resolveToolApproval(call("personal", "search")))
         assertEquals(ToolPermissionRule.DENY, registry.resolveToolApproval(call("personal", "summary")))
         assertEquals(ToolPermissionRule.DENY, registry.resolveToolApproval(call("plan", "list")))

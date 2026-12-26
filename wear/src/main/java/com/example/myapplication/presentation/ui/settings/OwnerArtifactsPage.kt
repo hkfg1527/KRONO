@@ -23,6 +23,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import androidx.wear.compose.material3.AlertDialog
+import androidx.wear.compose.material3.AlertDialogDefaults
+import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
@@ -51,6 +54,10 @@ internal fun OwnerArtifactsPage(onBack: () -> Unit) {
         nativeOwner?.canRetainOwnerArtifact(boundSession) == true
     val scope = rememberCoroutineScope()
     var filename by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
+    var order by remember { mutableStateOf(0) }
+    var preview by remember { mutableStateOf<String?>(null) }
+    var pendingRemoval by remember { mutableStateOf<OwnerArtifactArchive.Item?>(null) }
     var loaded by remember { mutableStateOf(false) }
     var rows by remember { mutableStateOf<List<OwnerArtifactArchive.Item>>(emptyList()) }
     var notice by remember { mutableStateOf<Int?>(null) }
@@ -104,6 +111,49 @@ internal fun OwnerArtifactsPage(onBack: () -> Unit) {
         catch (_: IOException) { notice = R.string.settings_owner_artifacts_error }
     }
 
+    var matches by remember { mutableStateOf<Set<String>?>(null) }
+    LaunchedEffect(query, rows) {
+        matches = null
+        val term = query.trim()
+        if (term.isNotEmpty()) {
+            kotlinx.coroutines.delay(250)
+            try {
+                matches = withContext(Dispatchers.IO) { archive.items(term).map { it.id }.toSet() }
+            } catch (_: IOException) { notice = R.string.settings_owner_artifacts_error }
+        }
+    }
+    val visible = remember(rows, order, query, matches) {
+        val filtered = if (query.isBlank()) rows else rows.filter { matches?.contains(it.id) == true }
+        when (order) {
+            1 -> filtered.sortedByDescending { it.bytes }
+            2 -> filtered.sortedBy { it.expiresAt }
+            3 -> filtered.sortedBy { it.name.lowercase() }
+            else -> filtered
+        }
+    }
+    AlertDialog(
+        visible = pendingRemoval != null,
+        onDismissRequest = { pendingRemoval = null },
+        title = { Text(stringResource(R.string.artifact_confirm, pendingRemoval?.name.orEmpty())) },
+        text = { Text(stringResource(R.string.artifact_only)) },
+        dismissButton = { AlertDialogDefaults.DismissButton(onClick = { pendingRemoval = null }) },
+        confirmButton = {
+            AlertDialogDefaults.ConfirmButton(onClick = confirm@{
+                val target = pendingRemoval ?: return@confirm
+                pendingRemoval = null
+                working = true
+                scope.launch {
+                    try {
+                        notice = if (withContext(Dispatchers.IO) { archive.remove(target) })
+                            R.string.artifact_deleted else R.string.settings_owner_artifacts_error
+                        preview = null
+                        reload()
+                    } catch (_: IOException) { notice = R.string.settings_owner_artifacts_error }
+                    finally { working = false }
+                }
+            })
+        },
+    )
     SettingsScreenScaffold(
         state = rememberTransformingLazyColumnState(), onBack = onBack,
         showTimeText = false,
@@ -113,22 +163,62 @@ internal fun OwnerArtifactsPage(onBack: () -> Unit) {
         if (loaded && rows.isEmpty() && notice == null) item {
             SettingsInfoRow(title = stringResource(R.string.settings_owner_artifacts_empty))
         }
-        for (row in rows) item(key = row.id) {
-            Button(modifier = Modifier.fillMaxWidth(),
-                enabled = !working && documentRequest == null, onClick = {
-                    if (working || documentRequest != null) return@Button
-                    documentRequest = row.id
-                    try {
-                        if (row.mime == "text/csv") csvExport.launch(row.name)
-                        else textExport.launch(row.name)
-                    } catch (_: ActivityNotFoundException) {
-                        documentRequest = null
-                        notice = R.string.settings_owner_artifacts_export_unavailable
-                    } catch (_: SecurityException) {
-                        documentRequest = null
-                        notice = R.string.settings_owner_artifacts_export_unavailable
-                    }
-                }) { Text(stringResource(R.string.settings_owner_artifacts_export_row, row.name, row.bytes)) }
+        if (rows.isNotEmpty()) {
+            item {
+                Text(stringResource(R.string.artifact_usage, rows.size, archive.capacity, rows.sumOf { it.bytes }),
+                    style = MaterialTheme.typography.labelSmall)
+            }
+            item {
+                M3ESettingsTextField(value = query, onValueChange = { query = it.take(80) },
+                    placeholder = stringResource(R.string.artifact_search))
+            }
+            item {
+                val orders = listOf(R.string.artifact_newest, R.string.artifact_largest,
+                    R.string.artifact_oldest, R.string.artifact_name)
+                FilledTonalButton(modifier = Modifier.fillMaxWidth(), onClick = { order = (order + 1) % orders.size }) {
+                    Text(stringResource(orders[order]))
+                }
+            }
+            if (matches != null && visible.isEmpty()) item { ArtifactNote(R.string.artifact_none) }
+        }
+        for (row in visible) {
+            item(key = row.id) {
+                val expiry = remember(row) {
+                    java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+                        .format(java.util.Date(row.expiresAt))
+                }
+                FilledTonalButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { preview = if (preview == row.id) null else row.id },
+                    label = { Text(row.name) },
+                    secondaryLabel = {
+                        val action = stringResource(if (preview == row.id) R.string.artifact_hide else R.string.artifact_preview)
+                        Text(action + " · " + stringResource(R.string.artifact_expires, expiry))
+                    },
+                )
+            }
+            if (preview == row.id) item(key = "preview-" + row.id) { ArtifactPreview(archive, row) }
+            item(key = "export-" + row.id) {
+                Button(modifier = Modifier.fillMaxWidth(),
+                    enabled = !working && documentRequest == null, onClick = {
+                        if (working || documentRequest != null) return@Button
+                        documentRequest = row.id
+                        try {
+                            if (row.mime == "text/csv") csvExport.launch(row.name)
+                            else textExport.launch(row.name)
+                        } catch (_: ActivityNotFoundException) {
+                            documentRequest = null
+                            notice = R.string.settings_owner_artifacts_export_unavailable
+                        } catch (_: SecurityException) {
+                            documentRequest = null
+                            notice = R.string.settings_owner_artifacts_export_unavailable
+                        }
+                    }) { Text(stringResource(R.string.settings_owner_artifacts_export_row, row.name, row.bytes)) }
+            }
+            item(key = "delete-" + row.id) {
+                FilledTonalButton(modifier = Modifier.fillMaxWidth(), enabled = !working && documentRequest == null,
+                    onClick = { pendingRemoval = row }) { Text(stringResource(R.string.artifact_remove, row.name)) }
+            }
         }
         item { ArtifactNote(R.string.settings_owner_artifacts_policy) }
         if (canCapture) {
@@ -193,4 +283,43 @@ private fun ArtifactNote(id: Int) {
         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+}
+
+@Composable
+private fun ArtifactPreview(archive: OwnerArtifactArchive, row: OwnerArtifactArchive.Item) {
+    var page by remember(row) { mutableStateOf(0) }
+    var pages by remember(row) { mutableStateOf<List<String>?>(null) }
+    LaunchedEffect(row) {
+        pages = try {
+            withContext(Dispatchers.IO) {
+                archive.open(row.id)?.use { entry ->
+                    val text = entry.data.decodeToString()
+                    buildList {
+                        var start = 0
+                        while (start < text.length) {
+                            var end = minOf(start + 240, text.length)
+                            if (end < text.length && text[end - 1].isHighSurrogate()) end--
+                            add(text.substring(start, end))
+                            start = end
+                        }
+                    }
+                }.orEmpty()
+            }
+        } catch (_: IOException) { emptyList() }
+        kotlinx.coroutines.delay((row.expiresAt - System.currentTimeMillis()).coerceAtLeast(0L))
+        pages = emptyList()
+    }
+    val content = pages ?: return
+    if (content.isEmpty()) {
+        ArtifactNote(R.string.settings_owner_artifacts_error)
+        return
+    }
+    androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth()) {
+        Text(content[page], style = MaterialTheme.typography.bodySmall)
+        if (content.size > 1) {
+            Text("${page + 1} / ${content.size}")
+            FilledTonalButton(onClick = { page-- }, enabled = page > 0) { Text(stringResource(R.string.artifact_prev)) }
+            FilledTonalButton(onClick = { page++ }, enabled = page < content.lastIndex) { Text(stringResource(R.string.artifact_next)) }
+        }
+    }
 }

@@ -1,0 +1,18 @@
+<resources>
+    <string name="artifact_usage">%1$d of %2$d copies · %3$d B</string>
+    <string name="artifact_search">Search name or text</string>
+    <string name="artifact_newest">Newest first</string>
+    <string name="artifact_largest">Largest first</string>
+    <string name="artifact_oldest">Expiring first</string>
+    <string name="artifact_name">By name</string>
+    <string name="artifact_none">No results</string>
+    <string name="artifact_expires">Expires %1$s</string>
+    <string name="artifact_preview">Preview</string>
+    <string name="artifact_hide">Hide preview</string>
+    <string name="artifact_remove">Delete %1$s</string>
+    <string name="artifact_confirm">Delete %1$s?</string>
+    <string name="artifact_only">Only this watch copy will be deleted.</string>
+    <string name="artifact_deleted">Copy deleted</string>
+    <string name="artifact_prev">Previous</string>
+    <string name="artifact_next">Next</string>
+</resources>

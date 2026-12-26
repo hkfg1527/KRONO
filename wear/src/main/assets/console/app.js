@@ -1480,6 +1480,21 @@
   function renderReminderManagerRow(row) {
     var el = rowShell(row, 'row--block');
     var readinessBox = h('div', { class: 'banner reminder-readiness', role: 'status' });
+    var agendaSearch = h('input', {
+      type: 'search', class: 'input input--sm agenda-search', placeholder: '搜索提醒标题',
+      'aria-label': '搜索提醒标题', autocomplete: 'off', maxlength: '120', oninput: paintItems
+    });
+    var agendaFilter = h('select', { class: 'input input--sm agenda-filter', 'aria-label': '筛选日程', onchange: paintItems }, [
+      h('option', { value: '', text: '全部提醒' }),
+      h('option', { value: 'today', text: '今天待触发（本地）' }),
+      h('option', { value: 'risk', text: '待触发 · 未保障' }),
+      h('option', { value: 'paused', text: '已暂停' }),
+      h('option', { value: 'missed', text: '已错过（历史）' })
+    ]);
+    var agendaCount = h('span', { class: 'badge agenda-count', role: 'status' });
+    function isPaused(item) {
+      return item.paused === true || item.status === 'paused' || item.delivery_mode === 'paused';
+    }
     var historyToggle = h('input', { class: 'reminder-history-toggle', type: 'checkbox' });
     var historyLabel = h('label', { class: 'reminder-history-label' }, [
       historyToggle,
@@ -1576,12 +1591,15 @@
       ]));
     }
 
+    var agendaRevision = 0;
     async function fetchReminders() {
+      var revision = ++agendaRevision;
       statusEl.dataset.tone = 'running';
       statusEl.textContent = '正在加载提醒…';
       try {
         var path = includeHistory ? '/api/reminders?includeHistory=true' : '/api/reminders';
         var res = await api(path);
+        if (revision !== agendaRevision) return;
         items = Array.isArray(res.items) ? res.items : [];
         readiness = res.readiness && typeof res.readiness === 'object' ? res.readiness : null;
         if (typeof res.reconciliationCount === 'number') reconciliationCount = res.reconciliationCount;
@@ -1592,6 +1610,7 @@
         statusEl.dataset.tone = 'ok';
         statusEl.textContent = '共 ' + items.length + ' 条提醒';
       } catch (err) {
+        if (revision !== agendaRevision) return;
         statusEl.dataset.tone = 'bad';
         statusEl.textContent = '加载失败：' + errorText(err);
       }
@@ -1694,15 +1713,31 @@
 
     function paintItems() {
       listBox.textContent = '';
-      if (!items.length) {
-        listBox.appendChild(h('p', { class: 'list-empty', text: includeHistory ? '暂无提醒记录。' : '暂无待触发提醒。' }));
+      var needle = agendaSearch.value.trim().toLowerCase();
+      var today = new Date().toDateString();
+      var visible = items.filter(function (item) {
+        if (!item || String(item.title || '').toLowerCase().indexOf(needle) < 0) return false;
+        var active = item.status === 'scheduled' && !isPaused(item);
+        switch (agendaFilter.value) {
+          case 'today': return active && new Date(Number(item.due_at_ms)).toDateString() === today;
+          case 'risk': return active && item.delivery_guaranteed !== true;
+          case 'paused': return isPaused(item);
+          case 'missed': return item.status === 'missed';
+          default: return true;
+        }
+      });
+      agendaCount.textContent = visible.length + ' / ' + items.length;
+      if (!visible.length) {
+        var empty = agendaFilter.value === 'missed' && !includeHistory ? '请勾选显示历史记录以查看错过的提醒。'
+          : (needle || agendaFilter.value ? '没有匹配的提醒。' : (includeHistory ? '暂无提醒记录。' : '暂无待触发提醒。'));
+        listBox.appendChild(h('p', { class: 'list-empty', text: empty }));
         return;
       }
-      items.forEach(function (item) {
+      visible.forEach(function (item) {
         var id = String(item.id || '');
         var rawStatus = String(item.status || 'unknown');
         var mode = String(item.delivery_mode || 'unscheduled');
-        var paused = item.paused === true || rawStatus === 'paused' || mode === 'paused';
+        var paused = isPaused(item);
         var repeat = String(item.repeat || 'once').toLowerCase();
         var guaranteed = item.delivery_guaranteed === true;
         var dueText = item.due_local ? String(item.due_local) : (item.due_at_ms ? String(item.due_at_ms) : '—');
@@ -1739,6 +1774,20 @@
           actions.appendChild(customBtn);
         }
 
+        actions.appendChild(h('button', {
+          type: 'button', class: 'btn btn--tonal btn--sm reminder-reuse', text: '复用为新提醒',
+          onclick: function () {
+            if (addBtn.disabled) return;
+            if ((titleInp.value || dtInp.value || (minsInp.value && minsInp.value !== '15') || repeatSel.value !== 'once') && !window.confirm('替换当前未提交的提醒草稿？')) return;
+            titleInp.value = String(item.title || '');
+            repeatSel.value = ['daily', 'weekdays', 'weekly'].indexOf(repeat) >= 0 ? repeat : 'once';
+            dtInp.value = '';
+            minsInp.value = '';
+            statusEl.dataset.tone = 'ok';
+            statusEl.textContent = '已复制提醒内容与重复规则，请重新指定时间后添加。';
+            if (typeof minsInp.focus === 'function') minsInp.focus();
+          }
+        }));
         var badgeNodes = [
           h('span', { class: 'badge reminder-status-badge', text: paused ? '已暂停' : statusLabel(rawStatus) }),
           h('span', {
@@ -1785,6 +1834,7 @@
       readinessBox,
       h('div', { class: 'field' }, [historyLabel, reloadBtn]),
       h('div', { class: 'field' }, [titleInp, minsInp, dtInp, repeatSel, addBtn]),
+      h('div', { class: 'banner-actions agenda-controls' }, [agendaSearch, agendaFilter, agendaCount]),
       listBox,
       statusEl
     ]));
@@ -1839,6 +1889,11 @@
     });
     var addBtn = h('button', { type: 'button', class: 'btn btn--filled btn--sm lists-add-btn', text: '添加' });
 
+    var reportBtn = h('button', {
+      type: 'button', class: 'btn btn--tonal btn--sm expenses-report-btn', text: '分析匹配支出', onclick: expenseReport
+    });
+    var report = h('div', { class: 'expenses-report', role: 'status' });
+    var listRevision = 0;
     var listBox = h('div', { class: 'list lists-items' });
     var prevBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm lists-prev-btn', text: '上一页' });
     var nextBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm lists-next-btn', text: '下一页' });
@@ -1864,6 +1919,7 @@
       var showAmount = isPersonal && currentList === 'expenses';
       amountInp.disabled = !showAmount;
       amountInp.hidden = !showAmount;
+      reportBtn.hidden = !showAmount;
     }
 
     function paintSummary() {
@@ -1931,15 +1987,84 @@
       paintPager();
     }
 
+    function listUrl(start) {
+      var params = ['store=' + encodeURIComponent(currentStore), 'include_done=' + (includeDone ? 'true' : 'false')];
+      if (currentStore === 'personal' && currentList) params.push('list=' + encodeURIComponent(currentList));
+      if (queryText) params.push('query=' + encodeURIComponent(queryText));
+      if (start > 0) params.push('offset=' + String(start));
+      return '/api/lists?' + params.join('&');
+    }
+
+    // Read only on demand. PocketLists limits one store to 100 entries and a page to 10.
+    async function expenseReport() {
+      if (reportBtn.disabled || currentStore !== 'personal' || currentList !== 'expenses') return;
+      var revision = listRevision;
+      reportBtn.disabled = true;
+      report.textContent = '正在核对各页支出…';
+      var seen = new Set(), count = null, sum = 0, peak = 0;
+      var months = new Map();
+      try {
+        do {
+          var page = await api(listUrl(seen.size));
+          if (revision !== listRevision || !report.isConnected) return;
+          if (count === null) count = page.matched_count;
+          if (!Number.isInteger(count) || count > 100 || count < 0 || count !== page.matched_count ||
+              !Array.isArray(page.items) || page.items.length !== Math.min(10, count - seen.size)) {
+            throw new Error('分页数量变化，请刷新重试');
+          }
+          page.items.forEach(function (item) {
+            if (!item.id || seen.has(item.id) || item.list !== 'expenses' || !/^\d{1,8}(\.\d{1,2})?$/.test(item.amount)) {
+              throw new Error('记录重复或金额无效，请刷新重试');
+            }
+            seen.add(item.id);
+            var cents = Math.round(Number(item.amount) * 100);
+            sum += cents;
+            peak = Math.max(peak, cents);
+            var date = new Date(Number(item.created_ms));
+            var month = item.created_ms && isFinite(date.getTime())
+              ? date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') : '时间未知';
+            months.set(month, (months.get(month) || 0) + cents);
+          });
+        } while (seen.size < count);
+        report.textContent = '';
+        if (!count) { report.textContent = '无匹配支出。'; return; }
+        function money(cents) { return '¥' + (cents / 100).toFixed(2); }
+        report.appendChild(h('div', { class: 'insight-metrics' }, [
+          ['总支出', money(sum)], ['笔数', count], ['平均每笔', money(Math.round(sum / count))], ['最大单笔', money(peak)]
+        ].map(function (pair) {
+          return h('div', { class: 'insight-total' }, [h('span', { text: pair[0] }), h('strong', { text: pair[1] })]);
+        })));
+        report.appendChild(h('div', { class: 'row-hint', text: '按本地记账月份 · 当前筛选的全部匹配项' }));
+        Array.from(months.keys()).sort().reverse().forEach(function (month) {
+          report.appendChild(h('div', { class: 'expense-month' }, [
+            h('span', { text: month }),
+            h('meter', { min: 0, max: sum || 1, value: months.get(month), 'aria-label': month + ' 支出占比' }),
+            h('strong', { text: money(months.get(month)) })
+          ]));
+        });
+      } catch (err) {
+        if (revision === listRevision) report.textContent = '统计中止 · ' + errorText(err);
+      } finally {
+        if (revision === listRevision) reportBtn.disabled = false;
+      }
+    }
+
     async function fetchLists() {
+      var revision = ++listRevision;
+      reportBtn.disabled = false;
+      report.textContent = '';
+      listBox.textContent = '';
+      summaryBox.textContent = '';
+      pagerBox.hidden = true;
       statusEl.dataset.tone = 'running';
       statusEl.textContent = '正在加载清单…';
       try {
-        var params = ['store=' + encodeURIComponent(currentStore), 'include_done=' + (includeDone ? 'true' : 'false')];
-        if (currentStore === 'personal' && currentList) params.push('list=' + encodeURIComponent(currentList));
-        if (queryText) params.push('query=' + encodeURIComponent(queryText));
-        if (offset > 0) params.push('offset=' + String(offset));
-        var res = await api('/api/lists?' + params.join('&'));
+        var res = await api(listUrl(offset));
+        if (revision !== listRevision) return;
+        if (offset && Number.isInteger(res.matched_count) && offset >= res.matched_count) {
+          offset = Math.max(0, Math.floor((res.matched_count - 1) / 10) * 10);
+          return fetchLists();
+        }
         summary = res.summary && typeof res.summary === 'object'
           ? res.summary
           : { total_count: 0, open_count: 0, done_count: 0, duplicate_group_count: 0 };
@@ -1950,6 +2075,7 @@
         statusEl.dataset.tone = 'ok';
         statusEl.textContent = '匹配 ' + String(matchedCount) + ' 条';
       } catch (err) {
+        if (revision !== listRevision) return;
         statusEl.dataset.tone = 'bad';
         statusEl.textContent = '加载失败：' + errorText(err);
       }
@@ -2058,9 +2184,10 @@
     });
 
     el.appendChild(h('div', { class: 'row-control' }, [
-      h('div', { class: 'banner-actions' }, [personalBtn, planBtn, bucketSel]),
+      h('div', { class: 'banner-actions' }, [personalBtn, planBtn, bucketSel, reportBtn]),
       summaryBox,
       h('div', { class: 'field' }, [searchInp, doneLabel, searchBtn, reloadBtn, mergeBtn]),
+      report,
       h('div', { class: 'field' }, [addInp, amountInp, addBtn]),
       listBox,
       pagerBox,
@@ -3938,6 +4065,8 @@
       h('div', { class: 'task-metric' }, [h('span', { class: 'task-metric-label', text: '未决/未知' }), unknownValue])
     ]);
     var summaryBox = h('div', { class: 'list evidence-outcome-summary', 'aria-label': '结果阶段统计' });
+    var triage = h('div', { class: 'evidence-triage' });
+    var recent = [], stageFilter = '', toolFilter = '', pendingOnly = false, phaseButtons = [];
     var invocationsBox = h('div', { class: 'list evidence-invocations', 'aria-label': '最近脱敏调用' });
     var limitationsBox = h('ul', { class: 'list evidence-limitations', 'aria-label': '未验证边界与限制' });
     var statusEl = h('div', { class: 'action-result evidence-status', role: 'status', text: '尚未读取运行证据。' });
@@ -3963,6 +4092,9 @@
 
     function paintOutcomeSummary(summary) {
       summaryBox.textContent = '';
+      phaseButtons = [];
+      stageFilter = toolFilter = '';
+      pendingOnly = false;
       var src = summary && typeof summary === 'object' ? summary : null;
       if (!src) {
         summaryBox.appendChild(h('p', { class: 'list-empty', text: '暂无结果阶段统计。' }));
@@ -3970,10 +4102,16 @@
       }
       var row = h('div', { class: 'banner-actions evidence-stage-row' });
       EVIDENCE_STAGE_KEYS.forEach(function (stage) {
-        row.appendChild(h('span', {
-          class: 'badge evidence-stage-badge evidence-stage-' + stage,
-          text: EVIDENCE_STAGE_LABELS[stage] + ' ' + String(safeEvidenceCount(src[stage]))
-        }));
+        var button = h('button', {
+          type: 'button', class: 'btn btn--sm evidence-stage-badge evidence-stage-' + stage,
+          text: EVIDENCE_STAGE_LABELS[stage] + ' ' + String(safeEvidenceCount(src[stage])),
+          onclick: function () {
+            stageFilter = stageFilter === stage ? '' : stage;
+            paintSelection();
+          }
+        });
+        phaseButtons.push(button);
+        row.appendChild(button);
       });
       summaryBox.appendChild(row);
       var total = safeEvidenceCount(src.total_count);
@@ -3986,16 +4124,63 @@
     }
 
     function paintInvocations(list) {
+      recent = Array.isArray(list) ? list.slice(0, 20).filter(function (v) { return v && typeof v === 'object'; }) : [];
+      paintSelection();
+    }
+
+    function invocationStage(item) {
+      return EVIDENCE_STAGE_KEYS.indexOf(item.stage) >= 0 ? item.stage : 'unknown';
+    }
+
+    function paintSelection() {
+      phaseButtons.forEach(function (button, i) {
+        button.setAttribute('aria-pressed', String(stageFilter === EVIDENCE_STAGE_KEYS[i]));
+      });
+      var tools = new Map();
+      var entries = recent.filter(function (item) {
+        var name = escText(item.tool_name || 'unknown_tool');
+        var group = tools.get(name) || { total: 0, unverified: 0, failed: 0 };
+        group.total++;
+        if (item.verified !== true) group.unverified++;
+        if (invocationStage(item) === 'failed') group.failed++;
+        tools.set(name, group);
+        return (!toolFilter || toolFilter === name) && (!stageFilter || stageFilter === invocationStage(item)) &&
+          (!pendingOnly || item.verified !== true);
+      });
+      triage.textContent = '';
+      var toolButtons = h('div', { class: 'banner-actions evidence-tools' });
+      Array.from(tools.entries()).sort(function (a, b) {
+        return b[1].failed - a[1].failed || b[1].unverified - a[1].unverified;
+      }).forEach(function (pair) {
+        var name = pair[0], group = pair[1];
+        toolButtons.appendChild(h('button', {
+          type: 'button', class: 'btn btn--sm evidence-tool-filter',
+          'aria-pressed': String(toolFilter === name),
+          text: name + ' · ' + group.total + ' 次 / ' + group.failed + ' 失败 / ' + group.unverified + ' 未核验',
+          onclick: function () { toolFilter = toolFilter === name ? '' : name; paintSelection(); }
+        }));
+      });
+      triage.appendChild(toolButtons);
+      triage.appendChild(h('div', { class: 'banner-actions' }, [
+        h('button', {
+          type: 'button', class: 'btn btn--sm evidence-pending', 'aria-pressed': String(pendingOnly),
+          text: '只看未核验', onclick: function () { pendingOnly = !pendingOnly; paintSelection(); }
+        }),
+        h('button', {
+          type: 'button', class: 'btn btn--sm btn--text evidence-reset', text: '清除筛选',
+          onclick: function () { stageFilter = toolFilter = ''; pendingOnly = false; paintSelection(); }
+        }),
+        h('span', { class: 'row-hint', role: 'status', text: '最近调用中匹配 ' + entries.length + ' / ' + recent.length })
+      ]));
       invocationsBox.textContent = '';
-      var entries = Array.isArray(list) ? list.slice(0, 20) : [];
       if (!entries.length) {
-        invocationsBox.appendChild(h('p', { class: 'list-empty', text: '暂无最近工具调用记录。' }));
+        invocationsBox.appendChild(h('p', { class: 'list-empty', text: recent.length ? '最近调用中没有匹配项。' : '暂无最近工具调用记录。' }));
         return;
       }
       entries.forEach(function (item) {
         if (!item || typeof item !== 'object') return;
         var toolName = escText(item.tool_name || 'unknown_tool');
-        var stage = EVIDENCE_STAGE_KEYS.indexOf(String(item.stage || '')) >= 0 ? String(item.stage) : 'unknown';
+        var stage = invocationStage(item);
         var reason = escText(item.reason || 'unclassified');
         var status = escText(item.status || stage);
         var verified = item.verified === true;
@@ -4121,6 +4306,7 @@
     panel.appendChild(h('h3', { class: 'group-title', text: '结果阶段分布' }));
     panel.appendChild(summaryBox);
     panel.appendChild(h('h3', { class: 'group-title', text: '最近调用（已脱敏，最多 20 条）' }));
+    panel.appendChild(triage);
     panel.appendChild(invocationsBox);
     panel.appendChild(h('h3', { class: 'group-title', text: '未验证边界与限制' }));
     panel.appendChild(limitationsBox);

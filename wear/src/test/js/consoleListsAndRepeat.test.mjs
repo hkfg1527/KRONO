@@ -124,7 +124,7 @@ async function openTools(t, { listsPayload, remindersPayload, writeResponses = {
       return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, settings: {}, capabilities: {}, runtime: { serverPort: 8080, uptimeMs: 1000 } }) };
     }
     if (path.startsWith('/api/lists') && (!opts.method || opts.method === 'GET')) {
-      return { ok: true, status: 200, text: async () => JSON.stringify(stateObj.listsPayload) };
+      return { ok: true, status: 200, text: async () => JSON.stringify(typeof stateObj.listsPayload === "function" ? stateObj.listsPayload(path) : stateObj.listsPayload) };
     }
     if (path.startsWith('/api/reminders') && (!opts.method || opts.method === 'GET')) {
       return { ok: true, status: 200, text: async () => JSON.stringify(stateObj.remindersPayload) };
@@ -314,4 +314,35 @@ test('reminderManager sends repeat on add, shows repeat and paused badges, and c
   assert.equal(addPayload.title, 'Take vitamins');
   assert.equal(addPayload.repeat, 'daily');
   assert.equal(repeatSel.value, 'once');
+});
+
+test('expenses add integer cents across every filtered page and never display partial totals', async t => {
+  const rows = Array.from({length: 11}, (_, i) => ({id: String(i), list: 'expenses', amount: i === 10 ? '0.20' : '0.10', created_ms: Date.now()}));
+  const {content, calls, stateObj} = await openTools(t, {listsPayload: path => ({
+    matched_count: 11, items: path.includes('offset=10') ? rows.slice(10) : rows.slice(0, 10)
+  })});
+  const select = content.find('lists-bucket-select');
+  select.value = 'expenses'; select.change();
+  await setImmediate();
+  await content.find('expenses-report-btn').click();
+  assert.ok(calls.some(c => c.path.includes('list=expenses') && c.path.includes('offset=10')));
+  assert.match(collectText(content.find('expenses-report')), /¥1.20/);
+  stateObj.listsPayload = {matched_count: 11, items: rows.slice(0,10)};
+  await content.find('expenses-report-btn').click();
+  assert.doesNotMatch(collectText(content.find('expenses-report')), /¥/);
+});
+
+test('agenda narrows by title and risk, then reuses an existing reminder without writing', async t => {
+  const {content, calls} = await openTools(t, {remindersPayload: {items: [
+    {id:'a', title:'Walk', status:'scheduled', repeat:'daily', delivery_guaranteed:false},
+    {id:'b', title:'Walk two', status:'paused', paused:true}, {id:'c', title:'Trip', status:'scheduled'}
+  ]}});
+  const search=content.find('agenda-search'), filter=content.find('agenda-filter');
+  search.value='walk'; search.input(); filter.value='risk'; filter.change();
+  assert.equal(content.findAll('reminder-item').length, 1);
+  content.find('reminder-reuse').click();
+  assert.equal(content.find('reminder-title-input').value,'Walk');
+  assert.equal(content.find('reminder-repeat-select').value,'daily');
+  assert.equal(content.find('reminder-minutes-input').value,'');
+  assert.ok(calls.every(c=>c.method==='GET'));
 });

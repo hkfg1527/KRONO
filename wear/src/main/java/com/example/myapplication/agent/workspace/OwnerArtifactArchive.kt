@@ -21,7 +21,10 @@ internal class OwnerArtifactArchive(
     private val root: File,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    data class Item(val id: String, val name: String, val bytes: Int, val mime: String, val createdAt: Long)
+    data class Item(val id: String, val name: String, val bytes: Int, val mime: String, val createdAt: Long) {
+        val expiresAt: Long get() = createdAt + MAX_AGE_MS
+    }
+    val capacity: Int get() = MAX_ITEMS
     internal class Entry(val item: Item, val data: ByteArray) : AutoCloseable {
         override fun close() = data.fill(0)
     }
@@ -55,10 +58,17 @@ internal class OwnerArtifactArchive(
         } ?: throw IOException("Unable to create the local artifact archive")
     }
 
-    fun items(): List<Item> = locked(create = false) {
+    fun items(query: String = ""): List<Item> = locked(create = false) {
         val nowMs = now()
         managedFiles().mapNotNull { path ->
-            runCatching { read(path)?.use { entry -> entry.item.takeUnless { expired(it.createdAt, nowMs) } } }
+            runCatching {
+                read(path)?.use { entry ->
+                    entry.item.takeIf {
+                        !expired(it.createdAt, nowMs) && (it.name.contains(query, ignoreCase = true) ||
+                            entry.data.decodeToString().contains(query, ignoreCase = true))
+                    }
+                }
+            }
                 .getOrNull()
         }.sortedByDescending(Item::createdAt)
     }.orEmpty()
@@ -67,6 +77,14 @@ internal class OwnerArtifactArchive(
         read(File(root, "$id.artifact"))?.let {
             if (expired(it.item.createdAt, now())) { it.close(); null } else it
         }
+    }
+
+    fun remove(expected: Item): Boolean {
+        if (!idPattern.matches(expected.id)) return false
+        return locked(create = false) {
+            val file = File(root, "${expected.id}.artifact")
+            read(file)?.use { it.item == expected } == true && Files.deleteIfExists(file.toPath())
+        } ?: false
     }
 
     fun clearExpired(): Int = locked(create = false) { sweepExpired(now()) } ?: 0

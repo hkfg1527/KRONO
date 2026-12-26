@@ -2160,3 +2160,32 @@ button {
   max-height: 260px;
   overflow-y: auto;
 }
+
+/* Read-only analysis panels share the dashboard tone and active indicator. */
+.insight-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  border-radius: 16px;
+  overflow: hidden;
+  gap: 1px;
+  background: var(--md-sys-color-outline-variant);
+}
+.insight-total {
+  display: grid;
+  padding: 14px;
+  gap: 6px;
+  background: var(--md-sys-color-surface-container);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.insight-total strong { font-size: 1.2rem; }
+.expenses-report:not(:empty), .evidence-triage { display: grid; gap: 10px; margin-block: 12px; }
+.expense-month { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; font-variant-numeric: tabular-nums; }
+.expense-month meter { width: 100%; min-width: 0; }
+.agenda-controls .input { flex: 1 1 160px; }
+.evidence-panel button[aria-pressed] { background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface); white-space: normal; overflow-wrap: anywhere; }
+.insight-total:first-child, .evidence-panel button[aria-pressed="true"] {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  box-shadow: inset 0 -3px var(--md-sys-color-primary);
+}

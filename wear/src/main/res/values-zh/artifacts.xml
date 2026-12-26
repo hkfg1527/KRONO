@@ -1,0 +1,18 @@
+<resources>
+    <string name="artifact_usage">已存 %1$d / %2$d 份 · %3$d 字节</string>
+    <string name="artifact_search">搜索文件名或正文</string>
+    <string name="artifact_newest">最新优先</string>
+    <string name="artifact_largest">最大优先</string>
+    <string name="artifact_oldest">即将到期优先</string>
+    <string name="artifact_name">按名称</string>
+    <string name="artifact_none">没有匹配项</string>
+    <string name="artifact_expires">%1$s 到期</string>
+    <string name="artifact_preview">预览</string>
+    <string name="artifact_hide">收起预览</string>
+    <string name="artifact_remove">删除 %1$s</string>
+    <string name="artifact_confirm">删除 %1$s？</string>
+    <string name="artifact_only">仅删除手表中这份副本。</string>
+    <string name="artifact_deleted">副本已删除</string>
+    <string name="artifact_prev">上一页</string>
+    <string name="artifact_next">下一页</string>
+</resources>

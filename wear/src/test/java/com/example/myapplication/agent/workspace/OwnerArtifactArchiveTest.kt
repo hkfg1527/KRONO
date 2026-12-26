@@ -13,6 +13,19 @@ class OwnerArtifactArchiveTest {
     private val root get() = File(tmp.root, "archive")
     private val authorize: (() -> Unit) -> Boolean = { it(); true }
 
+    @Test fun searchAndRemovalAreBoundToVerifiedCopies() {
+        val archive = OwnerArtifactArchive(root)
+        val first = archive.retain("same.txt", "苹果".toByteArray(), authorize)
+        val second = archive.retain("same.txt", "Pear".toByteArray(), authorize)
+        assertEquals(listOf(second), archive.items("pear"))
+        assertEquals(2, archive.items("same").size)
+        assertFalse(archive.remove(first.copy(id = "../invalid")))
+        assertFalse(archive.remove(first.copy(bytes = 0)))
+        assertTrue(archive.remove(first))
+        assertFalse(archive.remove(first))
+        assertEquals(listOf(second), archive.items())
+    }
+
     @Test fun noDefaultRetentionAndExpiredCopyIsNotExportableAfterRestart() {
         var now = 400L
         val first = OwnerArtifactArchive(root) { now }
