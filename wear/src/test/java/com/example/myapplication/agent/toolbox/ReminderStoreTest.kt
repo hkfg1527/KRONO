@@ -758,4 +758,39 @@ class ReminderStoreTest {
         assertEquals(2, updated.getInt("revision"))
         assertEquals(2_000L + 10 * 60_000L, updated.getLong("due_at_ms"))
     }
+
+    @Test
+    fun exactAlarmPermissionStateChangedReschedulesExistingInexactReminders() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(false)
+        val store = ReminderReceiver.createReminderStore(app)
+        val dueAtMs = System.currentTimeMillis() + 30 * 60_000L
+        val added = store.add("升级测试提醒", dueAtMs, zoneId = "UTC")
+        val id = added.getString("id")
+        try {
+            assertEquals("inexact", added.getString("delivery_mode"))
+            assertFalse(added.getBoolean("delivery_guaranteed"))
+
+            org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(true)
+            val intent = android.content.Intent(android.app.AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED).apply {
+                `package` = app.packageName
+            }
+            val receivers = app.packageManager.queryBroadcastReceivers(intent, 0)
+            assertTrue(
+                "Manifest must register ReminderReceiver for ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED",
+                receivers.any { it.activityInfo.name == ReminderReceiver::class.java.name },
+            )
+            ReminderReceiver().onReceive(app, intent)
+
+            val refreshed = store.list().getJSONArray("items")
+                .let { arr -> (0 until arr.length()).map { arr.getJSONObject(it) } }
+                .single { it.getString("id") == id }
+            assertEquals("exact", refreshed.getString("delivery_mode"))
+            assertTrue(refreshed.getBoolean("delivery_guaranteed"))
+        } finally {
+            store.cancel(id)
+            org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        }
+    }
 }

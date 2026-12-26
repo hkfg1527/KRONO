@@ -147,6 +147,149 @@ class ReminderLedgerProcessSafetyTest {
         }
     }
 
+    @Test
+    fun upgradesRealSqliteV1DatabaseToV3WithoutLosingReminders() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val dbName = "rem-v1-${UUID.randomUUID()}.db"
+        val dbFile = app.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+        val existing = ReminderRecord(
+            id = "v1-row",
+            title = "v1 reminder",
+            dueAtMs = 90_000L,
+            zoneId = "UTC",
+            dedupeKey = "v1-key",
+            revision = 1,
+            status = ReminderStatus.SCHEDULED,
+            deliveryMode = ScheduleOutcome.INEXACT.wire,
+            deliveryGuaranteed = false,
+            updatedAtMs = 10L,
+        )
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { db ->
+            db.execSQL(
+                "CREATE TABLE ${SqliteReminderLedger.TABLE_NAME} (" +
+                    "${SqliteReminderLedger.COLUMN_ID} INTEGER PRIMARY KEY CHECK (${SqliteReminderLedger.COLUMN_ID} = 1), " +
+                    "${SqliteReminderLedger.COLUMN_RECORDS} TEXT NOT NULL)"
+            )
+            db.execSQL(
+                "INSERT INTO ${SqliteReminderLedger.TABLE_NAME} " +
+                    "(${SqliteReminderLedger.COLUMN_ID}, ${SqliteReminderLedger.COLUMN_RECORDS}) VALUES (1, ?)",
+                arrayOf(org.json.JSONArray().put(existing.toJson()).toString()),
+            )
+            db.version = 1
+        }
+        val prefs = app.getSharedPreferences("rem-v1-prefs-${UUID.randomUUID()}", Context.MODE_PRIVATE)
+        val ledger = SqliteReminderLedger(app, prefs, dbName)
+        try {
+            val loaded = ledger.transaction { it.toList() }
+            assertEquals(listOf("v1-row"), loaded.map { it.id })
+            android.database.sqlite.SQLiteDatabase.openDatabase(
+                dbFile.path,
+                null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+            ).use { db ->
+                assertEquals(SqliteReminderLedger.DB_VERSION, db.version)
+                val tables = mutableSetOf<String>()
+                db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
+                    while (c.moveToNext()) tables += c.getString(0)
+                }
+                assertTrue(tables.contains(SqliteReminderLedger.RECONCILIATION_TABLE))
+                assertTrue(tables.contains(SqliteReminderLedger.META_TABLE))
+            }
+        } finally {
+            ledger.close()
+            app.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun upgradesRealSqliteV2DatabaseToV3WithoutLosingRemindersOrReconciliations() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val dbName = "rem-v2-${UUID.randomUUID()}.db"
+        val dbFile = app.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+        val existing = ReminderRecord(
+            id = "v2-row",
+            title = "v2 reminder",
+            dueAtMs = 95_000L,
+            zoneId = "UTC",
+            dedupeKey = "v2-key",
+            revision = 2,
+            status = ReminderStatus.SCHEDULED,
+            deliveryMode = ScheduleOutcome.EXACT.wire,
+            deliveryGuaranteed = true,
+            updatedAtMs = 20L,
+        )
+        val marker = ReminderReconciliation(
+            operationKey = "trigger:v2-row:2",
+            operation = "trigger",
+            reminderId = "v2-row",
+            revision = 2,
+            createdAtMs = 21L,
+            detailCode = "notification_outcome_unknown",
+        )
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { db ->
+            db.execSQL(
+                "CREATE TABLE ${SqliteReminderLedger.TABLE_NAME} (" +
+                    "${SqliteReminderLedger.COLUMN_ID} INTEGER PRIMARY KEY CHECK (${SqliteReminderLedger.COLUMN_ID} = 1), " +
+                    "${SqliteReminderLedger.COLUMN_RECORDS} TEXT NOT NULL)"
+            )
+            db.execSQL(
+                "CREATE TABLE ${SqliteReminderLedger.RECONCILIATION_TABLE} (" +
+                    "${SqliteReminderLedger.COLUMN_OPERATION_KEY} TEXT PRIMARY KEY, " +
+                    "${SqliteReminderLedger.COLUMN_OPERATION} TEXT NOT NULL, " +
+                    "${SqliteReminderLedger.COLUMN_REMINDER_ID} TEXT, " +
+                    "${SqliteReminderLedger.COLUMN_REVISION} INTEGER, " +
+                    "${SqliteReminderLedger.COLUMN_CREATED_AT} INTEGER NOT NULL, " +
+                    "${SqliteReminderLedger.COLUMN_DETAIL} TEXT NOT NULL)"
+            )
+            db.execSQL(
+                "INSERT INTO ${SqliteReminderLedger.TABLE_NAME} " +
+                    "(${SqliteReminderLedger.COLUMN_ID}, ${SqliteReminderLedger.COLUMN_RECORDS}) VALUES (1, ?)",
+                arrayOf(org.json.JSONArray().put(existing.toJson()).toString()),
+            )
+            db.execSQL(
+                "INSERT INTO ${SqliteReminderLedger.RECONCILIATION_TABLE} " +
+                    "(${SqliteReminderLedger.COLUMN_OPERATION_KEY}, ${SqliteReminderLedger.COLUMN_OPERATION}, " +
+                    "${SqliteReminderLedger.COLUMN_REMINDER_ID}, ${SqliteReminderLedger.COLUMN_REVISION}, " +
+                    "${SqliteReminderLedger.COLUMN_CREATED_AT}, ${SqliteReminderLedger.COLUMN_DETAIL}) " +
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                arrayOf<Any?>(
+                    marker.operationKey,
+                    marker.operation,
+                    marker.reminderId,
+                    marker.revision,
+                    marker.createdAtMs,
+                    marker.detailCode,
+                ),
+            )
+            db.version = 2
+        }
+        val prefs = app.getSharedPreferences("rem-v2-prefs-${UUID.randomUUID()}", Context.MODE_PRIVATE)
+        val ledger = SqliteReminderLedger(app, prefs, dbName)
+        try {
+            val loaded = ledger.transaction { it.toList() }
+            assertEquals(listOf("v2-row"), loaded.map { it.id })
+            assertEquals(listOf(marker), ledger.listReconciliations())
+            android.database.sqlite.SQLiteDatabase.openDatabase(
+                dbFile.path,
+                null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+            ).use { db ->
+                assertEquals(SqliteReminderLedger.DB_VERSION, db.version)
+                val metaValue = db.rawQuery(
+                    "SELECT ${SqliteReminderLedger.COLUMN_META_VALUE} FROM ${SqliteReminderLedger.META_TABLE} " +
+                        "WHERE ${SqliteReminderLedger.COLUMN_META_KEY} = ?",
+                    arrayOf(SqliteReminderLedger.RECONCILIATION_MIGRATION_KEY),
+                ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                assertEquals("1", metaValue)
+            }
+        } finally {
+            ledger.close()
+            app.deleteDatabase(dbName)
+        }
+    }
+
     private class NoopScheduler : ReminderScheduler {
         override fun schedule(record: ReminderRecord) = ScheduleOutcome.EXACT
         override fun cancel(id: String) = Unit
