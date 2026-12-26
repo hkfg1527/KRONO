@@ -14,13 +14,17 @@ import com.example.myapplication.agent.AgentDispatcher
 import com.example.myapplication.agent.AgentRole
 import com.example.myapplication.agent.AgentToolRegistry
 import com.example.myapplication.agent.ApiProtocol
+import com.example.myapplication.agent.AuditLogStore
+import com.example.myapplication.agent.ChatSession
 import com.example.myapplication.agent.GestureAction
 import com.example.myapplication.agent.ModelConfigCodec
 import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.ToolInvocationOutcome
 import com.example.myapplication.agent.broker.BrokerProfile
 import com.example.myapplication.agent.broker.OWNER_REVIEW_PREFIX
 import com.example.myapplication.agent.broker.ProfileModelTransport
 import com.example.myapplication.agent.broker.ReviewRoute
+import com.example.myapplication.agent.runtime.AgentRunIdentity
 import com.example.myapplication.agent.runtime.AgentRuntimeSnapshot
 import com.example.myapplication.agent.runtime.RuntimeAccessRevoked
 import com.example.myapplication.agent.runtime.RuntimeController
@@ -29,6 +33,10 @@ import com.example.myapplication.agent.runtime.RuntimeQueueBusy
 import com.example.myapplication.agent.runtime.TaskRuntimeState
 import com.example.myapplication.agent.runtime.TaskCheckpoint
 import com.example.myapplication.agent.runtime.TaskCheckpointStatus
+import com.example.myapplication.agent.runtime.ToolOutcomeAssessment
+import com.example.myapplication.agent.runtime.ToolOutcomeStage
+import com.example.myapplication.agent.runtime.ToolOutcomeVerifier
+import com.example.myapplication.agent.runtime.UnresolvedInvocationManifestStore
 import com.example.myapplication.agent.runtime.HarnessEventKind
 import com.example.myapplication.agent.runtime.HarnessEventStore
 import com.example.myapplication.agent.runtime.HarnessToolOutcome
@@ -1190,6 +1198,225 @@ internal object ConsoleBridge {
         TaskCheckpointStatus.INTERRUPTED -> "INTERRUPTED"
     }
 
+    /**
+     * Build a strictly read-only, redacted runtime evidence snapshot from live state plus local
+     * checkpoint/Harness/audit/manifest stores. Never mutates stores and never exposes prompts,
+     * tool arguments, raw tool outputs, digests, or credentials.
+     */
+    internal fun buildEvidenceSnapshot(
+        sessions: List<ChatSession>,
+        tasks: Map<String, TaskRuntimeState>,
+        sourceMode: String,
+        checkpointLoader: (String) -> Result<TaskCheckpoint?>,
+        harnessEventStore: HarnessEventStore,
+        auditLogStore: AuditLogStore,
+        manifestStore: UnresolvedInvocationManifestStore,
+        sessionId: String? = null,
+    ): Map<String, Any?> {
+        val targetSessions = if (sessionId != null) {
+            val matched = sessions.firstOrNull { it.id == sessionId }
+                ?: return linkedMapOf("ok" to false, "error" to "session_not_found")
+            listOf(matched)
+        } else {
+            sessions
+        }
+        val normalizedSourceMode = if (sourceMode == "detached") "detached" else "standard"
+        var receiptCursorPresent = false
+        var activeRunCount = 0
+        var waitingApprovalCount = 0
+        var unresolvedUnknownCount = 0
+        val assessments = ArrayList<ToolOutcomeAssessment>()
+        val invocations = ArrayList<Map<String, Any?>>()
+        val limitations = LinkedHashSet<String>()
+        limitations += "cursor_existence_is_not_independent_verification"
+        limitations += "no_cross_process_replay_enabled"
+        limitations += "no_independent_verifier_wired"
+        if (normalizedSourceMode == "detached") {
+            limitations += "detached_live_snapshot_only"
+        }
+
+        for (session in targetSessions) {
+            val task = tasks[session.id]
+            val checkpointResult = checkpointLoader(session.id)
+            val checkpoint = checkpointResult.getOrNull()
+            if (checkpointResult.isFailure) {
+                limitations += "checkpoint_store_unavailable"
+            }
+            val evidence = projectRunEvidence(
+                checkpoint = checkpoint,
+                checkpointUnavailable = checkpointResult.isFailure,
+                harnessEventStore = harnessEventStore,
+            )
+            if (evidence.receiptCursorPresent == true) {
+                receiptCursorPresent = true
+            }
+            if (!checkpointResult.isFailure && evidence.harnessState == "UNAVAILABLE") {
+                limitations += "harness_store_unavailable"
+            }
+            val approval = task?.pendingApproval
+            val effectiveStatus = when {
+                approval != null -> TaskStatus.WAITING_APPROVAL.name
+                task?.isExecuting == true -> TaskStatus.RUNNING.name
+                evidence.recoveryRequired -> "RECOVERY_REQUIRED"
+                else -> session.taskStatus.name
+            }
+            if (effectiveStatus == TaskStatus.RUNNING.name) activeRunCount += 1
+            if (effectiveStatus == TaskStatus.WAITING_APPROVAL.name) waitingApprovalCount += 1
+
+            var sessionUnknowns = 0
+            var sessionHasToolOutputs = false
+            val seenCallIds = HashSet<String>()
+            for (result in task?.agentState?.completedToolResults.orEmpty().asReversed()) {
+                if (result.toolCallId.isNotBlank() && !seenCallIds.add(result.toolCallId)) continue
+                sessionHasToolOutputs = true
+                val toolName = safeEvidenceToolName(result.toolName)
+                val assessment = ToolOutcomeVerifier.assess(toolName, result.output)
+                assessments += assessment
+                if (assessment.stage == ToolOutcomeStage.UNKNOWN) sessionUnknowns += 1
+                invocations += evidenceInvocationRow(
+                    assessment = assessment,
+                    status = if (result.isError && assessment.stage == ToolOutcomeStage.FAILED) {
+                        "tool_error"
+                    } else {
+                        assessment.stage.wire
+                    },
+                )
+            }
+            for (message in session.history.asReversed()) {
+                if (message.role != AgentRole.TOOL) continue
+                val callId = message.toolCallId.orEmpty()
+                if (callId.isNotBlank() && !seenCallIds.add(callId)) continue
+                sessionHasToolOutputs = true
+                val toolName = safeEvidenceToolName(message.name.orEmpty())
+                val assessment = ToolOutcomeVerifier.assess(toolName, message.content.orEmpty())
+                assessments += assessment
+                if (assessment.stage == ToolOutcomeStage.UNKNOWN) sessionUnknowns += 1
+                invocations += evidenceInvocationRow(
+                    assessment = assessment,
+                    status = if (message.toolError && assessment.stage == ToolOutcomeStage.FAILED) {
+                        "tool_error"
+                    } else {
+                        assessment.stage.wire
+                    },
+                )
+            }
+
+            val manifestRef = checkpoint?.manifestRef
+            if (manifestRef != null) {
+                val manifestResult = manifestStore.load(manifestRef)
+                val manifest = manifestResult.getOrNull()
+                if (manifestResult.isFailure || manifest == null) {
+                    limitations += "manifest_store_unavailable"
+                    sessionUnknowns += 1
+                } else {
+                    for (entry in manifest.entries) {
+                        val assessment = ToolOutcomeAssessment(
+                            toolName = safeEvidenceToolName(entry.toolName),
+                            stage = ToolOutcomeStage.UNKNOWN,
+                            verified = false,
+                            reason = "unresolved_invocation",
+                        )
+                        assessments += assessment
+                        sessionUnknowns += 1
+                        invocations += evidenceInvocationRow(assessment, status = "unresolved")
+                    }
+                }
+            }
+
+            val runId = checkpoint?.runId
+            val requestId = checkpoint?.requestId
+            val ownerEpoch = checkpoint?.ownerEpoch ?: -1L
+            if (!runId.isNullOrBlank() && !requestId.isNullOrBlank() && runId != requestId && ownerEpoch >= 0L) {
+                val reportsResult = runCatching {
+                    val identity = AgentRunIdentity(runId, requestId, ownerEpoch)
+                    auditLogStore.runReports(identity)
+                }
+                val reports = reportsResult.getOrNull()
+                if (reportsResult.isFailure || reports == null) {
+                    limitations += "receipt_ledger_unavailable"
+                } else {
+                    for (report in reports) {
+                        val includeReport = !sessionHasToolOutputs || report.outcome == null
+                        if (!includeReport) {
+                            if (report.outcome == ToolInvocationOutcome.UNKNOWN && sessionUnknowns == 0) {
+                                sessionUnknowns += 1
+                            }
+                            continue
+                        }
+                        val (assessment, status) = assessAuditReport(report)
+                        assessments += assessment
+                        if (assessment.stage == ToolOutcomeStage.UNKNOWN) sessionUnknowns += 1
+                        invocations += evidenceInvocationRow(assessment, status)
+                    }
+                }
+            }
+
+            if (sessionUnknowns == 0 &&
+                (checkpointResult.isFailure || evidence.recoveryRequired || evidence.receiptOutcome == "UNKNOWN")
+            ) {
+                sessionUnknowns = 1
+            }
+            unresolvedUnknownCount += sessionUnknowns
+        }
+
+        if (invocations.size > ConsoleApi.MAX_EVIDENCE_INVOCATIONS) {
+            limitations += "recent_invocations_truncated"
+        }
+        val summaryJson = ToolOutcomeVerifier.summarize(assessments)
+        val outcomeSummary = linkedMapOf<String, Any?>()
+        for (stage in ToolOutcomeStage.entries) {
+            outcomeSummary[stage.wire] = summaryJson.optInt(stage.wire, 0)
+        }
+        outcomeSummary["total_count"] = summaryJson.optInt("total_count", assessments.size)
+        outcomeSummary["verified_count"] = summaryJson.optInt("verified_count", 0)
+        outcomeSummary["unverified_count"] = summaryJson.optInt("unverified_count", 0)
+
+        return linkedMapOf<String, Any?>(
+            "ok" to true,
+            "session_id" to sessionId,
+            "source_mode" to normalizedSourceMode,
+            "receipt_cursor_present" to receiptCursorPresent,
+            // No independent external verifier is wired into Console today.
+            "verified_independently" to false,
+            "active_run_count" to activeRunCount,
+            "waiting_approval_count" to waitingApprovalCount,
+            "unresolved_unknown_count" to unresolvedUnknownCount,
+            "outcome_summary" to outcomeSummary,
+            "recent_invocations" to invocations.take(ConsoleApi.MAX_EVIDENCE_INVOCATIONS),
+            "limitations" to limitations.toList(),
+        )
+    }
+
+    private fun assessAuditReport(report: AuditLogStore.RunReport): Pair<ToolOutcomeAssessment, String> {
+        val toolName = safeEvidenceToolName(report.toolName)
+        return when (report.outcome) {
+            null -> ToolOutcomeAssessment(toolName, ToolOutcomeStage.UNKNOWN, false, "missing_receipt") to "unresolved"
+            ToolInvocationOutcome.UNKNOWN -> ToolOutcomeAssessment(toolName, ToolOutcomeStage.UNKNOWN, false, "tool_result_unknown") to "unknown"
+            ToolInvocationOutcome.FAILED -> ToolOutcomeAssessment(toolName, ToolOutcomeStage.FAILED, false, "receipt_failed") to "failed"
+            ToolInvocationOutcome.DECLINED -> ToolOutcomeAssessment(toolName, ToolOutcomeStage.FAILED, false, "receipt_declined") to "declined"
+            ToolInvocationOutcome.NOT_RUN -> ToolOutcomeAssessment(toolName, ToolOutcomeStage.FAILED, false, "receipt_not_run") to "not_run"
+            ToolInvocationOutcome.NEEDS_USER_CONFIRMATION ->
+                ToolOutcomeAssessment(toolName, ToolOutcomeStage.REQUESTED, false, "needs_user_confirmation") to "needs_user_confirmation"
+            // A durable REPORTED_OK receipt without independent verification must not claim SUCCEEDED/verified.
+            ToolInvocationOutcome.REPORTED_OK ->
+                ToolOutcomeAssessment(toolName, ToolOutcomeStage.ACCEPTED, false, "receipt_reported_ok_unverified") to "reported_ok"
+        }
+    }
+
+    private fun evidenceInvocationRow(assessment: ToolOutcomeAssessment, status: String): Map<String, Any?> =
+        linkedMapOf<String, Any?>(
+            "tool_name" to assessment.toolName,
+            "stage" to assessment.stage.wire,
+            "verified" to assessment.verified,
+            "reason" to assessment.reason,
+            "status" to status,
+        )
+
+    private fun safeEvidenceToolName(raw: String): String = raw.trim()
+        .filter { it.isLetterOrDigit() || it == '_' || it == '-' || it == '.' || it == ':' }
+        .take(64)
+        .ifEmpty { "unknown_tool" }
+
     private const val HARNESS_PAGE_SIZE = 128
     private const val MAX_HARNESS_PAGES = PersistentHarnessEventStore.MAX_ENTRIES / HARNESS_PAGE_SIZE
 
@@ -1295,6 +1522,24 @@ internal object ConsoleBridge {
             reminders = ReminderStoreConsolePort(appContext),
             review = OwnerReviewConsolePort(runtime),
             scripts = WorkspaceScriptsConsolePort(appContext),
+            evidence = object : ConsoleEvidencePort {
+                override fun snapshot(sessionId: String?): Map<String, Any?> {
+                    val snapshot = runCatching { runtime.runtime.state.value }.getOrElse {
+                        return linkedMapOf("ok" to false, "error" to "runtime_unavailable")
+                    }
+                    val sourceMode = if (runtime.isDetachedModeActive()) "detached" else "standard"
+                    return buildEvidenceSnapshot(
+                        sessions = snapshot.sessions,
+                        tasks = snapshot.tasks,
+                        sourceMode = sourceMode,
+                        checkpointLoader = { id -> runCatching { runtime.taskCheckpoints.load(id) } },
+                        harnessEventStore = runtime.harnessEventStore,
+                        auditLogStore = runtime.auditLogStore,
+                        manifestStore = runtime.unresolvedInvocationManifestStore,
+                        sessionId = sessionId,
+                    )
+                }
+            },
         )
     }
 

@@ -93,12 +93,17 @@ internal object WatchTools {
         add(tool("root_diagnose", "只读 Root 系统诊断，选择检查项，不能传命令。", listOf("check"),
             JSONObject().property("check", field(options = diagnostics.keys))))
         for (name in listOf("personal", "plan")) {
-            val props = JSONObject().property("action", field(options = listOf("add","list","complete","reopen","remove")))
-                .property("text", field()).property("id", field()).property("query", field()).property("offset", field("integer"))
+            val props = JSONObject()
+                .property("action", field(options = listOf("add", "list", "search", "merge_duplicates", "summary", "complete", "reopen", "remove")))
+                .property("text", field())
+                .property("id", field())
+                .property("query", field())
+                .property("offset", field("integer"))
+                .property("include_done", field("boolean"))
             if (name == "personal") props.property("list", field(options = PocketLists.lists)).property("amount", field())
             val kind = if (name == "plan") "手表共享任务计划，逐步记录进展。"
                 else "本地待办、购物、笔记、支出（amount 为元，最多两位小数）。"
-            add(tool(name, kind + "add 需 text，list 可按 query 搜索，每页 10 条，其他动作需 id。",
+            add(tool(name, kind + "add 需 text，list/search 可按 query 搜索（每页 10 条，search 支持 include_done），merge_duplicates 合并重复项并保留已完成状态，summary 返回只读统计与最近待办，其他动作需 id。",
                 listOf("action"), props))
         }
         add(tool("reminder", "本机持久化定时提醒：add/update 需 title 与 due_iso（ISO-8601 UTC 或本地时间+zone），支持 dedupe_key 去重及 repeat（once/daily/weekdays/weekly）重复规则，pause/resume 暂停或恢复待触发提醒，cancel/snooze 需 id，snooze 默认稍后 5 分钟，list 可用 window 查 today 今天、tomorrow 明天或 next_7_days 含今天七个自然日，按 zone（默认手表时区），不传查全部，status 查询通知权限/渠道/精确闹钟就绪状态与白名单投递及未决对账计数（不返回提醒标题或正文，可选传 id）。通知权限不足或非精确闹钟会明确返回 delivery_guaranteed=false。",

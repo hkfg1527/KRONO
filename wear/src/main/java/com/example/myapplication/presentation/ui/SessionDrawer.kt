@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -1395,23 +1396,51 @@ private fun ModelChoiceCard(
     )
 }
 
+private val OfficialLightBacking = Color(0xFFEDF0F5)
+
 @Composable
 private fun BrandMarkBadge(badge: DrawerModelBadge, size: Dp, monochrome: Boolean = false) {
-    val useMark = badge.useBrandMark && badge.brand.markRes != 0
-    if (useMark) {
-        Icon(
-            painter = painterResource(badge.brand.markRes),
-            contentDescription = null,
-            tint = if (monochrome) LocalContentColor.current else badge.brand.accent,
-            modifier = Modifier.size(size),
-        )
-    } else {
-        Text(
-            text = badge.initial,
-            style = MaterialTheme.typography.labelLarge,
-            color = if (monochrome) LocalContentColor.current else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
+    when {
+        !monochrome && badge.useBrandMark && badge.brand.officialRes != 0 -> {
+            if (badge.brand.officialNeedsLightBacking) {
+                Box(
+                    modifier = Modifier
+                        .size(size)
+                        .clip(CircleShape)
+                        .background(OfficialLightBacking)
+                        .padding(4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = painterResource(badge.brand.officialRes),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            } else {
+                Image(
+                    painter = painterResource(badge.brand.officialRes),
+                    contentDescription = null,
+                    modifier = Modifier.size(size),
+                )
+            }
+        }
+        badge.useBrandMark && badge.brand.markRes != 0 -> {
+            Icon(
+                painter = painterResource(badge.brand.markRes),
+                contentDescription = null,
+                tint = if (monochrome) LocalContentColor.current else badge.brand.accent,
+                modifier = Modifier.size(size),
+            )
+        }
+        else -> {
+            Text(
+                text = badge.initial,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (monochrome) LocalContentColor.current else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -1615,16 +1644,21 @@ internal object DrawerModelPresenter {
         baseUrl: String = "",
         isActiveModel: Boolean = false,
     ): DrawerModelBadge {
-        val brand = resolveBrand(
-            modelId = modelId,
-            config = config,
-            baseUrl = baseUrl,
-            isActiveModel = isActiveModel,
-        )
+        val brand = BrandId.fromModelFirst(modelId, "").takeIf { it != BrandId.UNKNOWN }
+            ?: displayLabel.takeIf { it.isNotBlank() && it != modelId }
+                ?.let { BrandId.fromModelFirst(it, "") }
+                ?.takeIf { it != BrandId.UNKNOWN }
+            ?: resolveBrand(
+                modelId = modelId,
+                config = config,
+                baseUrl = baseUrl,
+                isActiveModel = isActiveModel,
+            ).takeIf { it != BrandId.UNKNOWN }
+            ?: BrandId.fromModelFirst(modelId, baseUrl)
         return DrawerModelBadge(
             brand = brand,
             initial = fallbackInitial(modelId = modelId, displayLabel = displayLabel),
-            useBrandMark = brand != BrandId.UNKNOWN && brand.markRes != 0,
+            useBrandMark = brand != BrandId.UNKNOWN && brand.preferredMarkRes != 0,
         )
     }
 

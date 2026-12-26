@@ -214,6 +214,7 @@
       if (e === 'task_rejected') return '当前无法启动任务（可能有任务正在运行或状态不可写）';
       if (e === 'session_not_found') return '未找到对应会话（404）';
       if (e === 'runtime_unavailable') return '手表运行时暂不可用（503）';
+      if (e === 'evidence_unavailable') return '运行证据服务暂不可用（503）';
       if (e === 'reminders_unavailable') return '手表提醒服务暂不可用（503）';
       if (e === 'reconciliation_required') return '存在未确认的提醒对账回执，请先检查后再操作（409）';
       if (e === 'invalid_title') return '提醒标题须为 1 至 120 字';
@@ -2999,6 +3000,7 @@
     var controlBusy = false;
     var reqSeq = 0;
     var board = h('section', { class: 'task-workbench', 'aria-label': '任务工作台', 'aria-busy': 'false' });
+    var evidenceController = renderEvidencePanel();
     var toggle = h('input', { type: 'checkbox', role: 'switch', class: 'task-auto-refresh', 'aria-label': '自动刷新任务' });
     toggle.checked = taskAutoRefresh;
     var syncLabel = h('span');
@@ -3297,6 +3299,7 @@
 
     function resumeUpdates() {
       if (failed || request || document.hidden || !board.isConnected) return;
+      if (!evidenceController.loaded) evidenceController.refresh();
       if (taskAutoRefresh && !sseUnsupported) startStream();
       else if (!loaded || (taskAutoRefresh && active)) refresh();
     }
@@ -3437,6 +3440,7 @@
         var payload = await api('/api/tasks', { timeout: 9000, controller: current.controller });
         if (request !== current || !board.isConnected || revision !== streamRevision) return;
         applyPayload(payload);
+        evidenceController.refresh();
         if (taskAutoRefresh && !sseUnsupported && !streamController) startStream();
       } catch (err) {
         if (request !== current || !board.isConnected) return;
@@ -3474,6 +3478,7 @@
     window.addEventListener('offline', offline);
     disposePage = function () {
       stop();
+      evidenceController.dispose();
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
@@ -3505,12 +3510,281 @@
     ]));
     board.appendChild(summary);
     board.appendChild(list);
+    board.appendChild(evidenceController.element);
     board.appendChild(renderBridgeCard());
     paintSyncLabel();
     paintList();
     // renderPage attaches the completed wrapper after this function returns.
     Promise.resolve().then(resumeUpdates);
     return board;
+  }
+
+  /* ---------------- 只读运行证据面板 (/api/evidence) ---------------- */
+  var EVIDENCE_STAGE_KEYS = ['requested', 'opened', 'accepted', 'succeeded', 'failed', 'unsupported', 'unknown'];
+  var EVIDENCE_STAGE_LABELS = {
+    requested: '已请求',
+    opened: '已打开界面',
+    accepted: '已受理',
+    succeeded: '执行成功',
+    failed: '失败',
+    unsupported: '不支持',
+    unknown: '未知'
+  };
+  var EVIDENCE_LIMITATION_LABELS = {
+    cursor_existence_is_not_independent_verification: '回执游标存在不等于已完成独立核验',
+    no_cross_process_replay_enabled: '未启用跨进程重放（只读视图）',
+    no_independent_verifier_wired: '尚未接入独立外部核验器',
+    detached_live_snapshot_only: '分离模式下仅展示当前实时快照与本地存储',
+    checkpoint_store_unavailable: '检查点存储暂不可读',
+    harness_store_unavailable: 'Harness 事件存储暂不可读',
+    receipt_ledger_unavailable: '回执账本暂不可读',
+    manifest_store_unavailable: '未决调用清单暂不可读',
+    recent_invocations_truncated: '最近调用列表已截断（最多 20 条）'
+  };
+
+  function escText(value) {
+    return String(value == null ? '' : value);
+  }
+
+  function safeEvidenceCount(value) {
+    var n = Number(value);
+    return isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+  }
+
+  function isSafeEvidenceSessionFilter(raw) {
+    if (!raw) return true;
+    if (raw.length > 64 || raw === '.' || raw.indexOf('..') >= 0 || raw.indexOf('/') >= 0 || raw.indexOf('\\') >= 0) {
+      return false;
+    }
+    return /^[A-Za-z0-9_.:-]{1,64}$/.test(raw);
+  }
+
+  function renderEvidencePanel() {
+    var panel = h('section', { class: 'card evidence-panel', role: 'region', 'aria-label': '运行证据面板' });
+    var sourceBadge = h('span', { class: 'badge evidence-source-mode', text: '来源模式：—' });
+    var sessionInp = h('input', {
+      type: 'text',
+      class: 'input input--sm evidence-session-input',
+      maxlength: '64',
+      placeholder: '按会话 ID 筛选（可选）',
+      'aria-label': '证据筛选会话 ID',
+      spellcheck: 'false',
+      autocomplete: 'off'
+    });
+    var refreshBtn = h('button', {
+      type: 'button',
+      class: 'btn btn--outlined btn--sm evidence-refresh-btn',
+      text: '刷新证据'
+    });
+    var verificationBanner = h('div', { class: 'banner banner--warn evidence-verification-banner', role: 'status' });
+    var activeValue = h('strong', { class: 'task-metric-value evidence-active-count', text: '—' });
+    var waitingValue = h('strong', { class: 'task-metric-value evidence-waiting-count', text: '—' });
+    var unknownValue = h('strong', { class: 'task-metric-value evidence-unknown-count', text: '—' });
+    var metrics = h('div', { class: 'task-metrics evidence-counts', 'aria-label': '运行计数' }, [
+      h('div', { class: 'task-metric' }, [h('span', { class: 'task-metric-label', text: '运行中' }), activeValue]),
+      h('div', { class: 'task-metric' }, [h('span', { class: 'task-metric-label', text: '待审批' }), waitingValue]),
+      h('div', { class: 'task-metric' }, [h('span', { class: 'task-metric-label', text: '未决/未知' }), unknownValue])
+    ]);
+    var summaryBox = h('div', { class: 'list evidence-outcome-summary', 'aria-label': '结果阶段统计' });
+    var invocationsBox = h('div', { class: 'list evidence-invocations', 'aria-label': '最近脱敏调用' });
+    var limitationsBox = h('ul', { class: 'list evidence-limitations', 'aria-label': '未验证边界与限制' });
+    var statusEl = h('div', { class: 'action-result evidence-status', role: 'status', text: '尚未读取运行证据。' });
+    var activeRequest = null;
+    var loaded = false;
+
+    function paintVerification(cursorPresent, verifiedIndependently) {
+      verificationBanner.textContent = '';
+      var hasCursor = cursorPresent === true;
+      var verified = verifiedIndependently === true;
+      verificationBanner.className = 'banner evidence-verification-banner' + (verified ? '' : ' banner--warn');
+      var title = verified
+        ? '已完成独立核验'
+        : (hasCursor ? '检测到回执游标（未独立核验）' : '未检测到回执游标 · 未独立核验');
+      var detail = verified
+        ? '外部核验器已确认。'
+        : '游标存在不代表独立核验通过；本面板仅提供只读摘要，不提供重放按钮。';
+      verificationBanner.appendChild(h('div', { class: 'banner-body' }, [
+        h('b', { text: title }),
+        h('span', { text: detail })
+      ]));
+    }
+
+    function paintOutcomeSummary(summary) {
+      summaryBox.textContent = '';
+      var src = summary && typeof summary === 'object' ? summary : null;
+      if (!src) {
+        summaryBox.appendChild(h('p', { class: 'list-empty', text: '暂无结果阶段统计。' }));
+        return;
+      }
+      var row = h('div', { class: 'banner-actions evidence-stage-row' });
+      EVIDENCE_STAGE_KEYS.forEach(function (stage) {
+        row.appendChild(h('span', {
+          class: 'badge evidence-stage-badge evidence-stage-' + stage,
+          text: EVIDENCE_STAGE_LABELS[stage] + ' ' + String(safeEvidenceCount(src[stage]))
+        }));
+      });
+      summaryBox.appendChild(row);
+      var total = safeEvidenceCount(src.total_count);
+      var verifiedCount = safeEvidenceCount(src.verified_count);
+      var unverifiedCount = safeEvidenceCount(src.unverified_count);
+      summaryBox.appendChild(h('div', {
+        class: 'row-hint evidence-summary-totals',
+        text: '合计 ' + total + ' · 已核验回执 ' + verifiedCount + ' · 未核验 ' + unverifiedCount
+      }));
+    }
+
+    function paintInvocations(list) {
+      invocationsBox.textContent = '';
+      var entries = Array.isArray(list) ? list.slice(0, 20) : [];
+      if (!entries.length) {
+        invocationsBox.appendChild(h('p', { class: 'list-empty', text: '暂无最近工具调用记录。' }));
+        return;
+      }
+      entries.forEach(function (item) {
+        if (!item || typeof item !== 'object') return;
+        var toolName = escText(item.tool_name || 'unknown_tool');
+        var stage = EVIDENCE_STAGE_KEYS.indexOf(String(item.stage || '')) >= 0 ? String(item.stage) : 'unknown';
+        var reason = escText(item.reason || 'unclassified');
+        var status = escText(item.status || stage);
+        var verified = item.verified === true;
+        invocationsBox.appendChild(h('div', { class: 'memory-item evidence-invocation-item' }, [
+          h('div', { class: 'memory-meta' }, [
+            h('b', { class: 'evidence-invocation-tool', text: toolName }),
+            h('span', {
+              class: 'badge evidence-invocation-stage',
+              dataset: { tone: verified ? 'ok' : (stage === 'failed' ? 'bad' : 'warn') },
+              text: EVIDENCE_STAGE_LABELS[stage] + ' · ' + (verified ? '已核验' : '未核验')
+            })
+          ]),
+          h('div', {
+            class: 'row-hint evidence-invocation-meta',
+            text: '状态：' + status + ' · 原因：' + reason
+          })
+        ]));
+      });
+    }
+
+    function paintLimitations(list) {
+      limitationsBox.textContent = '';
+      var entries = Array.isArray(list) ? list.slice(0, 12) : [];
+      if (!entries.length) {
+        limitationsBox.appendChild(h('li', { class: 'list-empty', text: '未上报额外边界限制。' }));
+        return;
+      }
+      entries.forEach(function (code) {
+        var key = escText(code);
+        var label = EVIDENCE_LIMITATION_LABELS[key] || key;
+        limitationsBox.appendChild(h('li', { class: 'row-hint evidence-limitation-item', text: label + ' (' + key + ')' }));
+      });
+    }
+
+    function applySnapshot(payload) {
+      if (!payload || payload.ok !== true) {
+        sourceBadge.textContent = '来源模式：不可用';
+        activeValue.textContent = '—';
+        waitingValue.textContent = '—';
+        unknownValue.textContent = '—';
+        paintVerification(false, false);
+        paintOutcomeSummary(null);
+        paintInvocations([]);
+        paintLimitations(['cursor_existence_is_not_independent_verification', 'no_cross_process_replay_enabled']);
+        statusEl.dataset.tone = 'warn';
+        statusEl.textContent = '证据端点未返回有效快照。';
+        return;
+      }
+      var mode = payload.source_mode === 'detached' ? 'detached' : (payload.source_mode === 'standard' ? 'standard' : 'unknown');
+      sourceBadge.textContent = '来源模式：' + mode;
+      activeValue.textContent = String(safeEvidenceCount(payload.active_run_count));
+      waitingValue.textContent = String(safeEvidenceCount(payload.waiting_approval_count));
+      unknownValue.textContent = String(safeEvidenceCount(payload.unresolved_unknown_count));
+      paintVerification(payload.receipt_cursor_present, payload.verified_independently);
+      paintOutcomeSummary(payload.outcome_summary);
+      paintInvocations(payload.recent_invocations);
+      paintLimitations(payload.limitations);
+      statusEl.dataset.tone = 'ok';
+      statusEl.textContent = payload.session_id
+        ? ('已读取会话 ' + escText(payload.session_id) + ' 的只读证据')
+        : '已读取全部会话的只读运行证据';
+    }
+
+    async function refresh() {
+      var filter = String(sessionInp.value || '').trim();
+      if (!isSafeEvidenceSessionFilter(filter)) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '会话 ID 格式无效（禁止路径分隔符或 ..）';
+        return;
+      }
+      if (activeRequest && activeRequest.controller) {
+        activeRequest.controller.abort();
+      }
+      var current = { controller: typeof AbortController === 'function' ? new AbortController() : null };
+      activeRequest = current;
+      refreshBtn.disabled = true;
+      statusEl.dataset.tone = 'running';
+      statusEl.textContent = '正在读取运行证据…';
+      var path = filter ? ('/api/evidence?sessionId=' + encodeURIComponent(filter)) : '/api/evidence';
+      try {
+        var payload = await api(path, { method: 'GET', timeout: 9000, controller: current.controller });
+        if (activeRequest !== current) return;
+        loaded = true;
+        applySnapshot(payload);
+      } catch (err) {
+        if (activeRequest !== current) return;
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '读取证据失败：' + errorText(err);
+      } finally {
+        if (activeRequest === current) {
+          activeRequest = null;
+          refreshBtn.disabled = false;
+        }
+      }
+    }
+
+    function dispose() {
+      if (activeRequest && activeRequest.controller) {
+        activeRequest.controller.abort();
+      }
+      activeRequest = null;
+    }
+
+    refreshBtn.addEventListener('click', refresh);
+    sessionInp.addEventListener('keydown', function (e) {
+      if (e && e.key === 'Enter') {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        refresh();
+      }
+    });
+
+    panel.appendChild(h('div', { class: 'task-workbench-head evidence-head' }, [
+      h('div', { class: 'task-workbench-heading' }, [
+        h('span', { class: 'task-eyebrow', text: 'RUNTIME EVIDENCE' }),
+        h('h2', { class: 'task-workbench-title', text: '运行与验证证据（只读）' }),
+        h('p', { class: 'task-workbench-description', text: '汇总检查点、回执与结果核验计数，不含提示词、参数、输出正文或密钥。' })
+      ]),
+      h('div', { class: 'banner-actions' }, [sourceBadge, refreshBtn])
+    ]));
+    panel.appendChild(h('div', { class: 'field evidence-filter' }, [sessionInp]));
+    panel.appendChild(verificationBanner);
+    panel.appendChild(metrics);
+    panel.appendChild(h('h3', { class: 'group-title', text: '结果阶段分布' }));
+    panel.appendChild(summaryBox);
+    panel.appendChild(h('h3', { class: 'group-title', text: '最近调用（已脱敏，最多 20 条）' }));
+    panel.appendChild(invocationsBox);
+    panel.appendChild(h('h3', { class: 'group-title', text: '未验证边界与限制' }));
+    panel.appendChild(limitationsBox);
+    panel.appendChild(statusEl);
+
+    paintVerification(false, false);
+    paintOutcomeSummary(null);
+    paintInvocations([]);
+    paintLimitations(['cursor_existence_is_not_independent_verification', 'no_cross_process_replay_enabled']);
+
+    return {
+      element: panel,
+      refresh: refresh,
+      dispose: dispose,
+      get loaded() { return loaded; }
+    };
   }
 
   /* ---------------- 本机桥（临时终端） ---------------- */

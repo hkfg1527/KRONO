@@ -179,6 +179,11 @@ interface ConsoleScriptsPort {
     fun run(id: String, args: Map<String, Any?>): Map<String, Any?>
 }
 
+/** 只读运行证据聚合端口：纯接口，避免控制台 API 直接依赖 Android Context 或持久化细节。 */
+interface ConsoleEvidencePort {
+    fun snapshot(sessionId: String? = null): Map<String, Any?>
+}
+
 /**
  * Bounded LRU idempotency cache for control writes.
  *
@@ -410,6 +415,7 @@ class ConsoleApi(
     private val reminders: ConsoleReminderPort? = null,
     private val review: ConsoleModelReviewPort? = null,
     private val scripts: ConsoleScriptsPort? = null,
+    private val evidence: ConsoleEvidencePort? = null,
 ) {
     private val idempotency = ConsoleIdempotencyCache()
 
@@ -487,6 +493,9 @@ class ConsoleApi(
 
                 path == "/api/scripts/run" ->
                     if (method == "POST") runScript(request) else errorJson(405, "method_not_allowed")
+
+                path == "/api/evidence" ->
+                    if (method == "GET") evidenceSnapshot(request) else errorJson(405, "method_not_allowed")
 
                 path == "/api/settings" ->
                     if (method == "POST") updateSettings(request) else errorJson(405, "method_not_allowed")
@@ -1356,6 +1365,116 @@ class ConsoleApi(
         else -> value
     }
 
+    private fun evidenceSnapshot(request: ConsoleRequest): ConsoleResponse {
+        if (!isAllowedControlOrigin(request)) return errorJson(403, "forbidden_origin")
+        val rawSessionId = request.queryParam("sessionId")
+        val sessionId = if (rawSessionId == null) {
+            null
+        } else {
+            val trimmed = rawSessionId.trim()
+            if (!isValidEvidenceSessionId(trimmed)) return errorJson(400, "bad_value", "sessionId")
+            trimmed
+        }
+        val port = evidence ?: return errorJson(503, "evidence_unavailable")
+        val raw = port.snapshot(sessionId)
+        if (raw["ok"] == false) {
+            val code = sanitizeErrorCode(raw["error"] as? String, fallback = "evidence_unavailable")
+            val status = when (code) {
+                "evidence_unavailable", "runtime_unavailable", "storage_unavailable", "unavailable" -> 503
+                "session_not_found", "not_found" -> 404
+                "bad_value", "bad_type" -> 400
+                else -> 409
+            }
+            return errorJson(status, code)
+        }
+        val sourceMode = (raw["source_mode"] as? String)
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+            ?.takeIf { it in EVIDENCE_SOURCE_MODES }
+            ?: "standard"
+        val receiptCursorPresent = raw["receipt_cursor_present"] == true
+        // No independent external verifier is wired into Console today; cursor existence must
+        // never be surfaced as independent verification even if an upstream map says true.
+        val verifiedIndependently = false
+        val rawSummary = raw["outcome_summary"] as? Map<*, *>
+        val outcomeSummary = LinkedHashMap<String, Any?>(EVIDENCE_SUMMARY_KEYS.size)
+        for (key in EVIDENCE_SUMMARY_KEYS) {
+            outcomeSummary[key] = nonNegativeEvidenceCount(rawSummary?.get(key))
+        }
+        val recentInvocations = (raw["recent_invocations"] as? List<*>).orEmpty()
+            .asSequence()
+            .mapNotNull(::sanitizeEvidenceInvocation)
+            .take(MAX_EVIDENCE_INVOCATIONS)
+            .toList()
+        val limitations = LinkedHashSet<String>()
+        for (entry in (raw["limitations"] as? List<*>).orEmpty()) {
+            val code = (entry as? String)?.trim()?.lowercase(Locale.ROOT) ?: continue
+            if (EVIDENCE_LIMITATION_PATTERN.matches(code) && limitations.size < MAX_EVIDENCE_LIMITATIONS) {
+                limitations += code
+            }
+        }
+        // Always include core honesty boundaries even if a custom port omitted them.
+        if (limitations.size < MAX_EVIDENCE_LIMITATIONS) {
+            limitations += "cursor_existence_is_not_independent_verification"
+        }
+        if (limitations.size < MAX_EVIDENCE_LIMITATIONS) {
+            limitations += "no_cross_process_replay_enabled"
+        }
+        val resolvedSessionId = sessionId ?: (raw["session_id"] as? String)
+            ?.trim()
+            ?.takeIf(::isValidEvidenceSessionId)
+        return jsonResponse(
+            200,
+            linkedMapOf<String, Any?>(
+                "ok" to true,
+                "session_id" to resolvedSessionId,
+                "source_mode" to sourceMode,
+                "receipt_cursor_present" to receiptCursorPresent,
+                "verified_independently" to verifiedIndependently,
+                "active_run_count" to nonNegativeEvidenceCount(raw["active_run_count"]),
+                "waiting_approval_count" to nonNegativeEvidenceCount(raw["waiting_approval_count"]),
+                "unresolved_unknown_count" to nonNegativeEvidenceCount(raw["unresolved_unknown_count"]),
+                "outcome_summary" to outcomeSummary,
+                "recent_invocations" to recentInvocations,
+                "limitations" to limitations.toList(),
+            ),
+        )
+    }
+
+    private fun isValidEvidenceSessionId(raw: String): Boolean {
+        if (raw.isEmpty() || raw.length > MAX_TASK_ID_CHARS) return false
+        if (raw == "." || raw.contains("..") || raw.contains('/') || raw.contains('\\')) return false
+        return EVIDENCE_SESSION_ID_PATTERN.matches(raw)
+    }
+
+    private fun nonNegativeEvidenceCount(value: Any?): Int {
+        val parsed = (value as? Number)?.let(::parseExactLong) ?: return 0
+        return parsed.coerceIn(0L, MAX_EVIDENCE_COUNT.toLong()).toInt()
+    }
+
+    private fun sanitizeEvidenceInvocation(raw: Any?): Map<String, Any?>? {
+        val map = raw as? Map<*, *> ?: return null
+        val toolName = (map["tool_name"] as? String)?.let(::sanitizeToolName)?.takeIf(String::isNotEmpty)
+            ?: return null
+        val stage = (map["stage"] as? String)?.trim()?.lowercase(Locale.ROOT)
+            ?.takeIf { it in EVIDENCE_OUTCOME_STAGES }
+            ?: "unknown"
+        val verified = map["verified"] == true
+        val reason = (map["reason"] as? String)?.trim()?.lowercase(Locale.ROOT)
+            ?.takeIf { it in SAFE_EVIDENCE_REASONS }
+            ?: "unclassified"
+        val status = (map["status"] as? String)?.trim()?.lowercase(Locale.ROOT)
+            ?.takeIf { it in SAFE_EVIDENCE_STATUSES }
+            ?: stage
+        return linkedMapOf<String, Any?>(
+            "tool_name" to toolName,
+            "stage" to stage,
+            "verified" to verified,
+            "reason" to reason,
+            "status" to status,
+        )
+    }
+
     private fun listMemory(): ConsoleResponse {
         val port = memory ?: return errorJson(503, "memory_unavailable")
         val entries = port.list().map { it.toJsonMap() }
@@ -1884,6 +2003,50 @@ class ConsoleApi(
         private const val MAX_LOOP_PHASE_CHARS = 32
         private const val MAX_ACTIVE_TOOL_NAMES = 4
 
+        const val MAX_EVIDENCE_INVOCATIONS = 20
+        private const val MAX_EVIDENCE_LIMITATIONS = 12
+        private const val MAX_EVIDENCE_COUNT = 1_000_000
+        private val EVIDENCE_SESSION_ID_PATTERN = Regex("^[A-Za-z0-9_.:-]{1,64}$")
+        private val EVIDENCE_LIMITATION_PATTERN = Regex("^[a-z0-9_]{1,64}$")
+        private val EVIDENCE_SOURCE_MODES = setOf("standard", "detached")
+        private val EVIDENCE_OUTCOME_STAGES = setOf(
+            "requested", "opened", "accepted", "succeeded", "failed", "unsupported", "unknown",
+        )
+        private val EVIDENCE_SUMMARY_KEYS = listOf(
+            "requested", "opened", "accepted", "succeeded", "failed", "unsupported", "unknown",
+            "total_count", "verified_count", "unverified_count",
+        )
+        private val SAFE_EVIDENCE_STATUSES = setOf(
+            "requested", "opened", "accepted", "succeeded", "failed", "unsupported", "unknown",
+            "reported_ok", "declined", "not_run", "needs_user_confirmation", "unresolved", "tool_error",
+        )
+        private val SAFE_EVIDENCE_REASONS = setOf(
+            "empty_output", "binary_or_invalid_output", "truncated_preview", "invalid_json",
+            "unknown_outcome", "unsupported", "wifi_only", "http_error", "timed_out", "timeout",
+            "unsafe_url", "missed", "missed_no_permission", "needs_user_confirmation",
+            "calendar_opened_without_date", "requested", "opened", "accepted", "partial_output",
+            "running", "not_run", "time_only_weather_unavailable", "reconciliation_required",
+            "reminder_status_ok", "unverified_receipt", "notification_permission_denied",
+            "reminder_cancelled", "reminder_paused", "delivery_not_guaranteed", "reminder_fired",
+            "reminder_unscheduled", "reminder_paused_state", "reminder_inexact",
+            "reminder_exact_scheduled", "reminder_unverified", "reminder_list_ok", "reminder_ok",
+            "missing_status", "unrecognized_status", "explicitly_verified", "unverified_ui_launch",
+            "ui_launch_unverified", "intent_dispatched_unverified", "unverified_request",
+            "interrupted", "output_truncated", "job_completed", "job_state_unknown",
+            "invalid_ok_field", "ok_false", "missing_exit_code", "invalid_exit_code",
+            "non_zero_exit", "exit_zero", "status_success", "clipboard_written",
+            "clipboard_not_copied", "clipboard_unverified", "no_results", "empty_snippet",
+            "source_truncated", "local_search_fallback", "web_ok", "queued", "enqueued",
+            "pending", "notifications_not_ready", "delivered", "fired", "posted", "sent",
+            "notification_unverified", "tool_result_unknown", "tool_audit_unavailable",
+            "alarm_app_unavailable", "timer_app_unavailable", "calendar_app_unavailable",
+            "hosted_search_unavailable", "ui_unavailable", "root_unavailable",
+            "privilege_unavailable", "clipboard_unavailable", "memory_unavailable",
+            "storage_unavailable", "mcp_disabled", "error", "failed", "rejected", "declined",
+            "killed", "stopped", "cancelled", "canceled", "missing_receipt", "receipt_failed",
+            "receipt_declined", "receipt_not_run", "receipt_reported_ok_unverified",
+            "unresolved_invocation", "unclassified",
+        )
         private val TASK_STATUSES = setOf(
             "IDLE", "RUNNING", "WAITING_APPROVAL", "COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED",
             // Forward-compatible terminal/evidence states emitted by newer runtimes. Keeping
