@@ -1437,6 +1437,7 @@ private fun HistorySearchBar(
     onQueryChange: (String) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val hasInput = query.isNotEmpty()
     val clearDescription = stringResource(R.string.ui_history_search_clear)
     val shape = RoundedCornerShape(Wear.Radius.Card)
     Row(
@@ -1449,8 +1450,7 @@ private fun HistorySearchBar(
                 width = if (focused) 1.5.dp else 1.dp,
                 color = if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                 shape = shape,
-            )
-            .padding(start = Wear.Space.Md, end = if (query.isNotBlank()) Wear.Space.Xs else Wear.Space.Md),
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicTextField(
@@ -1458,7 +1458,6 @@ private fun HistorySearchBar(
             onValueChange = onQueryChange,
             modifier = Modifier
                 .weight(1f)
-                .padding(vertical = Wear.Space.Sm)
                 .onFocusChanged { focused = it.isFocused },
             singleLine = true,
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -1466,7 +1465,11 @@ private fun HistorySearchBar(
                 color = MaterialTheme.colorScheme.onSurface,
             ),
             decorationBox = { field ->
-                Box(contentAlignment = Alignment.CenterStart) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = Wear.Size.Touch)
+                        .padding(start = Wear.Space.Md, end = if (hasInput) Wear.Space.Xs else Wear.Space.Md),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
                     if (query.isEmpty()) {
                         Text(
                             text = stringResource(R.string.ui_history_search_title),
@@ -1480,12 +1483,11 @@ private fun HistorySearchBar(
                 }
             },
         )
-        if (query.isNotBlank()) {
-            Spacer(Modifier.width(Wear.Space.Xs))
+        if (hasInput) {
             IconButton(
                 onClick = { onQueryChange("") },
                 modifier = Modifier
-                    .size(Wear.Size.ChipHeight)
+                    .size(Wear.Size.Touch)
                     .semantics {
                         role = Role.Button
                         contentDescription = clearDescription

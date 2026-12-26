@@ -16,6 +16,7 @@ import com.example.myapplication.agent.AgentPreferences
 import com.example.myapplication.agent.ChatSession
 import com.example.myapplication.agent.runtime.AgentRuntimeSnapshot
 import com.example.myapplication.agent.runtime.RuntimeReplyTimeout
+import com.example.myapplication.agent.runtime.RuntimeResultUnknown
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -138,6 +139,37 @@ class A07TimeoutRecoveryCallerRedTest {
         }
     }
 
+    @Test
+    fun disconnectAfterDispatchQueriesOriginalReceiptOnNewLinkWithoutReplaying() = runBlocking {
+        for (terminal in listOf(true, false)) {
+            val worker = FakeWorker(app, Bundle().apply {
+                if (terminal) {
+                    putBoolean("ok", true)
+                    putString("receiptOutcome", "ok")
+                    putString("operation", "start")
+                } else putBoolean("pending", true)
+            })
+            val context = BindingContext(app, worker)
+            worker.afterDispatch = { context.disconnect() }
+            val client = RuntimeWorkerClient(context, { AgentDisplayPreferences() }, AgentPreferences(app),
+                { emptyList() }, {}, { 0 }, {}, {})
+            try {
+                awaitReady(client)
+                val result = runCatching {
+                    withContext(Dispatchers.IO) { client.startTask("session_default", "run once") }
+                }
+                assertEquals("one dispatch even after reconnect", 1, worker.requests.size)
+                assertEquals("read the durable receipt on reconnect", 1, worker.queries.size)
+                assertEquals(worker.requests.single().sequence, worker.queries.single().sequence)
+                assertEquals(worker.requests.single().requestId, worker.queries.single().requestId)
+                if (terminal) assertTrue(result.getOrThrow())
+                else assertTrue(result.exceptionOrNull() is RuntimeResultUnknown)
+            } finally {
+                client.revoke()
+            }
+        }
+    }
+
     private suspend fun awaitReady(client: RuntimeWorkerClient) {
         withTimeout(3_000L) {
             while (!client.acceptsCalls) delay(20L)
@@ -145,6 +177,10 @@ class A07TimeoutRecoveryCallerRedTest {
     }
 
     private class BindingContext(base: Context, private val worker: IBinder) : ContextWrapper(base) {
+        private lateinit var active: ServiceConnection
+
+        fun disconnect() = active.onServiceDisconnected(ComponentName(this, RuntimeWorkerService::class.java))
+
         override fun bindService(
             service: Intent,
             flags: Int,
@@ -152,6 +188,7 @@ class A07TimeoutRecoveryCallerRedTest {
             connection: ServiceConnection,
         ): Boolean {
             executor.execute {
+                active = connection
                 connection.onServiceConnected(
                     ComponentName(this, RuntimeWorkerService::class.java),
                     worker,
@@ -180,6 +217,7 @@ class A07TimeoutRecoveryCallerRedTest {
         private var events: IRuntimeEvents? = null
         val requests = mutableListOf<Request>()
         val queries = mutableListOf<Query>()
+        var afterDispatch: (() -> Unit)? = null
 
         override fun connect(minVersion: Int, maxVersion: Int, events: IRuntimeEvents): Bundle {
             this.events = events
@@ -217,6 +255,7 @@ class A07TimeoutRecoveryCallerRedTest {
         ) {
             payload?.close()
             requests += Request(sequence, requestId)
+            afterDispatch?.let { it(); return }
             if (!timeoutBySilence) {
                 events?.onCommandResult(this.lease.token, sequence, Bundle().apply {
                     putBoolean("timedOut", true)

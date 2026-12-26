@@ -15,7 +15,7 @@ internal class RuntimeNotSent : IllegalStateException("Worker not ready; nothing
 internal class RuntimeQueueBusy : IllegalStateException("Worker queue is full; action not replayed")
 internal class RuntimeReplyTimeout(val requestId: String? = null) :
     IllegalStateException("Worker reply timed out; action not replayed")
-internal class RuntimeResultUnknown(cause: Throwable? = null) :
+internal class RuntimeResultUnknown(cause: Throwable? = null, val requestId: String? = null) :
     IllegalStateException("Worker may have accepted the action; result not confirmed", cause)
 
 /** UI intent order, bounded backlog, and single admission for duplicate presses. */

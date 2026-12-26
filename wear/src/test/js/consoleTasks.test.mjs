@@ -478,13 +478,24 @@ test('snapshot sequence never echoes untrusted recovery codes or tool arguments'
 
 async function openBoardWithTransport(t, { snapshot, sseHandler, token = '2468' }) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const content = new Element();
+  // The route is built off-DOM. Only appending the wrapper to #content connects it.
+  class BoardElement extends Element {
+    constructor() {
+      super();
+      Object.defineProperty(this, 'isConnected', { get: () => this === content || !!this.parent?.isConnected });
+    }
+    appendChild(child) {
+      child.parent = this;
+      super.appendChild(child);
+    }
+  }
+  const content = new BoardElement();
   const window = Object.assign(new EventTarget(), { scrollTo() {} });
   const location = { hash: '#/tasks', search: token ? '?t=' + token : '' };
   const document = Object.assign(new EventTarget(), {
     hidden: false,
     documentElement: new Element(),
-    createElement: tag => Object.assign(new Element(), { tagName: String(tag).toUpperCase() }),
+    createElement: tag => Object.assign(new BoardElement(), { tagName: String(tag).toUpperCase() }),
     getElementById: id => id === 'content' ? content : new Element(),
   });
   const calls = [];
@@ -628,6 +639,56 @@ test('SSE stream sends token in header, renders live updates, aborts on hide, an
 
   await page.hide(true);
   assert.equal(streamSignal.aborted, true);
+});
+
+test('idle streams resume on show and reconnect after silence or EOF using only reads', async t => {
+  let stream;
+  const page = await openBoardWithTransport(t, {
+    snapshot: active,
+    sseHandler() {
+      return { ok: true, body: new ReadableStream({ start(controller) {
+        stream = controller;
+        stream.enqueue(new TextEncoder().encode('event: tasks\ndata: {"total":0,"tasks":[]}\n\n'));
+      } }) };
+    }
+  });
+  const streams = () => page.calls.filter(call => call.path === '/api/tasks/stream');
+  await page.hide(true);
+  assert.ok(streams()[0].signal.aborted);
+  await page.hide(false);
+  assert.equal(streams().length, 2);
+  await page.tick(15000);
+  stream.enqueue(new TextEncoder().encode(': ping\n\n'));
+  await page.tick(0);
+  await page.tick(24000);
+  assert.equal(streams()[1].signal.aborted, false);
+  await page.tick(12000);
+  assert.ok(streams()[1].signal.aborted);
+  assert.equal(streams().length, 3);
+  stream.close();
+  await page.tick(0);
+  assert.match(page.content.find('task-workbench-note').textContent, /重连/);
+  await page.tick(15000);
+  assert.equal(streams().length, 4);
+  assert.ok(page.calls.every(call => call.method === 'GET'));
+
+  // A delayed snapshot must not take the UI back to the pre-event status.
+  let complete;
+  page.snapshot = new Promise(resolve => { complete = resolve; });
+  const read = page.content.find('task-refresh').click();
+  stream.enqueue(new TextEncoder().encode('event: tasks\ndata: {"total":1,"tasks":[{"waitingApproval":true}]}\n\n'));
+  await page.tick(0);
+  complete(active);
+  await read;
+  assert.equal(page.content.find('task-status').dataset.tone, 'approval');
+  const toggle = page.content.find('task-auto-refresh');
+  toggle.checked = false;
+  toggle.change();
+  assert.ok(streams()[3].signal.aborted);
+  assert.match(page.content.find('task-workbench-note').textContent, /暂停/);
+  await page.hide(true);
+  await page.tick(60000);
+  assert.equal(streams().length, 4);
 });
 
 async function openBoardWithBridge(t) {

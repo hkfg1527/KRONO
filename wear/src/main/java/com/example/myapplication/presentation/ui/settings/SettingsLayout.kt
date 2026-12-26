@@ -66,6 +66,7 @@ import com.example.myapplication.presentation.ui.scroll.SilkyMotion
 import com.example.myapplication.presentation.ui.scroll.SilkyMotions
 import com.example.myapplication.presentation.ui.scroll.rememberSilkyMotion
 import com.example.myapplication.presentation.ui.scroll.silkyRotary
+import com.example.myapplication.presentation.ui.scroll.rememberRowEntry
 import com.example.myapplication.presentation.ui.scroll.silkyRow
 
 /**
@@ -282,16 +283,18 @@ fun SettingsRowFrame(
     onScaleSampled: ((scale: Float, normDist: Float) -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .silkyRow(index, motion, playEnter = playEnter)
-    ) {
-        if (fit) {
-            CircleFit(minScale = motion.edgeScaleMin, onScaleSampled = onScaleSampled, connected = connected) { content() }
-        } else {
-            content()
-        }
+    if (fit) {
+        CircleFit(
+            modifier = Modifier.fillMaxWidth(),
+            minScale = motion.edgeScaleMin,
+            onScaleSampled = onScaleSampled,
+            connected = connected,
+            rowMotion = motion,
+            entry = rememberRowEntry(index, motion, playEnter),
+            content = content,
+        )
+    } else {
+        Box(Modifier.fillMaxWidth().silkyRow(index, motion, playEnter)) { content() }
     }
 }
 
@@ -353,8 +356,9 @@ fun SettingsNavRow(
             .fillMaxWidth()
             .heightIn(min = minHeightOverride ?: maxOf(type.rowMinHeight, SettingsLayout.RowMinHeight)),
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val valueMaxWidth = maxWidth * 0.45f
+        // Only side-by-side values need the available width. The settings
+        // list and stacked rows can compose without a nested subcomposition.
+        val row: @Composable (Dp) -> Unit = { valueMaxWidth ->
             Row(
                 modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.contentHeight(type, minHeightOverride)),
                 verticalAlignment = Alignment.CenterVertically,
@@ -407,6 +411,11 @@ fun SettingsNavRow(
                     )
                 }
             }
+        }
+        if (trailing == null && !valueBelow && value.isNotEmpty()) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) { row(maxWidth * 0.45f) }
+        } else {
+            row(Dp.Unspecified)
         }
     }
 }

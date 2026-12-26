@@ -2238,12 +2238,15 @@
     var timer = 0;
     var request = null;
     var streamController = null;
+    var streamDeadline = 0;
+    var streamRevision = 0;
     var sseUnsupported = false;
     var controlBusy = false;
     var reqSeq = 0;
     var board = h('section', { class: 'task-workbench', 'aria-label': '任务工作台', 'aria-busy': 'false' });
     var toggle = h('input', { type: 'checkbox', role: 'switch', class: 'task-auto-refresh', 'aria-label': '自动刷新任务' });
     toggle.checked = taskAutoRefresh;
+    var syncLabel = h('span');
     var totalValue = h('strong', { class: 'task-metric-value', text: '—' });
     var runningValue = h('strong', { class: 'task-metric-value', text: '—' });
     var approvalValue = h('strong', { class: 'task-metric-value', text: '—' });
@@ -2478,9 +2481,15 @@
 
     function schedule() {
       clearTimeout(timer);
-      if (taskAutoRefresh && active && !failed && !request && !streamController && !document.hidden && board.isConnected) {
+      if (taskAutoRefresh && (active || !sseUnsupported) && !failed && !request && !streamController && !document.hidden && board.isConnected) {
         timer = setTimeout(refresh, TASK_REFRESH_MS);
       }
+    }
+
+    function paintSyncLabel() {
+      syncLabel.textContent = !taskAutoRefresh ? '自动同步已暂停'
+        : sseUnsupported ? '运行或待审批时每 ' + (TASK_REFRESH_MS / 1000) + ' 秒刷新'
+        : '实时同步任务，断流后自动重连';
     }
 
     function finish() {
@@ -2491,10 +2500,30 @@
     }
 
     function stopStream() {
+      clearTimeout(streamDeadline);
       if (!streamController) return;
       var current = streamController;
       streamController = null;
       current.abort();
+    }
+
+    function recoverStream(controller, timedOut) {
+      if (streamController !== controller) return;
+      stopStream();
+      if (!taskAutoRefresh || failed || document.hidden || !board.isConnected) return;
+      if (!loaded || timedOut) {
+        summary.textContent = '实时连接中断，正在重新读取任务快照…';
+        refresh();
+      } else {
+        summary.textContent = '实时连接中断，仍显示上次快照。' + (TASK_REFRESH_MS / 1000) + ' 秒后重连。';
+        schedule();
+      }
+    }
+
+    function watchStream(controller, timeoutMs) {
+      // The watch sends ": ping" every 15s, including when no tasks are active.
+      clearTimeout(streamDeadline);
+      streamDeadline = setTimeout(function () { recoverStream(controller, true); }, timeoutMs);
     }
 
     function stop() {
@@ -2512,14 +2541,9 @@
     }
 
     function resumeUpdates() {
-      if (failed || document.hidden || !board.isConnected) return;
-      if (!loaded) {
-        if (!sseUnsupported && taskAutoRefresh) startStream();
-        else refresh();
-      } else if (taskAutoRefresh && active) {
-        if (!sseUnsupported) startStream();
-        else refresh();
-      }
+      if (failed || request || document.hidden || !board.isConnected) return;
+      if (taskAutoRefresh && !sseUnsupported) startStream();
+      else if (!loaded || (taskAutoRefresh && active)) refresh();
     }
 
     function onVisibility() {
@@ -2562,11 +2586,14 @@
       var controller = typeof AbortController === 'function' ? new AbortController() : null;
       if (!controller) {
         sseUnsupported = true;
+        paintSyncLabel();
         if (!loaded) refresh();
         else schedule();
         return;
       }
       streamController = controller;
+      if (loaded) summary.textContent = '正在连接实时更新，仍显示上次快照。';
+      watchStream(controller, 9000);
       var headers = { Accept: 'text/event-stream' };
       if (state.token) headers['X-Console-Token'] = state.token;
       var res;
@@ -2579,30 +2606,30 @@
           signal: controller.signal
         });
       } catch (err) {
-        if (streamController !== controller) return;
-        streamController = null;
-        if (!controller.signal.aborted && !document.hidden && board.isConnected) {
-          if (!loaded) refresh();
-          else schedule();
-        }
+        recoverStream(controller);
         return;
       }
       if (streamController !== controller) return;
       if (!res || !res.ok || !res.body || typeof res.body.getReader !== 'function') {
-        streamController = null;
-        if (res && res.status === 401) {
+        if (res && (res.status === 401 || res.status === 403)) {
+          stop();
+          failed = true;
+          if (res.status === 403) {
+            paintSummary(null, ApiError('forbidden', '请求来源被拒绝', { status: 403 }));
+            return;
+          }
           state.tokenStatus = 'invalid';
           paintTopbar();
           setAuthBanner();
-          failed = true;
           paintSummary(null, ApiError('unauthorized', '访问码无效或缺失', { status: 401 }));
           return;
         }
-        if (!res || !res.body || typeof res.body.getReader !== 'function') {
+        if (res && (res.status === 404 || res.status === 405 || (res.ok && (!res.body || typeof res.body.getReader !== 'function')))) {
+          stopStream();
           sseUnsupported = true;
-        }
-        if (!loaded) refresh();
-        else schedule();
+          paintSyncLabel();
+          refresh();
+        } else recoverStream(controller);
         return;
       }
       clearTimeout(timer);
@@ -2615,6 +2642,7 @@
           if (streamController !== controller || controller.signal.aborted) break;
           if (!next || next.done) break;
           if (next.value) {
+            watchStream(controller, 35000);
             var text = decoder
               ? decoder.decode(next.value, { stream: true })
               : (typeof next.value === 'string' ? next.value : '');
@@ -2623,7 +2651,10 @@
               if (eventName !== 'tasks' && eventName !== 'message') return;
               var parsed = null;
               try { parsed = JSON.parse(dataText); } catch (e) { parsed = null; }
-              if (parsed) applyPayload(parsed);
+              if (parsed) {
+                applyPayload(parsed);
+                streamRevision++;
+              }
             });
           }
         }
@@ -2633,13 +2664,7 @@
         if (typeof reader.releaseLock === 'function') {
           try { reader.releaseLock(); } catch (e) { /* ignore */ }
         }
-        if (streamController === controller) {
-          streamController = null;
-          if (!controller.signal.aborted && !document.hidden && board.isConnected && !failed) {
-            if (!loaded) refresh();
-            else schedule();
-          }
-        }
+        recoverStream(controller);
       }
     }
 
@@ -2647,6 +2672,7 @@
       if (request || document.hidden) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return offline();
       clearTimeout(timer);
+      var revision = streamRevision;
       var current = { controller: typeof AbortController === 'function' ? new AbortController() : null };
       request = current;
       board.setAttribute('aria-busy', 'true');
@@ -2654,11 +2680,13 @@
       refreshButton.classList.add('is-loading');
       try {
         var payload = await api('/api/tasks', { timeout: 9000, controller: current.controller });
-        if (request !== current || !board.isConnected) return;
+        if (request !== current || !board.isConnected || revision !== streamRevision) return;
         applyPayload(payload);
         if (taskAutoRefresh && !sseUnsupported && !streamController) startStream();
       } catch (err) {
         if (request !== current || !board.isConnected) return;
+        if (err.kind === 'unauthorized' || err.kind === 'forbidden') stopStream();
+        else if (revision !== streamRevision) return;
         failed = true;
         paintSummary(null, err);
         if (!loaded) paintList();
@@ -2672,8 +2700,17 @@
 
     toggle.addEventListener('change', function () {
       taskAutoRefresh = toggle.checked;
-      if (!taskAutoRefresh) stopStream();
-      else if (!failed && !sseUnsupported) startStream();
+      paintSyncLabel();
+      if (!taskAutoRefresh) {
+        stopStream();
+        if (!failed && !request) summary.textContent = loaded ? '已暂停更新，仍显示上次快照。' : '已暂停更新，可手动刷新。';
+      } else if (!failed && !sseUnsupported) {
+        if (!loaded) summary.textContent = '正在读取任务快照…';
+        startStream();
+      } else if (!failed && !request) {
+        if (!loaded) refresh();
+        else summary.textContent = active ? '已恢复定时刷新。' : '暂无运行中或待审批的任务，可手动刷新。';
+      }
       schedule();
     });
     document.addEventListener('visibilitychange', onVisibility);
@@ -2707,18 +2744,17 @@
         h('span', { class: 'switch' }, [
           toggle, h('span', { class: 'switch-track' }, [h('span', { class: 'switch-knob' })])
         ]),
-        h('span', { text: '有任务运行或待审批时，每 ' + (TASK_REFRESH_MS / 1000) + ' 秒自动刷新' })
+        syncLabel
       ]),
       updatedAt
     ]));
     board.appendChild(summary);
     board.appendChild(list);
     board.appendChild(renderBridgeCard());
+    paintSyncLabel();
     paintList();
-    if (!document.hidden) {
-      if (taskAutoRefresh && !sseUnsupported) startStream();
-      else refresh();
-    }
+    // renderPage attaches the completed wrapper after this function returns.
+    Promise.resolve().then(resumeUpdates);
     return board;
   }
 

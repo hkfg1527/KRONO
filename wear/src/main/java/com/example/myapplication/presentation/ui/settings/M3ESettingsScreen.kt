@@ -63,6 +63,11 @@ internal sealed interface M3ERoute {
     data class ModelNumber(val key: SettingsKey, val parentKey: SettingsKey) : M3ERoute
 }
 
+private class SectionScale {
+    var scale = 1f
+    var distance = 0f
+}
+
 internal fun initialRouteFor(initialSection: SettingsSectionId?): M3ERoute =
     if (initialSection == null) M3ERoute.Sections else M3ERoute.Section(initialSection)
 
@@ -102,7 +107,7 @@ fun M3ESettingsScreen(
     val sectionScrollStates = remember { mutableMapOf<SettingsSectionId, TransformingLazyColumnState>() }
     val sectionCoordinates = remember { mutableMapOf<SettingsSectionId, LayoutCoordinates>() }
     val sectionOrigins = remember { mutableMapOf<SettingsSectionId, PillMorphOrigin>() }
-    val sectionScaleMetrics = remember { mutableMapOf<SettingsSectionId, Pair<Float, Float>>() }
+    val sectionScaleMetrics = remember { mutableMapOf<SettingsSectionId, SectionScale>() }
     var hasVisitedSections by remember { mutableStateOf(false) }
     val pullProgress = remember { mutableFloatStateOf(0f) }
     var pillOrigin by remember { mutableStateOf<PillMorphOrigin?>(null) }
@@ -123,7 +128,7 @@ fun M3ESettingsScreen(
                     center.x + width / 2f, center.y + height / 2f,
                 ),
                 visualScale = scale,
-                startEdgeAlpha = SilkyMotions.edgeAlpha(sectionScaleMetrics[sectionId]?.second ?: 0f, SilkyMotions.M3e),
+                startEdgeAlpha = SilkyMotions.edgeAlpha(sectionScaleMetrics[sectionId]?.distance ?: 0f, SilkyMotions.M3e),
             )
         } else {
             pillOrigin?.takeIf { it.sectionId == sectionId } ?: cached
@@ -549,7 +554,7 @@ private fun M3ESectionsPage(
     state: TransformingLazyColumnState,
     sectionCoordinates: MutableMap<SettingsSectionId, LayoutCoordinates>,
     sectionOrigins: MutableMap<SettingsSectionId, PillMorphOrigin>,
-    sectionScaleMetrics: MutableMap<SettingsSectionId, Pair<Float, Float>>,
+    sectionScaleMetrics: MutableMap<SettingsSectionId, SectionScale>,
     playEnter: Boolean,
     pullProgress: MutableFloatState,
     pillController: PillMorphController,
@@ -607,6 +612,7 @@ private fun M3ESectionsPage(
                 val surfaceColor = MaterialTheme.colorScheme.surfaceContainer
                 val isSuppressed = pillController.isMorphing && pillController.activeSectionId == section.id
 
+                val metrics = remember(section.id) { sectionScaleMetrics.getOrPut(section.id) { SectionScale() } }
                 // 恢复 CircleFit + CrownFlare 双模曲线，同时实时记录该行的可见缩放与边缘透明度以保 1:1 变形衔接
                 SettingsRowFrame(
                     index = index + 1,
@@ -614,7 +620,8 @@ private fun M3ESectionsPage(
                     fit = true,
                     playEnter = playEnter,
                     onScaleSampled = { scale, normDist ->
-                        sectionScaleMetrics[section.id] = scale to normDist
+                        metrics.scale = scale
+                        metrics.distance = normDist
                     },
                 ) {
                     val snapshotOrigin = PillMorphOrigin(
@@ -631,9 +638,9 @@ private fun M3ESectionsPage(
                         countText = if (showCount) countText else "",
                         titleStartOffsetPx = titleStartOffsetPx,
                         cardCornerRadiusPx = cardCornerRadiusPx,
-                        visualScale = sectionScaleMetrics[section.id]?.first ?: 1f,
+                        visualScale = metrics.scale,
                         startEdgeAlpha = SilkyMotions.edgeAlpha(
-                            sectionScaleMetrics[section.id]?.second ?: 0f,
+                            metrics.distance,
                             motion,
                         ),
                     )
@@ -642,7 +649,7 @@ private fun M3ESectionsPage(
                         title = titleText,
                         value = "",
                         subtitle = subtitleText,
-                        titleMaxLines = type.titleMaxLines,
+                        titleMaxLines = maxOf(2, type.titleMaxLines),
                         titleStyle = cardTitleStyle,
                         containerColor = surfaceColor,
                         leading = {
