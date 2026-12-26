@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#111318">
+<title>KRONO · 浏览器本地文件</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="main" id="pcFilesApp">
+  <header class="topbar">
+    <div class="topbar-in">
+      <a class="btn btn--text btn--sm" href="/">返回控制台</a>
+      <span class="tb-device">浏览器沙盒文件</span>
+      <span class="badge" id="pfModeBadge">检测中…</span>
+    </div>
+  </header>
+
+  <main class="content">
+    <div class="content-in">
+      <section class="card">
+        <div class="row row--block">
+          <div class="row-label">
+            <div class="row-title">公共电脑零落盘模式</div>
+            <div class="row-hint" id="pfModeNote">正在检测浏览器安全上下文与目录授权能力…</div>
+            <div class="row-hint" id="pfAdbHint" hidden></div>
+          </div>
+          <div class="row-control">
+            <button type="button" class="btn btn--filled btn--sm" id="pfAuthBtn" hidden>授权本地目录</button>
+            <button type="button" class="btn btn--tonal btn--sm" id="pfImportBtn">导入文件</button>
+            <input type="file" id="pfImportInput" multiple hidden>
+            <button type="button" class="btn btn--outlined btn--sm" id="pfRefreshBtn">刷新列表</button>
+            <button type="button" class="btn btn--danger btn--sm" id="pfClearBtn">立即清空会话</button>
+          </div>
+        </div>
+        <div class="row">
+          <div class="row-hint" id="pfStatus">就绪（关闭页面自动释放句柄并擦除内存缓冲）</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="row">
+          <label class="row-title" for="pfDirInput">当前相对目录</label>
+          <input class="input input--sm" id="pfDirInput" type="text" placeholder="留空表示根目录" autocomplete="off" spellcheck="false">
+        </div>
+        <div id="pfFileList"></div>
+      </section>
+
+      <section class="card">
+        <div class="row row--block">
+          <div class="field">
+            <label class="row-title" for="pfPathInput">相对文件路径（防穿越校验）</label>
+            <input class="input" id="pfPathInput" type="text" placeholder="例如：notes/draft.md" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="field">
+            <label class="row-title" for="pfEditor">文本内容（上限 512 KB）</label>
+            <textarea class="textarea" id="pfEditor" rows="10" placeholder="输入或打开文本文件…"></textarea>
+          </div>
+          <div class="row-control">
+            <button type="button" class="btn btn--filled btn--sm" id="pfSaveBtn">保存写入</button>
+            <button type="button" class="btn btn--tonal btn--sm" id="pfExportBtn">导出下载</button>
+            <button type="button" class="btn btn--danger btn--sm" id="pfDeleteBtn">删除文件</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="row">
+          <div class="row-title">保守工具回执（不含文件正文）</div>
+        </div>
+        <div id="pfReceiptLog"></div>
+      </section>
+    </div>
+  </main>
+</div>
+<script src="pc-files.js" defer></script>
+</body>
+</html>

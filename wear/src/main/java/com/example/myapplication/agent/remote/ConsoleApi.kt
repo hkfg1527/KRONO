@@ -1084,6 +1084,8 @@ class ConsoleApi(
             "/app.js" -> "app.js"
             "/app.css" -> "app.css"
             "/manifest.webmanifest" -> "manifest.webmanifest"
+            "/pc-files.html" -> "pc-files.html"
+            "/pc-files.js" -> "pc-files.js"
             "/bridge.py" -> "bridge.py"
             "/bridge.ps1" -> "bridge.ps1"
             else -> return errorJson(404, "not_found")
@@ -1159,6 +1161,8 @@ class ConsoleApi(
             "app.js" to "text/javascript; charset=utf-8",
             "app.css" to "text/css; charset=utf-8",
             "manifest.webmanifest" to "application/manifest+json; charset=utf-8",
+            "pc-files.html" to "text/html; charset=utf-8",
+            "pc-files.js" to "text/javascript; charset=utf-8",
             "bridge.py" to "text/x-python; charset=utf-8",
             "bridge.ps1" to "text/plain; charset=utf-8",
         )

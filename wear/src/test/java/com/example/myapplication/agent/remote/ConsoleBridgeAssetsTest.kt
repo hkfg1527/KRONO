@@ -47,6 +47,16 @@ class ConsoleBridgeAssetsTest {
         assertEquals(200, ps.status)
         assertEquals("text/plain; charset=utf-8", ps.contentType)
         assertTrue(ps.text().contains("127.0.0.1"))
+
+        val pcHtml = api.handle(ConsoleRequest("GET", "/pc-files.html"))
+        assertEquals(200, pcHtml.status)
+        assertEquals("text/html; charset=utf-8", pcHtml.contentType)
+        assertTrue(pcHtml.text().contains("pc-files.js"))
+
+        val pcJs = api.handle(ConsoleRequest("GET", "/pc-files.js"))
+        assertEquals(200, pcJs.status)
+        assertEquals("text/javascript; charset=utf-8", pcJs.contentType)
+        assertTrue(pcJs.text().contains("normalizeSafeRelPath"))
     }
 
     @Test
@@ -88,7 +98,7 @@ class ConsoleBridgeAssetsTest {
             Regex("""AIza[0-9A-Za-z_\-]{20,}"""),
             Regex("""\b[0-9a-fA-F]{32,}\b"""),
         )
-        val files = listOf("manifest.webmanifest", "bridge.py", "bridge.ps1")
+        val files = listOf("manifest.webmanifest", "pc-files.html", "pc-files.js", "bridge.py", "bridge.ps1")
         for (file in files) {
             val content = readProjectFile("src/main/assets/console/$file")
             assertFalse("$file must not reference X-Console-Token", content.contains("X-Console-Token"))
