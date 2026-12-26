@@ -3,11 +3,70 @@ package com.example.myapplication.agent.toolbox
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.security.MessageDigest
 import java.util.UUID
+
+enum class ReminderRepeat(val wire: String) {
+    ONCE("once"),
+    DAILY("daily"),
+    WEEKDAYS("weekdays"),
+    WEEKLY("weekly");
+
+    companion object {
+        fun fromWire(raw: String?): ReminderRepeat? {
+            val normalized = raw?.trim()?.lowercase() ?: return null
+            return values().firstOrNull { it.wire == normalized }
+        }
+    }
+}
+
+fun nextOccurrenceMs(
+    currentDueAtMs: Long,
+    zoneId: String,
+    repeat: ReminderRepeat,
+    nowMs: Long
+): Long? {
+    if (repeat == ReminderRepeat.ONCE) return null
+    val zone = runCatching { ZoneId.of(zoneId) }.getOrDefault(ZoneId.systemDefault())
+    val base = Instant.ofEpochMilli(currentDueAtMs).atZone(zone)
+    val nowDate = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+    when (repeat) {
+        ReminderRepeat.ONCE -> return null
+        ReminderRepeat.DAILY -> {
+            var step = ChronoUnit.DAYS.between(base.toLocalDate(), nowDate).coerceAtLeast(1L)
+            while (true) {
+                val candidate = base.plusDays(step).toInstant().toEpochMilli()
+                if (candidate > nowMs) return candidate
+                step++
+            }
+        }
+        ReminderRepeat.WEEKDAYS -> {
+            var step = ChronoUnit.DAYS.between(base.toLocalDate(), nowDate).coerceAtLeast(1L)
+            while (true) {
+                val candidateZdt = base.plusDays(step)
+                val dow = candidateZdt.dayOfWeek
+                if (dow != DayOfWeek.SATURDAY && dow != DayOfWeek.SUNDAY) {
+                    val candidate = candidateZdt.toInstant().toEpochMilli()
+                    if (candidate > nowMs) return candidate
+                }
+                step++
+            }
+        }
+        ReminderRepeat.WEEKLY -> {
+            var step = ChronoUnit.WEEKS.between(base.toLocalDate(), nowDate).coerceAtLeast(1L)
+            while (true) {
+                val candidate = base.plusWeeks(step).toInstant().toEpochMilli()
+                if (candidate > nowMs) return candidate
+                step++
+            }
+        }
+    }
+}
 
 enum class ReminderStatus(val wire: String) {
     SCHEDULED("scheduled"),
@@ -33,7 +92,9 @@ data class ReminderRecord(
     val status: ReminderStatus,
     val deliveryMode: String,
     val deliveryGuaranteed: Boolean,
-    val updatedAtMs: Long
+    val updatedAtMs: Long,
+    val repeat: String = ReminderRepeat.ONCE.wire,
+    val paused: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -47,6 +108,8 @@ data class ReminderRecord(
         put("delivery_mode", deliveryMode)
         put("delivery_guaranteed", deliveryGuaranteed)
         put("updated_at_ms", updatedAtMs)
+        put("repeat", repeat)
+        put("paused", paused)
     }
 
     companion object {
@@ -61,7 +124,13 @@ data class ReminderRecord(
                 ?: ReminderStatus.SCHEDULED,
             deliveryMode = obj.optString("delivery_mode", ScheduleOutcome.UNSCHEDULED.wire),
             deliveryGuaranteed = obj.optBoolean("delivery_guaranteed", false),
-            updatedAtMs = obj.optLong("updated_at_ms", 0L)
+            updatedAtMs = obj.optLong("updated_at_ms", 0L),
+            repeat = if (obj.isNull("repeat")) {
+                ReminderRepeat.ONCE.wire
+            } else {
+                ReminderRepeat.fromWire(obj.optString("repeat"))?.wire ?: ReminderRepeat.ONCE.wire
+            },
+            paused = obj.optBoolean("paused", false)
         )
 
         fun formatDueLocal(dueAtMs: Long, zoneId: String): String {
@@ -97,7 +166,8 @@ class ReminderStore(
         title: String,
         dueAtMs: Long,
         zoneId: String = ZoneId.systemDefault().id,
-        dedupeKey: String? = null
+        dedupeKey: String? = null,
+        repeat: String = ReminderRepeat.ONCE.wire
     ): JSONObject {
         val operationKey = reconciliationKey(
             "add",
@@ -115,6 +185,8 @@ class ReminderStore(
         }
         val zone = runCatching { ZoneId.of(zoneId) }.getOrNull()
             ?: return@transaction error("invalid_zone", "无效时区: $zoneId")
+        val parsedRepeat = ReminderRepeat.fromWire(repeat)
+            ?: return@transaction error("invalid_repeat", "不支持的重复规则: $repeat")
         val now = clock()
         if (dueAtMs <= now) {
             return@transaction error("past_due_time", "提醒时间必须晚于当前时刻")
@@ -131,7 +203,7 @@ class ReminderStore(
             val existing = records[index]
             val granted = notificationGranted()
             // Only retry a matching request that never reached AlarmManager.
-            val receipt = if (granted && !existing.isArmed() && sameRequest(existing)) {
+            val receipt = if (granted && !existing.paused && !existing.isArmed() && sameRequest(existing)) {
                 applySchedule(existing.copy(updatedAtMs = now), granted).also {
                     records[index] = it
                 }
@@ -154,7 +226,9 @@ class ReminderStore(
             status = ReminderStatus.SCHEDULED,
             deliveryMode = ScheduleOutcome.UNSCHEDULED.wire,
             deliveryGuaranteed = false,
-            updatedAtMs = now
+            updatedAtMs = now,
+            repeat = parsedRepeat.wire,
+            paused = false
         )
         val scheduled = applySchedule(base)
         records += scheduled
@@ -177,9 +251,13 @@ class ReminderStore(
         id: String,
         title: String? = null,
         dueAtMs: Long? = null,
-        zoneId: String? = null
+        zoneId: String? = null,
+        repeat: String? = null
     ): JSONObject {
-        val operationKey = reconciliationKey("update", "$id\u0000${title ?: ""}\u0000${dueAtMs ?: ""}\u0000${zoneId ?: ""}")
+        val operationKey = reconciliationKey(
+            "update",
+            "$id\u0000${title ?: ""}\u0000${dueAtMs ?: ""}\u0000${zoneId ?: ""}\u0000${repeat ?: ""}"
+        )
         if (hasUnresolvedReconciliation(operationKey) || hasUnresolvedReconciliationForReminder(id)) {
             return reconciliationNotice(operationKey)
         }
@@ -200,22 +278,42 @@ class ReminderStore(
         }
         val nextZone = runCatching { ZoneId.of(zoneId ?: current.zoneId) }.getOrNull()
             ?: return@transaction error("invalid_zone", "无效时区")
+        val nextRepeat = if (repeat != null) {
+            ReminderRepeat.fromWire(repeat)?.wire
+                ?: return@transaction error("invalid_repeat", "不支持的重复规则: $repeat")
+        } else current.repeat
         val nextDue = dueAtMs ?: current.dueAtMs
         val now = clock()
         if (nextDue <= now) {
             return@transaction error("past_due_time", "提醒时间必须晚于当前时刻")
         }
-        scheduler.cancel(current.id)
-        val updated = applySchedule(
+        val updated = if (current.paused) {
             current.copy(
                 title = nextTitle,
                 dueAtMs = nextDue,
                 zoneId = nextZone.id,
                 dedupeKey = defaultDedupeKey(nextTitle, nextDue),
                 revision = current.revision + 1,
+                repeat = nextRepeat,
+                paused = true,
+                deliveryMode = MODE_PAUSED,
+                deliveryGuaranteed = false,
                 updatedAtMs = now
             )
-        )
+        } else {
+            scheduler.cancel(current.id)
+            applySchedule(
+                current.copy(
+                    title = nextTitle,
+                    dueAtMs = nextDue,
+                    zoneId = nextZone.id,
+                    dedupeKey = defaultDedupeKey(nextTitle, nextDue),
+                    revision = current.revision + 1,
+                    repeat = nextRepeat,
+                    updatedAtMs = now
+                )
+            )
+        }
         records[index] = updated
         updated.toJson().apply {
             put("message", deliveryMessage(updated))
@@ -224,6 +322,98 @@ class ReminderStore(
         } catch (_: Exception) {
             reconciliationFailure(
                 ReminderReconciliation(operationKey, "update", id, null, clock())
+            )
+        }
+    }
+
+    fun pause(id: String): JSONObject {
+        val operationKey = "pause:$id"
+        if (hasUnresolvedReconciliation(operationKey) || hasUnresolvedReconciliationForReminder(id)) {
+            return reconciliationNotice(operationKey)
+        }
+        return try {
+            ledger.transaction { records ->
+        if (hasUnresolvedReconciliation(operationKey) || hasUnresolvedReconciliationForReminder(id)) {
+            return@transaction reconciliationNotice(operationKey)
+        }
+        val index = records.indexOfFirst { it.id == id }
+        if (index < 0) return@transaction error("not_found", "找不到指定提醒")
+        val current = records[index]
+        if (current.status != ReminderStatus.SCHEDULED) {
+            return@transaction error("invalid_state", "只能暂停尚未触发的提醒")
+        }
+        if (current.paused) {
+            return@transaction error("invalid_state", "提醒已处于暂停状态")
+        }
+        scheduler.cancel(current.id)
+        val next = current.copy(
+            revision = current.revision + 1,
+            paused = true,
+            deliveryMode = MODE_PAUSED,
+            deliveryGuaranteed = false,
+            updatedAtMs = clock()
+        )
+        records[index] = next
+        next.toJson().apply {
+            put("status", MODE_PAUSED)
+            put("message", "已暂停提醒")
+        }
+            }
+        } catch (_: Exception) {
+            reconciliationFailure(
+                ReminderReconciliation(operationKey, "pause", id, null, clock())
+            )
+        }
+    }
+
+    fun resume(id: String): JSONObject {
+        val operationKey = "resume:$id"
+        if (hasUnresolvedReconciliation(operationKey) || hasUnresolvedReconciliationForReminder(id)) {
+            return reconciliationNotice(operationKey)
+        }
+        return try {
+            ledger.transaction { records ->
+        if (hasUnresolvedReconciliation(operationKey) || hasUnresolvedReconciliationForReminder(id)) {
+            return@transaction reconciliationNotice(operationKey)
+        }
+        val index = records.indexOfFirst { it.id == id }
+        if (index < 0) return@transaction error("not_found", "找不到指定提醒")
+        val current = records[index]
+        if (current.status != ReminderStatus.SCHEDULED || !current.paused) {
+            return@transaction error("invalid_state", "只能恢复已暂停的待触发提醒")
+        }
+        val now = clock()
+        val repeatMode = ReminderRepeat.fromWire(current.repeat) ?: ReminderRepeat.ONCE
+        val nextDue = if (current.dueAtMs <= now) {
+            nextOccurrenceMs(current.dueAtMs, current.zoneId, repeatMode, now)
+                ?: return@transaction error("past_due_time", "提醒时间已过，请先修改时间后再恢复")
+        } else {
+            current.dueAtMs
+        }
+        val nextDedupe = if (nextDue != current.dueAtMs) {
+            defaultDedupeKey(current.title, nextDue)
+        } else {
+            current.dedupeKey
+        }
+        val resumed = applySchedule(
+            current.copy(
+                dueAtMs = nextDue,
+                dedupeKey = nextDedupe,
+                revision = current.revision + 1,
+                paused = false,
+                deliveryMode = ScheduleOutcome.UNSCHEDULED.wire,
+                deliveryGuaranteed = false,
+                updatedAtMs = now
+            )
+        )
+        records[index] = resumed
+        resumed.toJson().apply {
+            put("message", deliveryMessage(resumed))
+        }
+            }
+        } catch (_: Exception) {
+            reconciliationFailure(
+                ReminderReconciliation(operationKey, "resume", id, null, clock())
             )
         }
     }
@@ -247,6 +437,7 @@ class ReminderStore(
         scheduler.cancel(current.id)
         val next = current.copy(
             status = ReminderStatus.CANCELLED,
+            paused = false,
             deliveryGuaranteed = false,
             updatedAtMs = clock()
         )
@@ -323,6 +514,8 @@ class ReminderStore(
             put("inexact_scheduled_count", scheduled.count { it.deliveryMode == ScheduleOutcome.INEXACT.wire })
             put("unscheduled_count", scheduled.count { it.deliveryMode == ScheduleOutcome.UNSCHEDULED.wire })
             put("denied_scheduled_count", scheduled.count { it.deliveryMode == MODE_NOTIFICATION_DENIED })
+            put("paused_count", scheduled.count { it.paused })
+            put("recurring_count", scheduled.count { it.repeat != ReminderRepeat.ONCE.wire })
             put("pending_reconciliation_count", reconciliations.size)
             put("reconciliations", org.json.JSONArray().apply {
                 reconciliations.forEach { marker ->
@@ -349,6 +542,8 @@ class ReminderStore(
                         put("delivery_guaranteed", match.deliveryGuaranteed)
                         put("due_at_ms", match.dueAtMs)
                         put("updated_at_ms", match.updatedAtMs)
+                        put("repeat", match.repeat)
+                        put("paused", match.paused)
                         put("has_unresolved_reconciliation", reconciliations.any { it.reminderId == match.id })
                     })
                 }
@@ -487,6 +682,7 @@ class ReminderStore(
                 if (current.revision != revision) return@transaction false
                 if (current.status == ReminderStatus.FIRED) return@transaction resumingPendingOutbox
                 if (current.status != ReminderStatus.SCHEDULED) return@transaction false
+                if (current.paused) return@transaction false
                 val now = clock()
                 if (now < current.dueAtMs) return@transaction false
                 if (!notificationGranted()) {
@@ -512,11 +708,28 @@ class ReminderStore(
                     )
                     return@transaction false
                 }
-                records[index] = current.copy(
-                    status = ReminderStatus.FIRED,
-                    deliveryGuaranteed = current.deliveryGuaranteed,
-                    updatedAtMs = now
-                )
+                val repeatMode = ReminderRepeat.fromWire(current.repeat) ?: ReminderRepeat.ONCE
+                val nextDue = if (repeatMode != ReminderRepeat.ONCE && !current.paused) {
+                    nextOccurrenceMs(current.dueAtMs, current.zoneId, repeatMode, now)
+                } else null
+                if (nextDue != null) {
+                    val nextBase = current.copy(
+                        dueAtMs = nextDue,
+                        dedupeKey = defaultDedupeKey(current.title, nextDue),
+                        revision = current.revision + 1,
+                        status = ReminderStatus.SCHEDULED,
+                        deliveryMode = ScheduleOutcome.UNSCHEDULED.wire,
+                        deliveryGuaranteed = false,
+                        updatedAtMs = now
+                    )
+                    records[index] = applySchedule(nextBase)
+                } else {
+                    records[index] = current.copy(
+                        status = ReminderStatus.FIRED,
+                        deliveryGuaranteed = current.deliveryGuaranteed,
+                        updatedAtMs = now
+                    )
+                }
                 true
             }
             if (notificationOutcomeUnknown) {
@@ -549,7 +762,7 @@ class ReminderStore(
                 var rescheduled = 0
                 for (i in records.indices) {
                     val item = records[i]
-                    if (item.status != ReminderStatus.SCHEDULED || item.id in unresolvedIds) continue
+                    if (item.status != ReminderStatus.SCHEDULED || item.paused || item.id in unresolvedIds) continue
                     if (item.dueAtMs <= now) {
                         records[i] = item.copy(
                             status = ReminderStatus.MISSED,
@@ -585,7 +798,7 @@ class ReminderStore(
         deliveryMode == ScheduleOutcome.EXACT.wire || deliveryMode == ScheduleOutcome.INEXACT.wire
 
     private fun ReminderRecord.withPermission(granted: Boolean): ReminderRecord =
-        if (granted || status != ReminderStatus.SCHEDULED) this
+        if (granted || status != ReminderStatus.SCHEDULED || paused) this
         else copy(deliveryMode = MODE_NOTIFICATION_DENIED, deliveryGuaranteed = false)
 
     private fun applySchedule(record: ReminderRecord, granted: Boolean = notificationGranted()): ReminderRecord {
@@ -598,6 +811,7 @@ class ReminderStore(
     }
 
     private fun deliveryMessage(record: ReminderRecord): String = when (record.deliveryMode) {
+        MODE_PAUSED -> "已暂停提醒"
         MODE_NOTIFICATION_DENIED -> "通知权限或提醒渠道不可用，无法保证按时收到通知。开启后请再次提交相同提醒"
         ScheduleOutcome.EXACT.wire -> "已按精确闹钟安排提醒"
         ScheduleOutcome.INEXACT.wire -> "已安排提醒（系统仅允许非精确触发，可能因省电延迟）"
@@ -654,6 +868,7 @@ class ReminderStore(
         const val KEY_RECORDS = "records_json"
         const val KEY_RECONCILIATIONS = "reconciliation_records_json"
         const val MODE_NOTIFICATION_DENIED = "notification_permission_denied"
+        const val MODE_PAUSED = "paused"
         const val MAX_TITLE_LENGTH = 160
         const val MAX_REMINDERS = 64
         const val MAX_HISTORY = 32

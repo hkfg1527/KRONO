@@ -24,8 +24,10 @@ class SettingsSurfaceProtectionGuardTest {
         val source = clean("src/main/java/com/example/myapplication/presentation/ui/SessionDrawer.kt")
         assertFalse("二级菜单不得直接引用三级详情页实现", source.contains("M3EDetailPages"))
         assertFalse("二级菜单不得复制三级详情页展开交互", source.contains("animateContentSize"))
-        assertTrue("二级菜单继续复用设置页导航行", source.contains("SettingsNavRow("))
-        assertTrue("二级菜单继续复用设置页信息行", source.contains("SettingsInfoRow("))
+        assertTrue("二级菜单使用官方 FilledTonalButton", source.contains("FilledTonalButton("))
+        assertTrue("二级菜单使用官方 TitleCard", source.contains("TitleCard("))
+        assertTrue("二级菜单使用官方 RadioButton", source.contains("RadioButton("))
+        assertTrue("二级菜单使用官方 SwitchButton", source.contains("SwitchButton("))
     }
 
     @Test

@@ -223,6 +223,24 @@
       if (e === 'invalid_state') return '当前提醒状态不允许该操作（409）';
       if (e === 'invalid_snooze') return '稍后时间须在 1 至 1440 分钟之间';
       if (e === 'storage_unavailable') return '提醒存储暂不可用（503）';
+      if (e === 'review_unavailable') return '多模型评审暂不可用（503）';
+      if (e === 'scripts_unavailable' || e === 'workspace_unavailable') return '工作区脚本服务暂不可用（503）';
+      if (e === 'busy') return '当前会话正忙，请稍后重试（409）';
+      if (e === 'refused') return '评审配置已变更或不符合当前活跃档案，请刷新后重试（409）';
+      if (e === 'digest_mismatch') return '脚本摘要与登记记录不一致，已拒绝执行（409）';
+      if (e === 'path_outside_workspace') return '脚本路径超出 workspace/scripts/ 范围（409）';
+      if (e === 'registry_limit_reached') return '已登记脚本数量已达上限（409）';
+      if (e === 'registry_corrupted') return '脚本注册表损坏（409）';
+      if (e === 'script_missing') return '脚本文件不存在（404）';
+      if (e === 'invalid_id') return '脚本 ID 须匹配 ^[a-z][a-z0-9_-]{1,39}$';
+      if (e === 'invalid_path') return '脚本路径无效，须位于 scripts/ 目录内';
+      if (e === 'invalid_timeout') return '脚本超时须在 500 至 30000 ms 之间';
+      if (e === 'invalid_description') return '脚本描述无效或超过长度上限';
+      if (e === 'invalid_schema') return '脚本参数模式无效';
+      if (e === 'unknown_arg') return '存在未在参数模式中声明的参数';
+      if (e === 'missing_arg') return '缺少必填脚本参数';
+      if (e === 'invalid_arg_type' || e === 'invalid_arg_value' || e === 'arg_too_long' || e === 'arg_out_of_range') return '脚本参数类型或范围无效';
+      if (e === 'launch_failed') return '脚本进程启动失败（503）';
       if (e === 'not_found') return '未找到对应记录（404）';
       return '服务端返回错误：' + String(e);
     }
@@ -1715,6 +1733,455 @@
     return el;
   }
 
+  /* ---------------- 专用面板：多模型交叉评审 (/api/review) ---------------- */
+  function renderModelReviewManagerRow(row) {
+    var el = rowShell(row, 'row--block');
+    var infoEl = h('div', { class: 'row-hint review-info', text: '正在读取可用 HTTPS 供应商档案…' });
+    var firstSel = h('select', { class: 'input input--sm review-first-select', 'aria-label': '评审模型 A' });
+    var secondSel = h('select', { class: 'input input--sm review-second-select', 'aria-label': '评审模型 B' });
+    var synthToggle = h('input', { class: 'review-synth-toggle', type: 'checkbox' });
+    var synthLabelText = h('span', { text: ' 启用主模型综合（仅使用当前活跃档案）' });
+    var synthLabel = h('label', { class: 'review-synth-label' }, [synthToggle, synthLabelText]);
+    var roundsSel = h('select', { class: 'input input--sm review-rounds-select', 'aria-label': '评审轮数' }, [
+      h('option', { value: '1', text: '1 轮' }),
+      h('option', { value: '2', text: '2 轮' }),
+      h('option', { value: '3', text: '3 轮' })
+    ]);
+    roundsSel.value = '1';
+    var promptInp = h('textarea', {
+      class: 'textarea review-prompt-input', rows: '3', maxlength: '2000',
+      placeholder: '输入待交叉评审的任务或问题（1–2000 字）', 'aria-label': '评审提示词'
+    });
+    var budgetEl = h('div', { class: 'row-hint review-budget', text: '' });
+    var refreshBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm review-refresh-btn', text: '刷新档案' });
+    var startBtn = h('button', { type: 'button', class: 'btn btn--filled btn--sm review-start-btn', text: '开始评审' });
+    var statusEl = h('div', { class: 'action-result review-status', role: 'status' });
+    var reportsBox = h('div', { class: 'list review-reports' });
+
+    var reviewState = {
+      available: false,
+      sessionId: null,
+      sessionTitle: '',
+      profiles: [],
+      activeProfileId: null,
+      callBudget: 0,
+      requestRetries: 0,
+      reports: []
+    };
+    var loadedOnce = false;
+
+    function computeMaxCalls() {
+      var rounds = Math.min(3, Math.max(1, Number(roundsSel.value) || 1));
+      var useSynth = !!synthToggle.checked && !!reviewState.activeProfileId;
+      var minCalls = rounds * 2 + (useSynth ? 1 : 0);
+      var retries = Math.max(0, Number(reviewState.requestRetries) || 0);
+      var budget = Math.max(0, Number(reviewState.callBudget) || 0);
+      return {
+        rounds: rounds,
+        useSynth: useSynth,
+        minCalls: minCalls,
+        retries: retries,
+        budget: budget,
+        maxCalls: Math.min(budget, minCalls * (retries + 1))
+      };
+    }
+
+    function paintBudget() {
+      var c = computeMaxCalls();
+      budgetEl.textContent = '请求预算：最少 ' + String(c.minCalls) + ' 次 · 本次上限 ' + String(c.maxCalls) + ' / ' + String(c.budget) + ' 次 · 重试 ' + String(c.retries) + ' 次';
+    }
+
+    function fillSelect(sel, profiles, preferredId) {
+      var prev = sel.value;
+      sel.textContent = '';
+      if (!profiles.length) {
+        sel.appendChild(h('option', { value: '', text: '无可用 HTTPS 档案' }));
+        sel.value = '';
+        return;
+      }
+      profiles.forEach(function (p) {
+        var label = String(p.name || p.id || '') + ' · ' + String(p.model || '') + (p.host ? ' (' + String(p.host) + ')' : '');
+        sel.appendChild(h('option', { value: String(p.id || ''), text: label }));
+      });
+      var hasPrev = profiles.some(function (p) { return p.id === prev; });
+      if (hasPrev) sel.value = prev;
+      else if (preferredId && profiles.some(function (p) { return p.id === preferredId; })) sel.value = preferredId;
+      else sel.value = String(profiles[0].id || '');
+    }
+
+    function paintReports() {
+      reportsBox.textContent = '';
+      var list = Array.isArray(reviewState.reports) ? reviewState.reports : [];
+      if (!list.length) {
+        reportsBox.appendChild(h('p', { class: 'list-empty', text: '暂无评审报告。' }));
+        return;
+      }
+      list.forEach(function (rep) {
+        var title = rep && rep.supplier ? ('来源：' + String(rep.supplier)) : '最近一次评审报告';
+        reportsBox.appendChild(h('div', { class: 'memory-item review-report-item' }, [
+          h('div', { class: 'memory-meta' }, [h('b', { text: title })]),
+          h('pre', { class: 'review-report-text', text: String((rep && rep.text) || '') })
+        ]));
+      });
+    }
+
+    function paintState() {
+      var profiles = Array.isArray(reviewState.profiles) ? reviewState.profiles : [];
+      var active = profiles.find(function (p) { return p.id === reviewState.activeProfileId; }) || null;
+      if (!reviewState.available) {
+        infoEl.textContent = '当前运行时不可用或未就绪，暂时无法启动多模型评审。';
+      } else {
+        infoEl.textContent = '当前会话：' + String(reviewState.sessionTitle || reviewState.sessionId || '—') + ' · 可用档案：' + String(profiles.length) + ' 套（仅展示主机与模型，不含密钥）';
+      }
+      fillSelect(firstSel, profiles, profiles[0] && profiles[0].id);
+      fillSelect(secondSel, profiles, (profiles[1] && profiles[1].id) || (profiles[0] && profiles[0].id));
+      synthToggle.disabled = !active;
+      if (!active) synthToggle.checked = false;
+      synthLabelText.textContent = active
+        ? (' 启用主模型综合（' + String(active.name || active.id) + '）')
+        : ' 启用主模型综合（当前活跃档案不可用或未钉扎）';
+      startBtn.disabled = !reviewState.available || profiles.length < 2;
+      paintBudget();
+      paintReports();
+    }
+
+    async function fetchReview() {
+      statusEl.dataset.tone = 'running';
+      statusEl.textContent = '正在加载评审状态…';
+      try {
+        var res = await api('/api/review');
+        reviewState = {
+          available: res.available === true,
+          sessionId: res.sessionId || null,
+          sessionTitle: res.sessionTitle || '',
+          profiles: Array.isArray(res.profiles) ? res.profiles : [],
+          activeProfileId: res.activeProfileId || null,
+          callBudget: typeof res.callBudget === 'number' ? res.callBudget : 0,
+          requestRetries: typeof res.requestRetries === 'number' ? res.requestRetries : 0,
+          reports: Array.isArray(res.reports) ? res.reports : []
+        };
+        paintState();
+        statusEl.dataset.tone = reviewState.available ? 'ok' : 'warn';
+        statusEl.textContent = reviewState.available ? '评审状态已同步' : '评审服务暂不可用';
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '加载失败：' + errorText(err);
+      }
+    }
+
+    async function startReview() {
+      if (!reviewState.available || !reviewState.sessionId) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '当前会话或运行时不可用';
+        return;
+      }
+      var firstId = String(firstSel.value || '').trim();
+      var secondId = String(secondSel.value || '').trim();
+      if (!firstId || !secondId || firstId === secondId) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '请选择两套不同的评审档案';
+        return;
+      }
+      var prompt = promptInp.value;
+      if (!prompt.trim() || prompt.length > 2000) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '评审提示词须为 1 至 2000 字';
+        return;
+      }
+      var c = computeMaxCalls();
+      if (c.budget < c.minCalls || c.maxCalls < c.minCalls) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '子模型请求额度不足（至少需要 ' + String(c.minCalls) + ' 次）';
+        return;
+      }
+      var payload = {
+        sessionId: reviewState.sessionId,
+        prompt: prompt,
+        firstProfileId: firstId,
+        secondProfileId: secondId,
+        rounds: c.rounds,
+        maxCalls: c.maxCalls,
+        retries: c.retries,
+        chinese: true
+      };
+      if (c.useSynth && reviewState.activeProfileId) {
+        payload.synthesizerProfileId = reviewState.activeProfileId;
+      }
+      startBtn.disabled = true;
+      statusEl.dataset.tone = 'running';
+      statusEl.textContent = '正在提交评审任务…';
+      try {
+        await api('/api/review/start', { method: 'POST', json: payload });
+        showToast('已启动多模型评审');
+        statusEl.dataset.tone = 'ok';
+        statusEl.textContent = '已提交评审任务';
+        await fetchReview();
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      } finally {
+        startBtn.disabled = !reviewState.available || reviewState.profiles.length < 2;
+      }
+    }
+
+    synthToggle.addEventListener('change', paintBudget);
+    roundsSel.addEventListener('change', paintBudget);
+    refreshBtn.addEventListener('click', fetchReview);
+    startBtn.addEventListener('click', startReview);
+
+    el.appendChild(h('div', { class: 'row-control' }, [
+      infoEl,
+      h('div', { class: 'field' }, [firstSel, secondSel, roundsSel]),
+      synthLabel,
+      promptInp,
+      budgetEl,
+      h('div', { class: 'banner-actions' }, [startBtn, refreshBtn]),
+      statusEl,
+      reportsBox
+    ]));
+
+    paintState();
+    registry.push({
+      sync: function () {
+        if (state.ready && !loadedOnce) {
+          loadedOnce = true;
+          fetchReview();
+        }
+      }
+    });
+    return el;
+  }
+
+  /* ---------------- 专用面板：工作区脚本管理 (/api/scripts) ---------------- */
+  function renderScriptsManagerRow(row) {
+    var el = rowShell(row, 'row--block');
+    var reloadBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm scripts-refresh-btn', text: '刷新列表' });
+    var listBox = h('div', { class: 'list scripts-list' });
+
+    var idInp = h('input', {
+      class: 'input input--sm script-id-input', type: 'text',
+      placeholder: '脚本 ID（如 check_env）', 'aria-label': '脚本 ID'
+    });
+    var pathInp = h('input', {
+      class: 'input input--sm script-path-input', type: 'text',
+      placeholder: 'scripts/check.sh', 'aria-label': '脚本相对路径'
+    });
+    var descInp = h('input', {
+      class: 'input input--sm script-desc-input', type: 'text', maxlength: '256',
+      placeholder: '脚本说明（可选）', 'aria-label': '脚本说明'
+    });
+    var timeoutInp = h('input', {
+      class: 'input input--sm script-timeout-input', type: 'number', min: '500', max: '30000', step: '500', value: '5000',
+      placeholder: '超时 ms', 'aria-label': '脚本超时毫秒'
+    });
+    var schemaInp = h('textarea', {
+      class: 'textarea script-schema-input', rows: '2',
+      placeholder: '参数模式 JSON 数组，如 []', 'aria-label': '脚本参数模式 JSON'
+    });
+    schemaInp.value = '[]';
+    var regBtn = h('button', { type: 'button', class: 'btn btn--filled btn--sm script-register-btn', text: '登记脚本' });
+    var statusEl = h('div', { class: 'action-result scripts-status', role: 'status' });
+    var outputBox = h('div', { class: 'memory-item scripts-output', role: 'region', 'aria-label': '脚本执行输出' });
+
+    var scripts = [];
+    var loadedOnce = false;
+
+    function paintOutput(result) {
+      outputBox.textContent = '';
+      if (!result) {
+        outputBox.appendChild(h('p', { class: 'list-empty', text: '尚未执行脚本。' }));
+        return;
+      }
+      var head = '状态：' + String(result.status || 'unknown');
+      if (result.exit_code !== null && result.exit_code !== undefined) head += ' · 退出码：' + String(result.exit_code);
+      if (result.error_type) head += ' · 错误：' + String(result.error_type);
+      if (result.truncated) head += ' · 输出已截断';
+      outputBox.appendChild(h('div', { class: 'memory-meta' }, [h('b', { text: head })]));
+      if (result.stdout) {
+        outputBox.appendChild(h('div', { class: 'row-hint', text: 'stdout' }));
+        outputBox.appendChild(h('pre', { class: 'script-stdout', text: String(result.stdout) }));
+      }
+      if (result.stderr) {
+        outputBox.appendChild(h('div', { class: 'row-hint', text: 'stderr' }));
+        outputBox.appendChild(h('pre', { class: 'script-stderr', text: String(result.stderr) }));
+      }
+    }
+
+    async function fetchScripts() {
+      statusEl.dataset.tone = 'running';
+      statusEl.textContent = '正在加载工作区脚本…';
+      try {
+        var res = await api('/api/scripts');
+        scripts = Array.isArray(res.scripts) ? res.scripts : [];
+        paintItems();
+        statusEl.dataset.tone = 'ok';
+        statusEl.textContent = '共 ' + scripts.length + ' 个已登记脚本';
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '加载失败：' + errorText(err);
+      }
+    }
+
+    async function registerScript() {
+      var id = idInp.value.trim();
+      var relPath = pathInp.value.trim();
+      var desc = descInp.value.trim();
+      var timeoutMs = Number(timeoutInp.value.trim());
+      if (!/^[a-z][a-z0-9_-]{1,39}$/.test(id)) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '脚本 ID 须匹配 ^[a-z][a-z0-9_-]{1,39}$';
+        return;
+      }
+      if (!relPath || relPath.indexOf('scripts/') !== 0) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '脚本路径须以 scripts/ 开头';
+        return;
+      }
+      if (!isFinite(timeoutMs) || Math.floor(timeoutMs) !== timeoutMs || timeoutMs < 500 || timeoutMs > 30000) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '超时须为 500 至 30000 的整数毫秒';
+        return;
+      }
+      var schema;
+      try {
+        schema = JSON.parse(schemaInp.value.trim() || '[]');
+      } catch (e) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '参数模式不是合法 JSON 数组';
+        return;
+      }
+      if (!Array.isArray(schema)) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '参数模式必须是 JSON 数组';
+        return;
+      }
+      regBtn.disabled = true;
+      try {
+        await api('/api/scripts/register', {
+          method: 'POST',
+          json: {
+            id: id,
+            relativePath: relPath,
+            description: desc,
+            argsSchema: schema,
+            timeoutMs: timeoutMs
+          }
+        });
+        showToast('已登记脚本');
+        await fetchScripts();
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      } finally {
+        regBtn.disabled = false;
+      }
+    }
+
+    async function removeScript(id) {
+      try {
+        await api('/api/scripts/remove', { method: 'POST', json: { id: id } });
+        showToast('已移除脚本登记');
+        await fetchScripts();
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      }
+    }
+
+    async function runScript(id, rawArgs) {
+      var parsedArgs = {};
+      var trimmed = String(rawArgs || '').trim();
+      if (trimmed) {
+        try {
+          parsedArgs = JSON.parse(trimmed);
+        } catch (e) {
+          statusEl.dataset.tone = 'bad';
+          statusEl.textContent = '运行参数不是合法 JSON 对象';
+          return;
+        }
+        if (!parsedArgs || typeof parsedArgs !== 'object' || Array.isArray(parsedArgs)) {
+          statusEl.dataset.tone = 'bad';
+          statusEl.textContent = '运行参数必须是 JSON 对象';
+          return;
+        }
+      }
+      statusEl.dataset.tone = 'running';
+      statusEl.textContent = '正在执行 ' + id + '…';
+      try {
+        var res = await api('/api/scripts/run', { method: 'POST', json: { id: id, args: parsedArgs } });
+        paintOutput(res);
+        statusEl.dataset.tone = res.ok ? 'ok' : 'warn';
+        statusEl.textContent = res.ok ? ('执行完成：' + id) : ('执行结束：' + String(res.status || res.error_type || 'failed'));
+      } catch (err) {
+        if (err && err.data) paintOutput(err.data);
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      }
+    }
+
+    function paintItems() {
+      listBox.textContent = '';
+      if (!scripts.length) {
+        listBox.appendChild(h('p', { class: 'list-empty', text: '暂无已登记的工作区脚本。' }));
+        return;
+      }
+      scripts.forEach(function (item) {
+        var id = String(item.id || '');
+        var relPath = String(item.relative_path || item.relativePath || '');
+        var sha = String(item.sha256 || '');
+        var shaShort = sha ? sha.slice(0, 12) : '—';
+        var ver = item.version != null ? ('v' + String(item.version)) : 'v1';
+        var timeout = item.timeout_ms != null ? (String(item.timeout_ms) + 'ms') : '—';
+        var desc = String(item.description || '');
+        var argsInp = h('input', {
+          class: 'input input--sm script-args-input', type: 'text',
+          placeholder: '运行参数 JSON，如 {}', 'aria-label': '脚本运行参数 JSON'
+        });
+        argsInp.value = '{}';
+        var runBtn = h('button', { type: 'button', class: 'btn btn--tonal btn--sm script-run-btn', text: '运行' });
+        var delBtn = h('button', { type: 'button', class: 'btn btn--danger btn--sm script-remove-btn', text: '移除' });
+        runBtn.addEventListener('click', function () { return runScript(id, argsInp.value); });
+        delBtn.addEventListener('click', function () { return removeScript(id); });
+
+        listBox.appendChild(h('div', { class: 'memory-item script-item' }, [
+          h('div', { class: 'memory-meta' }, [
+            h('b', { class: 'script-title', text: id }),
+            h('div', { class: 'banner-actions' }, [runBtn, delBtn])
+          ]),
+          h('div', { class: 'row-hint script-meta', text: relPath + ' · ' + shaShort + ' · ' + ver + ' · ' + timeout }),
+          desc ? h('div', { class: 'row-hint script-desc', text: desc }) : null,
+          argsInp
+        ]));
+      });
+    }
+
+    regBtn.addEventListener('click', registerScript);
+    reloadBtn.addEventListener('click', fetchScripts);
+
+    el.appendChild(h('div', { class: 'row-control' }, [
+      h('div', { class: 'field' }, [reloadBtn]),
+      listBox,
+      h('div', { class: 'field' }, [idInp, pathInp, timeoutInp]),
+      descInp,
+      schemaInp,
+      h('div', { class: 'banner-actions' }, [regBtn]),
+      statusEl,
+      outputBox
+    ]));
+
+    paintItems();
+    paintOutput(null);
+    registry.push({
+      sync: function () {
+        if (state.ready && !loadedOnce) {
+          loadedOnce = true;
+          fetchScripts();
+        }
+      }
+    });
+    return el;
+  }
+
   /* ---------------- 专用面板：手机传图到手表 (/api/chat/draft-image) ---------------- */
   function compressImageFile(file) {
     return new Promise(function (resolve, reject) {
@@ -1874,6 +2341,10 @@
           { id: 'samplingTopP', type: 'slider', label: 'topP 核采样', hint: '累积概率上限，1.0 表示不裁剪', min: 0.05, max: 1, step: 0.05, int: false, round: 2, fmt: function (v) { return Number(v).toFixed(2); }, keys: ['samplingTopP'], def: 1.0, kw: 'samplingTopP topP 核采样 概率' },
           { id: 'providerManagedSearchEnabled', type: 'switch', label: '供应商托管搜索', hint: '由服务商执行联网检索', keys: ['providerManagedSearchEnabled'], def: false, kw: 'search 搜索 联网 托管' }
         ]
+      }, {
+        title: '多模型交叉评审', rows: [
+          { id: 'modelReviewManager', type: 'modelReviewManager', label: '多模型交叉评审 (/api/review)', hint: '选择两套已配置的 HTTPS 供应商档案执行交叉评审，可选主模型综合（不展示或传输密钥）', kw: 'review 多模型 交叉评审 综合 model review' }
+        ]
       }]
     },
     {
@@ -2011,6 +2482,10 @@
       }, {
         title: '提醒管理', rows: [
           { id: 'reminderManager', type: 'reminderManager', label: '提醒列表与调度 (/api/reminders)', hint: '查看权限就绪与待对账计数，快速新建、取消或延后提醒', kw: 'reminder 提醒 闹钟 稍后 snooze cancel' }
+        ]
+      }, {
+        title: '工作区脚本管理', rows: [
+          { id: 'scriptsManager', type: 'scriptsManager', label: '工作区脚本 (/api/scripts)', hint: '登记、移除或执行 workspace/scripts/ 下的受限脚本（校验 SHA-256 与参数模式）', kw: 'scripts 脚本 工作区 workspace sha256 run register remove' }
         ]
       }, {
         title: 'Agent 调度与权限矩阵', rows: [
@@ -2248,6 +2723,8 @@
       case 'toolRules': el = renderToolRulesRow(row); break;
       case 'memoryManager': el = renderMemoryManagerRow(row); break;
       case 'reminderManager': el = renderReminderManagerRow(row); break;
+      case 'modelReviewManager': el = renderModelReviewManagerRow(row); break;
+      case 'scriptsManager': el = renderScriptsManagerRow(row); break;
       case 'imagePush': el = renderImagePushRow(row); break;
       default: el = h('div', { class: 'row', text: row.label }); break;
     }

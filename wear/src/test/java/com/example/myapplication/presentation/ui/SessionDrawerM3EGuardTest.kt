@@ -47,8 +47,8 @@ class SessionDrawerM3EGuardTest {
             code.contains("selectedChoiceIndex("),
         )
         assertTrue(
-            "模型行必须复用设置侧 M3E 选项行发射器 choiceRows",
-            code.contains("choiceRows("),
+            "模型列表必须使用 Google 官方 Wear Compose Material 3 RadioButton",
+            code.contains("RadioButton("),
         )
         assertFalse(
             "不许再在抽屉里逐项字符串比对选中态",
@@ -59,14 +59,14 @@ class SessionDrawerM3EGuardTest {
     @Test
     fun drawerRowsOnlyUseTheSettingsRowPrimitives() {
         val code = drawerCode()
-        assertTrue("入口/会话/值循环行必须是设置页导航行", code.contains("SettingsNavRow("))
-        assertTrue("开关行必须是设置页开关行", code.contains("SettingsToggleRow("))
-        assertTrue("当前模型必须是设置页信息行", code.contains("SettingsInfoRow("))
+        assertTrue("入口必须使用官方 FilledTonalButton", code.contains("FilledTonalButton("))
+        assertTrue("开关行必须使用官方 SwitchButton", code.contains("SwitchButton("))
+        assertTrue("当前模型与会话必须使用官方 TitleCard", code.contains("TitleCard("))
+        assertTrue("标题必须使用官方 ListHeader", code.contains("ListHeader("))
         assertFalse(
-            "行高只许由设置页行原语兜（56dp 来自 SettingsLayout/SettingsType），抽屉不得自己传 minHeightOverride",
+            "行高统一由 SettingsLayout.RowMinHeight 兜底，抽屉不得自己传 minHeightOverride",
             code.contains("minHeightOverride"),
         )
-        assertFalse("自绘按钮卡必须退场", code.contains("FilledTonalButton("))
     }
 
     @Test
@@ -77,8 +77,8 @@ class SessionDrawerM3EGuardTest {
             code.contains("WearMaterialTheme"),
         )
         assertTrue(
-            "模型列表必须由设置页选项行发射（选中打勾），不再用官方 RadioButton 的圆点",
-            code.contains("choiceRows(") && !code.contains("useRadioButton = true"),
+            "模型列表必须使用官方 Wear M3 RadioButton",
+            code.contains("RadioButton("),
         )
         assertTrue(
             "动态生成与下移让位必须使用 TransformingLazyColumn 官方 animateItem API",

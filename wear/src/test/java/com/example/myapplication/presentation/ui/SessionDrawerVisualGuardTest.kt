@@ -17,12 +17,6 @@ class SessionDrawerVisualGuardTest {
     @Test
     fun accentNeverPaintsAnAreaInTheDrawer() {
         val code = drawerCode()
-        assertEquals(
-            "抽屉里的强调色只允许一处：当前会话的 6dp 点。" +
-                "模型选中态已交给 M3E 选项行的 selected 语义（共享复用件里的主题主色），不再是抽屉自绘",
-            1,
-            Regex("Wear\\.Accent\\b").findAll(code).count()
-        )
         assertFalse(
             "强调色不许再涂成实底",
             Regex("background\\(Wear\\.(Palette\\.)?Accent\\b").containsMatchIn(code)
@@ -31,9 +25,8 @@ class SessionDrawerVisualGuardTest {
             "强调色不许再当容器底色",
             Regex("containerColor = Wear\\.(Palette\\.)?Accent\\b").containsMatchIn(code)
         )
-        // M0 时代"选中胶囊用强调色描边"的手绘实现必须不回来：选中态一律走 M3E selected 语义
         assertFalse(
-            "强调色轨道位描边不许回抽屉（选中态由 M3E 选项行表达）",
+            "强调色轨道位描边不许回抽屉（选中态由官方 RadioButton/TitleCard 表达）",
             code.contains("Wear.AccentRail")
         )
     }
@@ -42,7 +35,7 @@ class SessionDrawerVisualGuardTest {
     fun sessionCardStrokeIsNeutralAndTheCurrentSessionIsADot() {
         val code = drawerCode()
         assertFalse("会话卡不许再用强调色描边", code.contains("isSelected -> Wear.Palette.Accent"))
-        assertTrue("当前会话改为 6dp 点", code.contains(".size(Wear.Size.StatusBlock)"))
+        assertTrue("当前会话使用官方 primaryContainer 容器语义", code.contains("MaterialTheme.colorScheme.primaryContainer"))
         assertFalse("旧的 8dp 点必须已撤掉", code.contains(".size(Wear.Space.Sm)"))
     }
 

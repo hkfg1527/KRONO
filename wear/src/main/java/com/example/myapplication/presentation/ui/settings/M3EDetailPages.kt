@@ -154,10 +154,10 @@ private fun M3EDetailHeader(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             contentColor = MaterialTheme.colorScheme.onSurface,
         ),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        contentPadding = SettingsLayout.RowContentPadding,
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
+            .heightIn(min = SettingsLayout.RowMinHeight)
             .testTag(M3E_DETAIL_HEADER_TAG),
     ) {
         Row(
@@ -218,7 +218,7 @@ internal fun M3ESettingsTextField(
     textAlign: TextAlign = TextAlign.Center,
     keyboardOptions: KeyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
     keyboardActions: KeyboardActions = KeyboardActions.Default,
-    paddingValues: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+    paddingValues: PaddingValues = SettingsLayout.RowContentPadding,
     shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(percent = 50),
     enabled: Boolean = true,
     maxLines: Int = 1,
@@ -256,7 +256,7 @@ internal fun M3ESettingsTextField(
             keyboardActions = keyboardActions,
             decorationBox = { inner ->
                 Box(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(paddingValues),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight).padding(paddingValues),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (value.isEmpty() && placeholder.isNotEmpty()) {
@@ -810,7 +810,7 @@ internal fun M3EProviderProfilesPage(
                                                 context.vibrateConfirm()
                                             }
                                         },
-                                        modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                                         label = {
                                             Text(
                                                 text = renameLabel,
@@ -825,7 +825,7 @@ internal fun M3EProviderProfilesPage(
                             if (isSelected) {
                                 OutlinedButton(
                                     onClick = { pendingOverwrite = option.copy(label = displayName) },
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                                     label = {
                                         Text(
                                             text = stringResource(R.string.settings_provider_update_from_current),
@@ -1633,7 +1633,7 @@ internal fun M3EModelHubPage(
                             }
                         },
                         enabled = !runningDiag,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                         label = {
                             Text(
                                 text = stringResource(
@@ -2127,29 +2127,13 @@ internal fun M3EModelTuningPage(
         }
         item(key = "model_badge") {
             SettingsRowFrame(index = 1, motion = motion) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(percent = 50))
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                    ) {
-                        BrandMarkIcon(baseUrl, tuning.modelId, size = 16.dp)
-                        Text(
-                            text = tuning.modelId.ifBlank { stringResource(R.string.settings_value_empty) },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                SettingsInfoRow(
+                    title = stringResource(R.string.ui_drawer_current_model),
+                    value = tuning.modelId.ifBlank { stringResource(R.string.settings_value_empty) },
+                    leading = { BrandMarkIcon(baseUrl, tuning.modelId, size = 20.dp) },
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    valueColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
             }
         }
         modelTuningSection(

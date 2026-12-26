@@ -24,16 +24,15 @@ class SessionDrawerUnifiedLanguageTest {
     @Test
     fun drawerRowsComeOnlyFromTheSettingsRowPrimitives() {
         val code = drawerCode()
-        assertTrue("入口/会话/值循环行必须是设置页导航行 SettingsNavRow", code.contains("SettingsNavRow("))
-        assertTrue("开关行必须是设置页开关行 SettingsToggleRow", code.contains("SettingsToggleRow("))
-        assertTrue("hero（当前模型）必须是设置页信息行 SettingsInfoRow", code.contains("SettingsInfoRow("))
-        assertTrue("模型候选必须由设置页选项行发射器生成", code.contains("choiceRows("))
+        assertTrue("入口必须使用官方 FilledTonalButton", code.contains("FilledTonalButton("))
+        assertTrue("开关行必须使用官方 SwitchButton", code.contains("SwitchButton("))
+        assertTrue("hero 与会话卡片必须使用官方 TitleCard", code.contains("TitleCard("))
+        assertTrue("模型候选必须使用官方 RadioButton", code.contains("RadioButton("))
+        assertTrue("删除确认必须使用官方 AlertDialog", code.contains("AlertDialog("))
         assertTrue("命中下标必须来自共享纯函数", code.contains("selectedChoiceIndex("))
         assertFalse("手写 M3 导航卡必须退场", code.contains("M3DrawerNavCard"))
         assertFalse("手写 hero 卡必须退场", code.contains("M3ModelHeroCard"))
-        assertFalse("抽屉里不许再出现自绘按钮卡", code.contains("FilledTonalButton("))
-        assertFalse("官方 RadioButton 单选行必须换成设置页选项行（选中打勾）", code.contains("useRadioButton = true"))
-        assertFalse("行高只许由设置页行原语自己兜，抽屉不得传 minHeightOverride", code.contains("minHeightOverride"))
+        assertFalse("行高只许由 SettingsLayout.RowMinHeight 统一兜底，抽屉不得传 minHeightOverride", code.contains("minHeightOverride"))
     }
 
     @Test
@@ -57,12 +56,8 @@ class SessionDrawerUnifiedLanguageTest {
             hits,
         )
         assertTrue(
-            "根页标题必须就是设置页的分区标题 SettingsGroupLabel（抽屉不再自带标题字号）",
-            drawerCode().contains("SettingsGroupLabel("),
-        )
-        assertTrue(
-            "子页标题必须用设置页标题条 SettingsHeaderRow",
-            drawerCode().contains("SettingsHeaderRow("),
+            "全部页面标题必须使用 Google 官方 Wear M3 ListHeader",
+            drawerCode().contains("ListHeader("),
         )
         assertFalse(
             "抽屉不许再自带标题字号（标题带已退场）",

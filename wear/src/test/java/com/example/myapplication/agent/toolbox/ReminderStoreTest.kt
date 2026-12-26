@@ -793,4 +793,214 @@ class ReminderStoreTest {
             org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(true)
         }
     }
+
+    @Test
+    fun legacyRecordJsonWithoutRepeatOrPausedDefaultsSafely() {
+        val legacyJson = org.json.JSONObject().apply {
+            put("id", "legacy-1")
+            put("title", "旧提醒")
+            put("due_at_ms", 10_000L)
+            put("zone", "UTC")
+            put("dedupe_key", "legacy-key")
+            put("revision", 1)
+            put("status", "scheduled")
+            put("delivery_mode", "exact")
+            put("delivery_guaranteed", true)
+            put("updated_at_ms", 100L)
+        }
+        val parsed = ReminderRecord.fromJson(legacyJson)
+        assertEquals(ReminderRepeat.ONCE.wire, parsed.repeat)
+        assertFalse(parsed.paused)
+
+        val serialized = parsed.toJson()
+        assertEquals("once", serialized.getString("repeat"))
+        assertFalse(serialized.getBoolean("paused"))
+
+        val unknownRepeatJson = org.json.JSONObject(legacyJson.toString()).apply {
+            put("repeat", "monthly")
+            put("paused", true)
+        }
+        val parsedUnknown = ReminderRecord.fromJson(unknownRepeatJson)
+        assertEquals(ReminderRepeat.ONCE.wire, parsedUnknown.repeat)
+        assertTrue(parsedUnknown.paused)
+    }
+
+    @Test
+    fun nextOccurrenceMsHandlesDailyWeekdaysWeeklyAndDstTransitions() {
+        // ONCE returns null
+        assertEquals(
+            null,
+            nextOccurrenceMs(Instant.parse("2026-12-25T09:00:00Z").toEpochMilli(), "UTC", ReminderRepeat.ONCE, 0L)
+        )
+
+        // DAILY spring-forward DST in America/New_York: 2026-03-07 09:00 EST -> 2026-03-08 09:00 EDT (23h)
+        val springBase = Instant.parse("2026-03-07T14:00:00Z").toEpochMilli()
+        val springNext = nextOccurrenceMs(springBase, "America/New_York", ReminderRepeat.DAILY, springBase)!!
+        assertEquals(Instant.parse("2026-03-08T13:00:00Z").toEpochMilli(), springNext)
+        assertEquals(23 * 3_600_000L, springNext - springBase)
+
+        // DAILY fall-back DST in America/New_York: 2026-10-31 09:00 EDT -> 2026-11-01 09:00 EST (25h)
+        val fallBase = Instant.parse("2026-10-31T13:00:00Z").toEpochMilli()
+        val fallNext = nextOccurrenceMs(fallBase, "America/New_York", ReminderRepeat.DAILY, fallBase)!!
+        assertEquals(Instant.parse("2026-11-01T14:00:00Z").toEpochMilli(), fallNext)
+        assertEquals(25 * 3_600_000L, fallNext - fallBase)
+
+        // WEEKDAYS skips Saturday and Sunday: Friday 2026-12-25 -> Monday 2026-12-28
+        val friday = Instant.parse("2026-12-25T09:00:00Z").toEpochMilli()
+        val monday = Instant.parse("2026-12-28T09:00:00Z").toEpochMilli()
+        assertEquals(monday, nextOccurrenceMs(friday, "UTC", ReminderRepeat.WEEKDAYS, friday))
+
+        // WEEKDAYS catches up past-due reminder to strictly future weekday
+        val pastDueNow = Instant.parse("2026-12-26T15:00:00Z").toEpochMilli() // Saturday
+        assertEquals(monday, nextOccurrenceMs(friday, "UTC", ReminderRepeat.WEEKDAYS, pastDueNow))
+
+        // WEEKLY advances by 7 local days and jumps past-due weeks
+        val nextFriday = Instant.parse("2027-01-01T09:00:00Z").toEpochMilli()
+        val twoFridays = Instant.parse("2027-01-08T09:00:00Z").toEpochMilli()
+        assertEquals(nextFriday, nextOccurrenceMs(friday, "UTC", ReminderRepeat.WEEKLY, friday))
+        assertEquals(twoFridays, nextOccurrenceMs(friday, "UTC", ReminderRepeat.WEEKLY, nextFriday))
+    }
+
+    @Test
+    fun dailyRecurringReminderNotifiesOnceAndReschedulesNextRevision() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("test_reminders_recurring", Context.MODE_PRIVATE).apply {
+            edit().clear().commit()
+        }
+        val t0 = Instant.parse("2026-12-25T08:00:00Z").toEpochMilli()
+        val due1 = Instant.parse("2026-12-25T09:00:00Z").toEpochMilli()
+        val due2 = Instant.parse("2026-12-26T09:00:00Z").toEpochMilli()
+        val due3 = Instant.parse("2026-12-27T09:00:00Z").toEpochMilli()
+        val now = AtomicLong(t0)
+        val scheduler = RecordingScheduler(ScheduleOutcome.EXACT)
+        val notifier = RecordingNotifier()
+        val store = ReminderStore(prefs, scheduler, notifier, { true }, now::get)
+
+        val added = store.add("吃维生素", due1, zoneId = "UTC", repeat = "daily")
+        val id = added.getString("id")
+        assertEquals("daily", added.getString("repeat"))
+        assertFalse(added.getBoolean("paused"))
+        assertEquals(1, scheduler.scheduled.size)
+
+        // Trigger revision 1
+        now.set(due1)
+        assertTrue(store.onTrigger(id, revision = 1))
+        assertEquals(1, notifier.notified.size)
+        assertEquals(2, scheduler.scheduled.size)
+        assertEquals(2, scheduler.scheduled.last().revision)
+        assertEquals(due2, scheduler.scheduled.last().dueAtMs)
+
+        // Duplicate trigger of old revision 1 must return false without notifying or advancing
+        assertFalse(store.onTrigger(id, revision = 1))
+        assertEquals(1, notifier.notified.size)
+        assertEquals(2, scheduler.scheduled.size)
+
+        val listed = store.list().getJSONArray("items").getJSONObject(0)
+        assertEquals("scheduled", listed.getString("status"))
+        assertEquals(2, listed.getInt("revision"))
+        assertEquals(due2, listed.getLong("due_at_ms"))
+        assertEquals("daily", listed.getString("repeat"))
+
+        // Trigger revision 2 advances to revision 3
+        now.set(due2)
+        assertTrue(store.onTrigger(id, revision = 2))
+        assertEquals(2, notifier.notified.size)
+        val afterSecond = store.list().getJSONArray("items").getJSONObject(0)
+        assertEquals(3, afterSecond.getInt("revision"))
+        assertEquals(due3, afterSecond.getLong("due_at_ms"))
+    }
+
+    @Test
+    fun pauseCancelsAlarmSkipsRescheduleAndResumeRearmsOrRejectsPastDueOnce() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("test_reminders_pause_resume", Context.MODE_PRIVATE).apply {
+            edit().clear().commit()
+        }
+        val t0 = Instant.parse("2026-12-25T08:00:00Z").toEpochMilli() // Friday
+        val dueFri = Instant.parse("2026-12-25T09:00:00Z").toEpochMilli()
+        val dueMon = Instant.parse("2026-12-28T09:00:00Z").toEpochMilli()
+        val now = AtomicLong(t0)
+        val scheduler = RecordingScheduler(ScheduleOutcome.EXACT)
+        val notifier = RecordingNotifier()
+        val store = ReminderStore(prefs, scheduler, notifier, { true }, now::get)
+
+        val recurringId = store.add("站会", dueFri, zoneId = "UTC", repeat = "weekdays").getString("id")
+        val onceId = store.add("取快递", dueFri, zoneId = "UTC", repeat = "once").getString("id")
+
+        // Pause both
+        val pausedRecurring = store.pause(recurringId)
+        assertEquals("paused", pausedRecurring.getString("status"))
+        assertTrue(pausedRecurring.getBoolean("paused"))
+        assertEquals("paused", pausedRecurring.getString("delivery_mode"))
+        assertFalse(pausedRecurring.getBoolean("delivery_guaranteed"))
+        assertEquals(2, pausedRecurring.getInt("revision"))
+        assertEquals("invalid_state", store.pause(recurringId).getString("error_type"))
+        store.pause(onceId)
+        assertEquals(listOf(recurringId, onceId), scheduler.cancelled)
+
+        // Status summary exposes whitelist counters without leaking title or dedupeKey
+        val summary = store.statusSummary(recurringId)
+        assertEquals(2, summary.getInt("scheduled_count"))
+        assertEquals(2, summary.getInt("paused_count"))
+        assertEquals(1, summary.getInt("recurring_count"))
+        assertEquals(0, summary.getInt("exact_scheduled_count"))
+        val summaryText = summary.toString()
+        assertFalse(summaryText.contains("站会"))
+        assertFalse(summaryText.contains("dedupe"))
+
+        // Past-due stale triggers and reboot reschedules must skip paused reminders
+        now.set(Instant.parse("2026-12-26T10:00:00Z").toEpochMilli()) // Saturday
+        assertFalse(store.onTrigger(recurringId, revision = 1))
+        assertFalse(store.onTrigger(recurringId, revision = 2))
+        assertTrue(notifier.notified.isEmpty())
+        scheduler.scheduled.clear()
+        assertEquals(0, store.rescheduleAll())
+        assertTrue(scheduler.scheduled.isEmpty())
+
+        // Resume recurring past-due reminder advances to Monday at revision + 1
+        val resumedRecurring = store.resume(recurringId)
+        assertEquals("scheduled", resumedRecurring.getString("status"))
+        assertFalse(resumedRecurring.getBoolean("paused"))
+        assertEquals(3, resumedRecurring.getInt("revision"))
+        assertEquals(dueMon, resumedRecurring.getLong("due_at_ms"))
+        assertEquals("exact", resumedRecurring.getString("delivery_mode"))
+        assertTrue(resumedRecurring.getBoolean("delivery_guaranteed"))
+        assertEquals(listOf(recurringId), scheduler.scheduled.map { it.id })
+        assertEquals("invalid_state", store.resume(recurringId).getString("error_type"))
+
+        // Resume past-due ONCE reminder fails with past_due_time and stays paused
+        val resumedOnce = store.resume(onceId)
+        assertEquals("error", resumedOnce.getString("status"))
+        assertEquals("past_due_time", resumedOnce.getString("error_type"))
+        val onceSummary = store.statusSummary(onceId).getJSONObject("reminder")
+        assertTrue(onceSummary.getBoolean("paused"))
+    }
+
+    @Test
+    fun invalidRepeatIsRejectedWithoutSideEffects() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("test_reminders_invalid_repeat", Context.MODE_PRIVATE).apply {
+            edit().clear().commit()
+        }
+        val baseMs = Instant.parse("2026-12-25T10:00:00Z").toEpochMilli()
+        val scheduler = RecordingScheduler(ScheduleOutcome.EXACT)
+        val store = ReminderStore(prefs, scheduler, RecordingNotifier(), { true }, { baseMs })
+
+        val badAdd = store.add("喝水", baseMs + 60_000L, zoneId = "UTC", repeat = "monthly")
+        assertEquals("error", badAdd.getString("status"))
+        assertEquals("invalid_repeat", badAdd.getString("error_type"))
+        assertTrue(scheduler.scheduled.isEmpty())
+        assertEquals(0, store.list(includeHistory = true).getInt("count"))
+
+        val valid = store.add("喝水", baseMs + 60_000L, zoneId = "UTC", repeat = "daily")
+        val id = valid.getString("id")
+        val badUpdate = store.update(id, repeat = "yearly")
+        assertEquals("error", badUpdate.getString("status"))
+        assertEquals("invalid_repeat", badUpdate.getString("error_type"))
+        assertEquals(1, scheduler.scheduled.size)
+        assertTrue(scheduler.cancelled.isEmpty())
+        val current = store.list().getJSONArray("items").getJSONObject(0)
+        assertEquals("daily", current.getString("repeat"))
+        assertEquals(1, current.getInt("revision"))
+    }
 }

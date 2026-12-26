@@ -1403,7 +1403,10 @@ class AgentToolRegistry(
                 val dueMs = parseDueMs(args.optString("due_iso", ""))
                     ?: return errorJson("invalid_due_time", "due_iso 必须是 ISO-8601 UTC 或本地时间")
                 val dedupe = args.optString("dedupe_key", "").ifBlank { null }
-                store.add(args.optString("title", ""), dueMs, zone, dedupe)
+                val repeat = if (args.has("repeat") && !args.isNull("repeat") && args.optString("repeat").isNotBlank()) {
+                    args.optString("repeat")
+                } else com.example.myapplication.agent.toolbox.ReminderRepeat.ONCE.wire
+                store.add(args.optString("title", ""), dueMs, zone, dedupe, repeat)
             }
             "update" -> {
                 val id = args.optString("id", "").trim()
@@ -1416,7 +1419,20 @@ class AgentToolRegistry(
                 val zoneArg = if (args.has("zone") && !args.isNull("zone") && args.optString("zone").isNotBlank()) {
                     args.optString("zone")
                 } else null
-                store.update(id, title, dueMs, zoneArg)
+                val repeatArg = if (args.has("repeat") && !args.isNull("repeat") && args.optString("repeat").isNotBlank()) {
+                    args.optString("repeat")
+                } else null
+                store.update(id, title, dueMs, zoneArg, repeatArg)
+            }
+            "pause" -> {
+                val id = args.optString("id", "").trim()
+                if (id.isEmpty()) return errorJson("invalid_id", "id 不可为空")
+                store.pause(id)
+            }
+            "resume" -> {
+                val id = args.optString("id", "").trim()
+                if (id.isEmpty()) return errorJson("invalid_id", "id 不可为空")
+                store.resume(id)
             }
             "cancel" -> {
                 val id = args.optString("id", "").trim()

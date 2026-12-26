@@ -101,14 +101,15 @@ internal object WatchTools {
             add(tool(name, kind + "add 需 text，list 可按 query 搜索，每页 10 条，其他动作需 id。",
                 listOf("action"), props))
         }
-        add(tool("reminder", "本机持久化定时提醒：add/update 需 title 与 due_iso（ISO-8601 UTC 或本地时间+zone），支持 dedupe_key 去重，cancel/snooze 需 id，snooze 默认稍后 5 分钟，list 可用 window 查 today 今天、tomorrow 明天或 next_7_days 含今天七个自然日，按 zone（默认手表时区），不传查全部，status 查询通知权限/渠道/精确闹钟就绪状态与白名单投递及未决对账计数（不返回提醒标题或正文，可选传 id）。通知权限不足或非精确闹钟会明确返回 delivery_guaranteed=false。",
+        add(tool("reminder", "本机持久化定时提醒：add/update 需 title 与 due_iso（ISO-8601 UTC 或本地时间+zone），支持 dedupe_key 去重及 repeat（once/daily/weekdays/weekly）重复规则，pause/resume 暂停或恢复待触发提醒，cancel/snooze 需 id，snooze 默认稍后 5 分钟，list 可用 window 查 today 今天、tomorrow 明天或 next_7_days 含今天七个自然日，按 zone（默认手表时区），不传查全部，status 查询通知权限/渠道/精确闹钟就绪状态与白名单投递及未决对账计数（不返回提醒标题或正文，可选传 id）。通知权限不足或非精确闹钟会明确返回 delivery_guaranteed=false。",
             listOf("action"), JSONObject()
-                .property("action", field(options = listOf("add", "list", "status", "update", "cancel", "snooze")))
+                .property("action", field(options = listOf("add", "list", "status", "update", "cancel", "pause", "resume", "snooze")))
                 .property("id", field())
                 .property("title", field())
                 .property("due_iso", field())
                 .property("zone", field())
                 .property("dedupe_key", field())
+                .property("repeat", field(options = ReminderRepeat.values().map { it.wire }))
                 .property("delay_ms", field("integer").property("minimum", ReminderStore.MIN_SNOOZE_MS)
                     .property("maximum", ReminderStore.MAX_SNOOZE_MS))
                 .property("window", field(options = listOf("today", "tomorrow", "next_7_days")))

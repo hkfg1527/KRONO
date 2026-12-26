@@ -72,15 +72,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import androidx.wear.compose.material3.AlertDialog
+import androidx.wear.compose.material3.AlertDialogDefaults
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.Card
 import androidx.wear.compose.material3.CardDefaults
+import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.IconButton
+import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.OutlinedButton
+import androidx.wear.compose.material3.RadioButton
+import androidx.wear.compose.material3.SwitchButton
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TextButton
+import androidx.wear.compose.material3.TitleCard
 import com.example.myapplication.presentation.ui.brand.BrandId
 import com.example.myapplication.presentation.ui.scroll.SilkyMotion
 import com.example.myapplication.presentation.ui.scroll.SilkyMotions
@@ -378,31 +385,45 @@ fun SessionDrawer(
                                 onBack = onBack,
                             ) { motion, showRoot, entrance ->
                                 item(key = "title") {
+                                    val titleText = when {
+                                        showRoot -> stringResource(if (liveTasks.isEmpty()) R.string.ui_drawer_title else R.string.ui_live_tasks)
+                                        quickPageOpen -> stringResource(R.string.ui_drawer_quick)
+                                        menu.page == WingMenuPage.Model -> stringResource(R.string.ui_drawer_section_models)
+                                        else -> stringResource(R.string.ui_drawer_section_sessions)
+                                    }
                                     if (showRoot) {
-                                        SettingsRowFrame(index = 0, motion = motion, playEnter = false) {
-                                            SettingsGroupLabel(
-                                                stringResource(if (liveTasks.isEmpty()) R.string.ui_drawer_title else R.string.ui_live_tasks),
-                                                alignment = Alignment.Center,
+                                        ListHeader(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                        ) {
+                                            Text(
+                                                text = titleText,
+                                                textAlign = TextAlign.Center,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.fillMaxWidth(),
                                             )
                                         }
                                     } else {
-                                        SettingsHeaderRow(
-                                            title = when {
-                                                quickPageOpen -> stringResource(R.string.ui_drawer_quick)
-                                                menu.page == WingMenuPage.Model ->
-                                                    stringResource(R.string.ui_drawer_section_models)
-
-                                                else -> stringResource(R.string.ui_drawer_section_sessions)
-                                            },
-                                            motion = motion,
-                                            onBack = {
-                                                context.vibrateTick()
-                                                onBack()
-                                            },
-                                            pillWrapped = true,
-                                            pillBorderColor = MaterialTheme.colorScheme.primary,
-                                            pillContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        )
+                                        Card(
+                                            onClick = onBack,
+                                            shape = CircleShape,
+                                            colors = CardDefaults.cardColors(
+                                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                text = titleText,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                textAlign = TextAlign.Center,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
                                     }
                                 }
 
@@ -418,21 +439,24 @@ fun SessionDrawer(
                                                         playEnter = false,
                                                     ) {
                                                         when (row) {
-                                                            DrawerQuickRow.Thinking -> SettingsToggleRow(
-                                                                title = stringResource(R.string.settings_row_default_thinking),
+                                                            DrawerQuickRow.Thinking -> SwitchButton(
                                                                 checked = thinkingEnabled,
                                                                 onCheckedChange = { next ->
                                                                     prefs.defaultThinkingEnabled = next
                                                                     SettingsChangeBus.bump()
                                                                     prefRevision++
                                                                 },
+                                                                modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                                label = {
+                                                                    Text(
+                                                                        text = stringResource(R.string.settings_row_default_thinking),
+                                                                        maxLines = 2,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                    )
+                                                                },
                                                             )
 
-                                                            DrawerQuickRow.ReasoningEffort -> SettingsNavRow(
-                                                                title = stringResource(R.string.settings_row_reasoning_effort),
-                                                                value = stringResource(
-                                                                    DrawerQuickLabels.reasoningEffortLabel(reasoningEffort)
-                                                                ),
+                                                            DrawerQuickRow.ReasoningEffort -> FilledTonalButton(
                                                                 onClick = {
                                                                     context.vibrateTick()
                                                                     prefs.reasoningEffort = DrawerQuickLabels
@@ -440,33 +464,58 @@ fun SessionDrawer(
                                                                     SettingsChangeBus.bump()
                                                                     prefRevision++
                                                                 },
+                                                                modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                                label = {
+                                                                    Text(
+                                                                        text = stringResource(R.string.settings_row_reasoning_effort),
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                    )
+                                                                },
+                                                                secondaryLabel = {
+                                                                    Text(
+                                                                        text = stringResource(DrawerQuickLabels.reasoningEffortLabel(reasoningEffort)),
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                    )
+                                                                },
                                                             )
 
-                                                            DrawerQuickRow.SubAgent -> SettingsToggleRow(
-                                                                title = stringResource(R.string.ui_drawer_subagent),
+                                                            DrawerQuickRow.SubAgent -> SwitchButton(
                                                                 checked = subAgentEnabled,
                                                                 onCheckedChange = { next ->
                                                                     prefs.subAgentEnabled = next
                                                                     SettingsChangeBus.bump()
                                                                     prefRevision++
                                                                 },
+                                                                modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                                label = {
+                                                                    Text(
+                                                                        text = stringResource(R.string.ui_drawer_subagent),
+                                                                        maxLines = 2,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                    )
+                                                                },
                                                             )
 
-                                                            DrawerQuickRow.Mcp -> SettingsToggleRow(
-                                                                title = stringResource(R.string.settings_row_mcp_enabled),
+                                                            DrawerQuickRow.Mcp -> SwitchButton(
                                                                 checked = mcpEnabled,
                                                                 onCheckedChange = { next ->
                                                                     prefs.isMcpEnabled = next
                                                                     SettingsChangeBus.bump()
                                                                     prefRevision++
                                                                 },
+                                                                modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                                label = {
+                                                                    Text(
+                                                                        text = stringResource(R.string.settings_row_mcp_enabled),
+                                                                        maxLines = 2,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                    )
+                                                                },
                                                             )
 
-                                                            DrawerQuickRow.Sandbox -> SettingsNavRow(
-                                                                title = stringResource(R.string.ui_drawer_sandbox_level),
-                                                                value = stringResource(
-                                                                    DrawerQuickLabels.sandboxLabel(sandboxLevel)
-                                                                ),
+                                                            DrawerQuickRow.Sandbox -> FilledTonalButton(
                                                                 onClick = {
                                                                     context.vibrateTick()
                                                                     prefs.sandboxLevel =
@@ -474,13 +523,24 @@ fun SessionDrawer(
                                                                     SettingsChangeBus.bump()
                                                                     prefRevision++
                                                                 },
+                                                                modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                                label = {
+                                                                    Text(
+                                                                        text = stringResource(R.string.ui_drawer_sandbox_level),
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                    )
+                                                                },
+                                                                secondaryLabel = {
+                                                                    Text(
+                                                                        text = stringResource(DrawerQuickLabels.sandboxLabel(sandboxLevel)),
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                    )
+                                                                },
                                                             )
 
-                                                            DrawerQuickRow.Approval -> SettingsNavRow(
-                                                                title = stringResource(R.string.ui_drawer_tool_approval),
-                                                                value = stringResource(
-                                                                    DrawerQuickLabels.approvalLabel(approvalPolicy)
-                                                                ),
+                                                            DrawerQuickRow.Approval -> FilledTonalButton(
                                                                 onClick = {
                                                                     context.vibrateTick()
                                                                     prefs.toolApprovalPolicy =
@@ -488,15 +548,37 @@ fun SessionDrawer(
                                                                     SettingsChangeBus.bump()
                                                                     prefRevision++
                                                                 },
+                                                                modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                                label = {
+                                                                    Text(
+                                                                        text = stringResource(R.string.ui_drawer_tool_approval),
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                    )
+                                                                },
+                                                                secondaryLabel = {
+                                                                    Text(
+                                                                        text = stringResource(DrawerQuickLabels.approvalLabel(approvalPolicy)),
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                    )
+                                                                },
                                                             )
 
-                                                            DrawerQuickRow.AutoSpeak -> SettingsToggleRow(
-                                                                title = stringResource(R.string.settings_row_auto_speak),
+                                                            DrawerQuickRow.AutoSpeak -> SwitchButton(
                                                                 checked = autoSpeak,
                                                                 onCheckedChange = { next ->
                                                                     prefs.autoSpeakReplies = next
                                                                     SettingsChangeBus.bump()
                                                                     prefRevision++
+                                                                },
+                                                                modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                                label = {
+                                                                    Text(
+                                                                        text = stringResource(R.string.settings_row_auto_speak),
+                                                                        maxLines = 2,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                    )
                                                                 },
                                                             )
                                                         }
@@ -509,63 +591,74 @@ fun SessionDrawer(
                                     !showRoot && menu.page == WingMenuPage.Model -> {
                                         item(key = "model_hero") {
                                             SettingsRowFrame(index = 1, motion = motion, playEnter = false) {
-                                                SettingsInfoRow(
-                                                    title = stringResource(R.string.ui_drawer_current_model),
-                                                    value = activeModelLabel.ifBlank {
-                                                        stringResource(R.string.ui_drawer_no_models)
-                                                    },
-                                                    subtitle = if (hasModels) {
-                                                        stringResource(
-                                                            R.string.ui_drawer_model_count,
-                                                            availableModels.size,
-                                                        )
-                                                    } else {
-                                                        null
-                                                    },
-                                                    valueColor = MaterialTheme.colorScheme.primary,
-                                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                    leading = {
-                                                        BrandMarkBadge(
-                                                            badge = activeMeta.badge,
-                                                            size = 28.dp,
+                                                TitleCard(
+                                                    title = {
+                                                        Text(
+                                                            text = activeModelLabel.ifBlank {
+                                                                stringResource(R.string.ui_drawer_no_models)
+                                                            },
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
                                                         )
                                                     },
+                                                    subtitle = {
+                                                        Text(
+                                                            text = if (hasModels) {
+                                                                stringResource(
+                                                                    R.string.ui_drawer_model_count,
+                                                                    availableModels.size,
+                                                                )
+                                                            } else {
+                                                                stringResource(R.string.ui_drawer_current_model)
+                                                            },
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    },
+                                                    colors = CardDefaults.cardColors(
+                                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        titleColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        subtitleColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    ),
+                                                    contentPadding = SettingsLayout.RowContentPadding,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = SettingsLayout.RowMinHeight),
                                                 )
                                             }
                                         }
                                         if (hasModels) {
                                             val selectedIdx = selectedChoiceIndex(availableModels, currentModelName)
-                                            choiceRows(
-                                                options = availableModels,
-                                                selectedIndex = selectedIdx,
-                                                motion = motion,
-                                                keyOf = { "model_$it" },
-                                                labelOf = { aliases[it.lowercase()] ?: ModelLabels.label(it) },
-                                                firstFrameIndex = 2,
-                                                itemModifier = { index ->
-                                                    Modifier.animateItem(
-                                                        fadeInSpec = itemFadeInSpec,
-                                                        placementSpec = itemPlacementSpec,
-                                                        fadeOutSpec = itemFadeOutSpec,
-                                                    ).graphicsLayer {
-                                                        // 首屏候选只轻微错峰位移，首帧保持可读，不重复淡入。
-                                                        val progress = WingMenuTransformMath.childProgress(
-                                                            entrance.value, index, SilkyMotions.M3e.enterMaxIndex,
+                                            items(
+                                                count = availableModels.size,
+                                                key = { idx -> "model_${availableModels[idx]}" },
+                                            ) { index ->
+                                                val modelId = availableModels[index]
+                                                val isSelected = index == selectedIdx
+                                                val meta = remember(modelId, modelConfigsById, baseUrl, isSelected) {
+                                                    DrawerModelPresenter.projectModel(
+                                                        modelId = modelId,
+                                                        config = modelConfigsById[modelId.lowercase()],
+                                                        baseUrl = baseUrl,
+                                                        isActiveModel = isSelected,
+                                                    )
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .animateItem(
+                                                            fadeInSpec = itemFadeInSpec,
+                                                            placementSpec = itemPlacementSpec,
+                                                            fadeOutSpec = itemFadeOutSpec,
                                                         )
-                                                        translationY = WingMenuTransformMath.ChildRiseDp.toPx() * (1f - progress)
-                                                    }
-                                                },
-                                                rowWrapper = { index, _ ->
-                                                    val modelId = availableModels[index]
-                                                    val isSelected = index == selectedIdx
-                                                    val meta = remember(modelId, modelConfigsById, baseUrl, isSelected) {
-                                                        DrawerModelPresenter.projectModel(
-                                                            modelId = modelId,
-                                                            config = modelConfigsById[modelId.lowercase()],
-                                                            baseUrl = baseUrl,
-                                                            isActiveModel = isSelected,
-                                                        )
-                                                    }
+                                                        .graphicsLayer {
+                                                            val progress = WingMenuTransformMath.childProgress(
+                                                                entrance.value, index, SilkyMotions.M3e.enterMaxIndex,
+                                                            )
+                                                            translationY = WingMenuTransformMath.ChildRiseDp.toPx() * (1f - progress)
+                                                        },
+                                                ) {
                                                     SettingsRowFrame(
                                                         index = 2 + index,
                                                         motion = motion,
@@ -577,18 +670,14 @@ fun SessionDrawer(
                                                             onClick = { onSelectModel?.invoke(modelId) },
                                                         )
                                                     }
-                                                },
-                                                onPick = { model ->
-                                                    onSelectModel?.invoke(model)
                                                 }
-                                            )
+                                            }
                                         }
                                     }
 
                                     !showRoot && menu.page == WingMenuPage.Session -> {
-                                        // Keep navigation at fixed keys/positions while replacing the page.
-                                        if (history != null) {
-                                            if (onHistoryQuery != null) item(key = "history_search") {
+                                        if (history != null && onHistoryQuery != null) {
+                                            item(key = "history_search") {
                                                 SettingsRowFrame(index = 1, motion = motion, playEnter = false) {
                                                     HistorySearchBar(
                                                         query = history.query,
@@ -606,17 +695,25 @@ fun SessionDrawer(
                                                     page.previousOffset?.let { offset ->
                                                         OutlinedButton(
                                                             onClick = { onHistoryPage(offset) },
-                                                            modifier = Modifier.weight(1f),
+                                                            modifier = Modifier.weight(1f).heightIn(min = SettingsLayout.RowMinHeight),
                                                         ) {
-                                                            Text(stringResource(R.string.ui_history_previous))
+                                                            Text(
+                                                                text = stringResource(R.string.ui_history_previous),
+                                                                textAlign = TextAlign.Center,
+                                                                modifier = Modifier.fillMaxWidth(),
+                                                            )
                                                         }
                                                     }
                                                     page.nextOffset?.let { offset ->
                                                         OutlinedButton(
                                                             onClick = { onHistoryPage(offset) },
-                                                            modifier = Modifier.weight(1f),
+                                                            modifier = Modifier.weight(1f).heightIn(min = SettingsLayout.RowMinHeight),
                                                         ) {
-                                                            Text(stringResource(R.string.ui_history_next))
+                                                            Text(
+                                                                text = stringResource(R.string.ui_history_next),
+                                                                textAlign = TextAlign.Center,
+                                                                modifier = Modifier.fillMaxWidth(),
+                                                            )
                                                         }
                                                     }
                                                 }
@@ -624,71 +721,121 @@ fun SessionDrawer(
                                         }
                                         item(key = "session_compact") {
                                             SettingsRowFrame(index = 1, motion = motion, playEnter = false) {
-                                                SettingsNavRow(
-                                                    title = stringResource(R.string.ui_drawer_compact_now),
-                                                    value = "",
-                                                    enabled = !historyReadOnly,
+                                                FilledTonalButton(
                                                     onClick = {
                                                         context.vibrateTick()
                                                         onCompactNow()
+                                                    },
+                                                    enabled = !historyReadOnly,
+                                                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                    label = {
+                                                        Text(
+                                                            text = stringResource(R.string.ui_drawer_compact_now),
+                                                            textAlign = TextAlign.Center,
+                                                            maxLines = 1,
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                        )
                                                     },
                                                 )
                                             }
                                         }
                                         item(key = "session_new") {
                                             SettingsRowFrame(index = 2, motion = motion, playEnter = false) {
-                                                SettingsNavRow(
-                                                    title = stringResource(R.string.ui_drawer_new_chat),
-                                                    value = "",
-                                                    enabled = !historyReadOnly,
+                                                Button(
                                                     onClick = {
                                                         context.vibrateTick()
                                                         onCreateSession()
+                                                    },
+                                                    enabled = !historyReadOnly,
+                                                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                    label = {
+                                                        Text(
+                                                            text = stringResource(R.string.ui_drawer_new_chat),
+                                                            textAlign = TextAlign.Center,
+                                                            maxLines = 1,
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                        )
                                                     },
                                                 )
                                             }
                                         }
                                         if (history != null) {
                                             if (history.loading) item(key = "history_loading") {
-                                                SettingsInfoRow(
-                                                    title = stringResource(R.string.ui_history_loading), value = "",
-                                                )
+                                                Card(
+                                                    onClick = {},
+                                                    enabled = false,
+                                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                                                    contentPadding = SettingsLayout.RowContentPadding,
+                                                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(R.string.ui_history_loading),
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
                                             }
                                             if (history.pageFailed) item(key = "history_retry") {
-                                                SettingsNavRow(
-                                                    title = stringResource(R.string.ui_history_page_failed),
-                                                    value = stringResource(R.string.ui_history_retry),
+                                                OutlinedButton(
                                                     onClick = { onHistoryPage(history.requestedOffset) },
+                                                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                    label = {
+                                                        Text(
+                                                            text = stringResource(R.string.ui_history_page_failed),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    },
+                                                    secondaryLabel = {
+                                                        Text(stringResource(R.string.ui_history_retry))
+                                                    },
                                                 )
                                             }
                                             if (history.selectionFailed) item(key = "history_open_failed") {
-                                                SettingsInfoRow(
-                                                    title = stringResource(R.string.ui_history_open_failed),
-                                                    subtitle = stringResource(R.string.ui_history_open_retry),
+                                                TitleCard(
+                                                    title = { Text(stringResource(R.string.ui_history_open_failed)) },
+                                                    subtitle = { Text(stringResource(R.string.ui_history_open_retry)) },
+                                                    colors = CardDefaults.cardColors(containerColor = dangerContainerColor()),
+                                                    contentPadding = SettingsLayout.RowContentPadding,
+                                                    modifier = Modifier.fillMaxWidth(),
                                                 )
                                             }
                                             if (historyReadOnly) item(key = "history_read_only") {
-                                                SettingsInfoRow(title = stringResource(R.string.ui_history_read_only), value = "")
+                                                TitleCard(
+                                                    title = { Text(stringResource(R.string.ui_history_read_only)) },
+                                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                                                    contentPadding = SettingsLayout.RowContentPadding,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
                                             } else if (page?.limited == true) item(key = "history_limited") {
-                                                SettingsInfoRow(
-                                                    title = stringResource(R.string.ui_history_limited),
-                                                    subtitle = stringResource(R.string.ui_history_originals_kept),
+                                                TitleCard(
+                                                    title = { Text(stringResource(R.string.ui_history_limited)) },
+                                                    subtitle = { Text(stringResource(R.string.ui_history_originals_kept)) },
+                                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                                                    contentPadding = SettingsLayout.RowContentPadding,
+                                                    modifier = Modifier.fillMaxWidth(),
                                                 )
                                             }
                                             if (page != null) {
                                                 if (visibleSessions.isEmpty()) item(key = "history_empty") {
-                                                    SettingsInfoRow(
-                                                        title = stringResource(R.string.ui_history_empty), value = "",
+                                                    TitleCard(
+                                                        title = { Text(stringResource(R.string.ui_history_empty)) },
+                                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                                                        contentPadding = SettingsLayout.RowContentPadding,
+                                                        modifier = Modifier.fillMaxWidth(),
                                                     )
                                                 } else item(key = "history_range") {
-                                                    SettingsInfoRow(
-                                                        title = stringResource(
-                                                            R.string.ui_history_range,
-                                                            page.offset + 1,
-                                                            page.offset + visibleSessions.size,
-                                                        ),
-                                                        value = "",
-                                                    )
+                                                    ListHeader(modifier = Modifier.fillMaxWidth()) {
+                                                        Text(
+                                                            text = stringResource(
+                                                                R.string.ui_history_range,
+                                                                page.offset + 1,
+                                                                page.offset + visibleSessions.size,
+                                                            ),
+                                                            textAlign = TextAlign.Center,
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -712,20 +859,25 @@ fun SessionDrawer(
                                                 )
                                             }
                                         }
-                                        // 与根页那颗「系统设置」并存：会话页尾也留一个出口（HEAD 的既有行为，
-                                        // QuickMenuAndInboxTest 从会话子页一路点到这里，删除等于让用户翻回根页）。
                                         item(key = "session_settings") {
                                             SettingsRowFrame(
                                                 index = visibleSessions.size + 3,
                                                 motion = motion,
                                                 playEnter = false,
                                             ) {
-                                                SettingsNavRow(
-                                                    title = stringResource(R.string.ui_drawer_settings),
-                                                    value = "",
+                                                FilledTonalButton(
                                                     onClick = {
                                                         context.vibrateTick()
                                                         onOpenSettings()
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                    label = {
+                                                        Text(
+                                                            text = stringResource(R.string.ui_drawer_settings),
+                                                            textAlign = TextAlign.Center,
+                                                            maxLines = 1,
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                        )
                                                     },
                                                 )
                                             }
@@ -733,31 +885,52 @@ fun SessionDrawer(
                                     }
 
                                     else -> {
-                                        // 底部月牙常驻，窄屏只留标题，宽屏把附加信息放在同一行。
                                         liveTasks.forEachIndexed { index, task ->
                                             item(key = "live_${task.id}") {
                                                 SettingsRowFrame(index = index + 1, motion = motion, playEnter = false) {
                                                     val waiting = task.taskStatus == TaskStatus.WAITING_APPROVAL
-                                                    SettingsNavRow(
-                                                        title = task.title,
-                                                        titleMaxLines = 1,
-                                                        value = "",
-                                                        subtitle = stringResource(
-                                                            if (waiting) R.string.ui_live_waiting
-                                                            else taskPhases[task.id] ?: R.string.ui_live_running
-                                                        ),
-                                                        trailing = onStopTask?.let { stop ->
-                                                            {
-                                                                ConfirmDeleteButton(
-                                                                    label = stringResource(R.string.ui_bottom_stop),
-                                                                    isDanger = true,
-                                                                    onClick = { stop(task.id) },
-                                                                )
-                                                            }
-                                                        },
+                                                    TitleCard(
                                                         onClick = {
                                                             context.vibrateTick()
                                                             onOpenTask(task.id)
+                                                        },
+                                                        title = {
+                                                            Text(
+                                                                text = task.title,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        },
+                                                        subtitle = {
+                                                            Text(
+                                                                text = stringResource(
+                                                                    if (waiting) R.string.ui_live_waiting
+                                                                    else taskPhases[task.id] ?: R.string.ui_live_running
+                                                                ),
+                                                                maxLines = 1,
+                                                            )
+                                                        },
+                                                        colors = CardDefaults.cardColors(
+                                                            containerColor = if (waiting) dangerContainerColor()
+                                                            else MaterialTheme.colorScheme.secondaryContainer,
+                                                        ),
+                                                        contentPadding = SettingsLayout.RowContentPadding,
+                                                        modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                        content = onStopTask?.let { stop ->
+                                                            {
+                                                                OutlinedButton(
+                                                                    onClick = { stop(task.id) },
+                                                                    colors = dangerButtonColors(),
+                                                                    modifier = Modifier.fillMaxWidth().heightIn(min = Wear.Size.Touch),
+                                                                    label = {
+                                                                        Text(
+                                                                            text = stringResource(R.string.ui_bottom_stop),
+                                                                            textAlign = TextAlign.Center,
+                                                                            modifier = Modifier.fillMaxWidth(),
+                                                                        )
+                                                                    },
+                                                                )
+                                                            }
                                                         },
                                                     )
                                                 }
@@ -770,10 +943,17 @@ fun SessionDrawer(
                                             if (row == DrawerRootRow.Settings) {
                                                 item(key = "owner_artifacts") {
                                                     SettingsRowFrame(index = index + 1, motion = motion, playEnter = false) {
-                                                        SettingsNavRow(
-                                                            title = stringResource(R.string.settings_owner_artifacts),
-                                                            value = "",
+                                                        FilledTonalButton(
                                                             onClick = { artifactsOpen = true },
+                                                            modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                            label = {
+                                                                Text(
+                                                                    text = stringResource(R.string.settings_owner_artifacts),
+                                                                    textAlign = TextAlign.Center,
+                                                                    maxLines = 1,
+                                                                    modifier = Modifier.fillMaxWidth(),
+                                                                )
+                                                            },
                                                         )
                                                     }
                                                 }
@@ -785,56 +965,97 @@ fun SessionDrawer(
                                                     playEnter = false,
                                                 ) {
                                                     when (row) {
-                                                        DrawerRootRow.Models -> SettingsNavRow(
-                                                            title = stringResource(R.string.ui_drawer_section_models),
-                                                            value = if (screenMetrics.rootEntryShowsSubtitle && density.fontScale < 1.15f) activeModelLabel.ifBlank {
-                                                                stringResource(R.string.ui_drawer_no_models)
-                                                            } else "",
-                                                            subtitle = when (heroStatus.taskState) {
-                                                                DrawerTaskState.WAITING_APPROVAL -> stringResource(R.string.ui_live_waiting)
-                                                                DrawerTaskState.RUNNING -> stringResource(R.string.ui_live_running)
-                                                                DrawerTaskState.IDLE -> null
-                                                            },
-                                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                            leading = {
-                                                                BrandMarkBadge(
-                                                                    badge = activeMeta.badge,
-                                                                    size = 28.dp,
-                                                                )
-                                                            },
+                                                        DrawerRootRow.Models -> FilledTonalButton(
                                                             onClick = {
                                                                 context.vibrateTick()
                                                                 menu = WingMenuHierarchy.enter(menu, WingMenuPage.Model)
                                                             },
+                                                            modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                            icon = {
+                                                                BrandMarkBadge(
+                                                                    badge = activeMeta.badge,
+                                                                    size = 24.dp,
+                                                                )
+                                                            },
+                                                            label = {
+                                                                Text(
+                                                                    text = stringResource(R.string.ui_drawer_section_models),
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                )
+                                                            },
+                                                            secondaryLabel = if (screenMetrics.rootEntryShowsSubtitle && density.fontScale < 1.15f) {
+                                                                {
+                                                                    Text(
+                                                                        text = activeModelLabel.ifBlank {
+                                                                            stringResource(R.string.ui_drawer_no_models)
+                                                                        },
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                    )
+                                                                }
+                                                            } else null,
                                                         )
 
-                                                        DrawerRootRow.Sessions -> SettingsNavRow(
-                                                            title = stringResource(R.string.ui_drawer_section_sessions),
-                                                            value = if (screenMetrics.rootEntryShowsSubtitle && history == null) {
-                                                                stringResource(R.string.ui_drawer_sessions_count, sessions.size)
-                                                            } else "",
+                                                        DrawerRootRow.Sessions -> FilledTonalButton(
                                                             onClick = {
                                                                 context.vibrateTick()
                                                                 menu = WingMenuHierarchy.enter(menu, WingMenuPage.Session)
                                                                 onShowHistory()
                                                             },
+                                                            modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                            label = {
+                                                                Text(
+                                                                    text = stringResource(R.string.ui_drawer_section_sessions),
+                                                                    textAlign = TextAlign.Center,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                    modifier = Modifier.fillMaxWidth(),
+                                                                )
+                                                            },
+                                                            secondaryLabel = if (screenMetrics.rootEntryShowsSubtitle && history == null) {
+                                                                {
+                                                                    Text(
+                                                                        text = stringResource(R.string.ui_drawer_sessions_count, sessions.size),
+                                                                        textAlign = TextAlign.Center,
+                                                                        maxLines = 1,
+                                                                        modifier = Modifier.fillMaxWidth(),
+                                                                    )
+                                                                }
+                                                            } else null,
                                                         )
 
-                                                        DrawerRootRow.AgentQuick -> SettingsNavRow(
-                                                            title = stringResource(R.string.ui_drawer_quick),
-                                                            value = "",
+                                                        DrawerRootRow.AgentQuick -> FilledTonalButton(
                                                             onClick = {
                                                                 context.vibrateTick()
                                                                 quickPageOpen = true
                                                             },
+                                                            modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                            label = {
+                                                                Text(
+                                                                    text = stringResource(R.string.ui_drawer_quick),
+                                                                    textAlign = TextAlign.Center,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                    modifier = Modifier.fillMaxWidth(),
+                                                                )
+                                                            },
                                                         )
 
-                                                        DrawerRootRow.Settings -> SettingsNavRow(
-                                                            title = stringResource(R.string.ui_drawer_settings),
-                                                            value = "",
+                                                        DrawerRootRow.Settings -> FilledTonalButton(
                                                             onClick = {
                                                                 context.vibrateTick()
                                                                 onOpenSettings()
+                                                            },
+                                                            modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                            label = {
+                                                                Text(
+                                                                    text = stringResource(R.string.ui_drawer_settings),
+                                                                    textAlign = TextAlign.Center,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                    modifier = Modifier.fillMaxWidth(),
+                                                                )
                                                             },
                                                         )
                                                     }
@@ -1003,69 +1224,90 @@ private fun SessionRow(
     val timeStr = remember(session.createdAt) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(session.createdAt))
     }
-    var confirmingDelete by remember(session.id, onDelete != null, opening, unavailable) { mutableStateOf(false) }
+    var confirmDialogVisible by remember(session.id, onDelete != null, opening, unavailable) { mutableStateOf(false) }
 
-    LaunchedEffect(session.id, confirmingDelete) {
-        if (confirmingDelete) {
-            delay(3000)
-            confirmingDelete = false
-        }
+    val subtitleText = when {
+        opening -> stringResource(R.string.ui_history_opening)
+        recoveryStatus == HistoryRecoveryStatus.TOO_LARGE -> stringResource(R.string.ui_history_too_large)
+        recoveryStatus == HistoryRecoveryStatus.DAMAGED -> stringResource(R.string.ui_history_damaged)
+        unavailable -> stringResource(R.string.ui_history_unavailable)
+        recoveryStatus == HistoryRecoveryStatus.BACKUP -> stringResource(R.string.ui_history_backup)
+        else -> null
+    }
+    val containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
+    val contentColor = if (isSelected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
     }
 
-    val containerColor = when {
-        // 武装态 = 主题唯一的危险容器档（tonal 政策），与设置页清空记忆同一套
-        confirmingDelete -> dangerContainerColor()
-        isSelected -> MaterialTheme.colorScheme.primaryContainer
-        else -> MaterialTheme.colorScheme.surfaceContainer
-    }
-
-    // 与设置页同一条行原语（胶囊 / 行高 / 内边距全取 SettingsLayout），只把删除确认塞进 trailing
-    SettingsNavRow(
-        title = if (confirmingDelete) stringResource(R.string.ui_drawer_delete_confirm) else session.title,
-        value = if (confirmingDelete || unavailable || opening) "" else timeStr,
-        subtitle = when {
-            opening -> stringResource(R.string.ui_history_opening)
-            recoveryStatus == HistoryRecoveryStatus.TOO_LARGE -> stringResource(R.string.ui_history_too_large)
-            recoveryStatus == HistoryRecoveryStatus.DAMAGED -> stringResource(R.string.ui_history_damaged)
-            unavailable -> stringResource(R.string.ui_history_unavailable)
-            recoveryStatus == HistoryRecoveryStatus.BACKUP -> stringResource(R.string.ui_history_backup)
-            else -> null
-        },
+    TitleCard(
         onClick = onClick,
-        enabled = !confirmingDelete && !unavailable && !opening,
-        containerColor = containerColor,
-        leading = {
-            // 当前会话唯一高亮标记点（6dp）
-            Box(
-                modifier = Modifier
-                    .size(Wear.Size.StatusBlock)
-                    .clip(CircleShape)
-                    .background(if (isSelected) Wear.Accent else MaterialTheme.colorScheme.outline)
+        enabled = !unavailable && !opening,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Wear.Space.Sm),
+            ) {
+                Text(
+                    text = session.title,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onDelete != null && !opening) {
+                    DeleteButton(onClick = { confirmDialogVisible = true })
+                }
+            }
+        },
+        time = if (!unavailable && !opening) ({ Text(timeStr) }) else null,
+        subtitle = subtitleText?.let { text -> { Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
+        colors = CardDefaults.cardColors(
+            containerColor = containerColor,
+            contentColor = contentColor,
+            titleColor = contentColor,
+            subtitleColor = contentColor.copy(alpha = 0.8f),
+            timeColor = contentColor.copy(alpha = 0.72f),
+        ),
+        contentPadding = SettingsLayout.RowContentPadding,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = SettingsLayout.RowMinHeight)
+            .semantics { this.selected = isSelected },
+    )
+
+    AlertDialog(
+        visible = confirmDialogVisible,
+        onDismissRequest = { confirmDialogVisible = false },
+        title = {
+            Text(
+                text = stringResource(R.string.ui_drawer_delete_confirm),
+                textAlign = TextAlign.Center,
             )
         },
-        trailing = {
-            if (confirmingDelete) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Wear.Space.Xs)
-                ) {
-                    ConfirmDeleteButton(
-                        label = stringResource(R.string.ui_common_delete),
-                        isDanger = true,
-                        onClick = {
-                            confirmingDelete = false
-                            onDelete?.invoke()
-                        }
-                    )
-                    ConfirmDeleteButton(
-                        label = stringResource(R.string.ui_common_cancel),
-                        isDanger = false,
-                        onClick = { confirmingDelete = false }
-                    )
-                }
-            } else if (onDelete != null && !opening) {
-                DeleteButton(onClick = { confirmingDelete = true })
-            }
+        text = {
+            Text(
+                text = session.title,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        confirmButton = {
+            AlertDialogDefaults.ConfirmButton(
+                onClick = {
+                    confirmDialogVisible = false
+                    onDelete?.invoke()
+                },
+            )
+        },
+        dismissButton = {
+            AlertDialogDefaults.DismissButton(onClick = { confirmDialogVisible = false })
         },
     )
 }
@@ -1098,78 +1340,50 @@ private fun DrawerHeroConsoleCard(
     onCreateSession: () -> Unit,
     onSwitchModel: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(Wear.Radius.Card)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-            .padding(SettingsLayout.RowContentPadding),
-        verticalArrangement = Arrangement.spacedBy(Wear.Space.Sm),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Wear.Space.Sm),
-        ) {
-            BrandMarkBadge(badge = activeMeta.badge, size = 32.dp)
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+    val statusText = buildString {
+        append(stringResource(R.string.ui_drawer_sessions_count, heroStatus.sessionCount))
+        when (heroStatus.taskState) {
+            DrawerTaskState.WAITING_APPROVAL -> append(" · ").append(stringResource(R.string.ui_live_waiting))
+            DrawerTaskState.RUNNING -> append(" · ").append(stringResource(R.string.ui_live_running))
+            DrawerTaskState.IDLE -> Unit
+        }
+    }
+    val metaText = buildList {
+        if (activeMeta.showSecondaryId) add(activeMeta.modelId)
+        activeMeta.capabilities.forEach { add(it.label) }
+        activeMeta.contextLabel?.let { add(it) }
+    }.joinToString(" · ")
+
+    TitleCard(
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Wear.Space.Sm),
             ) {
+                BrandMarkBadge(badge = activeMeta.badge, size = 24.dp)
                 Text(
                     text = activeLabel,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-                if (activeMeta.showSecondaryId) {
-                    Text(
-                        text = activeMeta.modelId,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(Wear.Space.Xs),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            StatusPill(
-                text = stringResource(R.string.ui_drawer_sessions_count, heroStatus.sessionCount),
-                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        },
+        subtitle = {
+            Text(
+                text = if (metaText.isNotEmpty()) "$statusText · $metaText" else statusText,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
-            when (heroStatus.taskState) {
-                DrawerTaskState.WAITING_APPROVAL -> StatusPill(
-                    text = stringResource(R.string.ui_live_waiting),
-                    containerColor = dangerContainerColor(),
-                    contentColor = dangerContentColor(),
-                )
-
-                DrawerTaskState.RUNNING -> StatusPill(
-                    text = stringResource(R.string.ui_live_running),
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-
-                DrawerTaskState.IDLE -> Unit
-            }
-        }
-        if (activeMeta.capabilities.isNotEmpty() || activeMeta.contextLabel != null) {
-            CapabilityTagRow(
-                capabilities = activeMeta.capabilities,
-                contextLabel = activeMeta.contextLabel,
-                selected = false,
-            )
-        }
-        val buttonPadding = PaddingValues(horizontal = Wear.Space.Sm, vertical = Wear.Space.Xs)
+        },
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ),
+        contentPadding = SettingsLayout.RowContentPadding,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         if (compact) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -1178,68 +1392,61 @@ private fun DrawerHeroConsoleCard(
                 Button(
                     onClick = onCreateSession,
                     enabled = canCreateSession,
-                    contentPadding = buttonPadding,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = Wear.Size.ChipHeight),
-                ) {
-                    Text(
-                        text = stringResource(R.string.ui_drawer_new_chat),
-                        style = MaterialTheme.typography.labelMedium,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                    label = {
+                        Text(
+                            text = stringResource(R.string.ui_drawer_new_chat),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                )
                 OutlinedButton(
                     onClick = onSwitchModel,
-                    contentPadding = buttonPadding,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = Wear.Size.ChipHeight),
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_model_hub_picker),
-                        style = MaterialTheme.typography.labelMedium,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                    label = {
+                        Text(
+                            text = stringResource(R.string.settings_model_hub_picker),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                )
             }
         } else {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(Wear.Space.Xs),
-                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Button(
                     onClick = onCreateSession,
                     enabled = canCreateSession,
-                    contentPadding = buttonPadding,
-                    modifier = Modifier.weight(1f).heightIn(min = Wear.Size.ChipHeight),
-                ) {
-                    Text(
-                        text = stringResource(R.string.ui_drawer_new_chat),
-                        style = MaterialTheme.typography.labelSmall,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                    modifier = Modifier.weight(1f).heightIn(min = Wear.Size.Touch),
+                    label = {
+                        Text(
+                            text = stringResource(R.string.ui_drawer_new_chat),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                )
                 OutlinedButton(
                     onClick = onSwitchModel,
-                    contentPadding = buttonPadding,
-                    modifier = Modifier.weight(1f).heightIn(min = Wear.Size.ChipHeight),
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_model_hub_picker),
-                        style = MaterialTheme.typography.labelSmall,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                    modifier = Modifier.weight(1f).heightIn(min = Wear.Size.Touch),
+                    label = {
+                        Text(
+                            text = stringResource(R.string.settings_model_hub_picker),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                )
             }
         }
     }
@@ -1252,182 +1459,60 @@ private fun ModelChoiceCard(
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
-    val shape = RoundedCornerShape(18.dp)
-    val containerColor = if (isSelected) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceContainer
-    }
-    val contentColor = if (isSelected) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-    val borderColor = if (isSelected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
-    }
-    Card(
-        onClick = {
+    val secondary = buildList {
+        if (meta.showSecondaryId) add(meta.modelId)
+        meta.capabilities.forEach { add(it.label) }
+        meta.contextLabel?.let { add(it) }
+    }.joinToString(" · ")
+
+    RadioButton(
+        selected = isSelected,
+        onSelect = {
             context.vibrateTick()
             onClick()
         },
-        shape = shape,
-        colors = CardDefaults.cardColors(containerColor = containerColor),
-        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
-        contentPadding = SettingsLayout.RowContentPadding,
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = SettingsLayout.RowMinHeight)
-            .semantics { this.selected = isSelected },
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Wear.Space.Sm),
-        ) {
-            BrandMarkBadge(badge = meta.badge, size = 28.dp)
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
+            .heightIn(min = SettingsLayout.RowMinHeight),
+        icon = {
+            BrandMarkBadge(badge = meta.badge, size = 24.dp)
+        },
+        label = {
+            Text(
+                text = meta.displayLabel,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        secondaryLabel = if (secondary.isNotEmpty()) {
+            {
                 Text(
-                    text = meta.displayLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = contentColor,
-                    maxLines = 2,
+                    text = secondary,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (meta.showSecondaryId) {
-                    Text(
-                        text = meta.modelId,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = contentColor.copy(alpha = 0.72f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (meta.capabilities.isNotEmpty() || meta.contextLabel != null) {
-                    CapabilityTagRow(
-                        capabilities = meta.capabilities,
-                        contextLabel = meta.contextLabel,
-                        selected = isSelected,
-                    )
-                }
             }
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .then(
-                        if (isSelected) {
-                            Modifier.background(MaterialTheme.colorScheme.primary)
-                        } else {
-                            Modifier.border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                        }
-                    ),
-            )
-        }
-    }
+        } else null,
+    )
 }
 
 @Composable
 private fun BrandMarkBadge(badge: DrawerModelBadge, size: Dp) {
     val useMark = badge.useBrandMark && badge.brand.markRes != 0
-    val containerColor = if (useMark) {
-        badge.brand.accent.copy(alpha = 0.18f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainer
-    }
-    val strokeColor = if (useMark) {
-        badge.brand.accent.copy(alpha = 0.42f)
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
-    }
-    Box(
-        modifier = Modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(containerColor)
-            .border(0.5.dp, strokeColor, CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (useMark) {
-            Icon(
-                painter = painterResource(badge.brand.markRes),
-                contentDescription = null,
-                tint = badge.brand.accent,
-                modifier = Modifier.size(size * 0.58f),
-            )
-        } else {
-            Text(
-                text = badge.initial,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-@Composable
-private fun StatusPill(
-    text: String,
-    containerColor: Color,
-    contentColor: Color,
-) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(Wear.Radius.Pill))
-            .background(containerColor)
-            .padding(horizontal = Wear.Space.Sm, vertical = 2.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = contentColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+    if (useMark) {
+        Icon(
+            painter = painterResource(badge.brand.markRes),
+            contentDescription = null,
+            tint = badge.brand.accent,
+            modifier = Modifier.size(size),
         )
-    }
-}
-
-@Composable
-private fun CapabilityTagRow(
-    capabilities: List<DrawerCapabilityTag>,
-    contextLabel: String?,
-    selected: Boolean,
-) {
-    val containerColor = if (selected) {
-        MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f)
     } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val contentColor = if (selected) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(Wear.Space.Xs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        capabilities.forEach { tag ->
-            StatusPill(
-                text = tag.label,
-                containerColor = containerColor,
-                contentColor = contentColor,
-            )
-        }
-        if (contextLabel != null) {
-            StatusPill(
-                text = contextLabel,
-                containerColor = containerColor,
-                contentColor = contentColor,
-            )
-        }
+        Text(
+            text = badge.initial,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
     }
 }
 
@@ -1439,11 +1524,12 @@ private fun HistorySearchBar(
     var focused by remember { mutableStateOf(false) }
     val hasInput = query.isNotEmpty()
     val clearDescription = stringResource(R.string.ui_history_search_clear)
-    val shape = RoundedCornerShape(Wear.Radius.Card)
+    val shape = MaterialTheme.shapes.large
+    // Wear Compose Material 3 1.7.1 has no TextField; wrap BasicTextField in official M3 surface tokens.
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = Wear.Size.Touch)
+            .heightIn(min = SettingsLayout.RowMinHeight)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .border(
@@ -1466,14 +1552,14 @@ private fun HistorySearchBar(
             ),
             decorationBox = { field ->
                 Box(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = Wear.Size.Touch)
+                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight)
                         .padding(start = Wear.Space.Md, end = if (hasInput) Wear.Space.Xs else Wear.Space.Md),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (query.isEmpty()) {
                         Text(
                             text = stringResource(R.string.ui_history_search_title),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1493,10 +1579,11 @@ private fun HistorySearchBar(
                         contentDescription = clearDescription
                     },
             ) {
-                Text(
-                    text = "\u00D7",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Icon(
+                    painter = painterResource(R.drawable.ic_close_24),
+                    contentDescription = clearDescription,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
@@ -1515,46 +1602,12 @@ private fun DeleteButton(onClick: () -> Unit) {
                 contentDescription = deleteDescription
             },
     ) {
-        Text(
-            text = "\u00D7",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Icon(
+            painter = painterResource(R.drawable.ic_delete_24),
+            contentDescription = deleteDescription,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
         )
-    }
-}
-
-@Composable
-private fun ConfirmDeleteButton(label: String, isDanger: Boolean, onClick: () -> Unit) {
-    if (isDanger) {
-        OutlinedButton(
-            onClick = onClick,
-            colors = dangerButtonColors(),
-            contentPadding = PaddingValues(horizontal = Wear.Space.Sm, vertical = Wear.Space.Xs),
-            modifier = Modifier
-                .heightIn(min = Wear.Size.Touch)
-                .semantics { role = Role.Button },
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-            )
-        }
-    } else {
-        TextButton(
-            onClick = onClick,
-            modifier = Modifier
-                .heightIn(min = Wear.Size.Touch)
-                .semantics { role = Role.Button },
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-            )
-        }
     }
 }
 

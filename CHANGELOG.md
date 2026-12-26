@@ -12,6 +12,10 @@
 
 ## [未发布]
 
+- 模型与会话管理抽屉（`SessionDrawer`）全面重写为 Google 官方 Wear Compose Material 3 组件（`ListHeader`、`TitleCard`、`Button`/`FilledTonalButton`/`OutlinedButton`、`RadioButton`、`SwitchButton`、`IconButton`、`AlertDialog`），移除厚粉描边胶囊与手绘圆点；统一模型中心、供应商档案与三级详情页控件宽度与最小高度（`56dp`）。
+- 提醒调度新增重复规则（`once`/`daily`/`weekdays`/`weekly`）与暂停/恢复（`pause`/`resume`），兼容旧提醒数据并跳过已暂停提醒的重启重排，同时接入 `reminder` 工具 schema 与执行分支。
+- 网页控制台新增多模型评审面板（`/api/review`、`/api/review/start`，零密钥暴露）与工作区脚本管理面板（`/api/scripts*`）。
+
 - 设置一级菜单重排为 12 个均衡分区（模型与连接 / 多模型与智能体 / 网页控制台 / 工具与权限 / 提醒与日常 / MCP 与扩展 / 上下文与记忆 / 运行与分离内核 / 语音与交互 / 外观与显示 / 诊断与终端 / 关于与安全），全量保留现有 119 项设置并将多模型评审、Python/CLI 扩展导入、本地 PTY 终端从「关于」提升为直达入口。
 - 多模型评审接入 `:runtime` 分离进程 IPC（仅经 Binder 传递档案 ID、轮次与提示词，不传输 API Key，由 `:runtime` 本地解析配置并校验边界），标准与分离双模式均可发起评审与查看最新报告。
 

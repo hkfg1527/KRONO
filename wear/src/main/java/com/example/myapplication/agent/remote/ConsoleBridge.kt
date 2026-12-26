@@ -12,11 +12,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.example.myapplication.agent.AgentDispatcher
 import com.example.myapplication.agent.AgentRole
+import com.example.myapplication.agent.AgentToolRegistry
+import com.example.myapplication.agent.ApiProtocol
 import com.example.myapplication.agent.GestureAction
 import com.example.myapplication.agent.ModelConfigCodec
 import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.broker.BrokerProfile
+import com.example.myapplication.agent.broker.OWNER_REVIEW_PREFIX
+import com.example.myapplication.agent.broker.ProfileModelTransport
+import com.example.myapplication.agent.broker.ReviewRoute
 import com.example.myapplication.agent.runtime.AgentRuntimeSnapshot
+import com.example.myapplication.agent.runtime.RuntimeAccessRevoked
 import com.example.myapplication.agent.runtime.RuntimeController
+import com.example.myapplication.agent.runtime.RuntimeNotSent
+import com.example.myapplication.agent.runtime.RuntimeQueueBusy
 import com.example.myapplication.agent.runtime.TaskRuntimeState
 import com.example.myapplication.agent.runtime.TaskCheckpoint
 import com.example.myapplication.agent.runtime.TaskCheckpointStatus
@@ -25,6 +34,10 @@ import com.example.myapplication.agent.runtime.HarnessEventStore
 import com.example.myapplication.agent.runtime.HarnessToolOutcome
 import com.example.myapplication.agent.runtime.PersistentHarnessEventStore
 import com.example.myapplication.agent.runtime.StoredHarnessEvent
+import com.example.myapplication.agent.runtime.ipc.DetachedModelReviewRequest
+import com.example.myapplication.agent.runtime.ipc.RuntimeLinkPhase
+import com.example.myapplication.agent.runtime.ipc.buildDetachedModelReviewOptIn
+import com.example.myapplication.agent.runtime.ipc.isValidDetachedModelReviewRequest
 import com.example.myapplication.agent.RuntimeDependencies
 import com.example.myapplication.agent.TaskStatus
 import com.example.myapplication.agent.contract.ConversationBlock
@@ -49,23 +62,34 @@ import com.example.myapplication.agent.privilege.PrivilegeManager
 import com.example.myapplication.agent.toolbox.AndroidReminderNotifier
 import com.example.myapplication.agent.toolbox.ReminderReceiver
 import com.example.myapplication.agent.toolbox.ReminderStatus
+import com.example.myapplication.agent.toolbox.ScriptArgSpec
+import com.example.myapplication.agent.toolbox.ScriptArgType
+import com.example.myapplication.agent.toolbox.WorkspaceScriptRegistry
 import com.example.myapplication.presentation.ui.settings.AccentPreset
 import com.example.myapplication.presentation.ui.settings.AppearanceStore
 import com.example.myapplication.presentation.ui.settings.ClockFormat
 import com.example.myapplication.presentation.ui.settings.HapticAmplitude
+import com.example.myapplication.presentation.ui.settings.OwnerProfile
 import com.example.myapplication.presentation.ui.settings.TtsInterruptMode
 import com.example.myapplication.presentation.ui.settings.WearAppearance
+import com.example.myapplication.presentation.ui.settings.pinnedOwnerReviewChoices
 import com.example.myapplication.voice.AsrResult
 import com.example.myapplication.voice.AudioRecordWavCapture
 import com.example.myapplication.voice.VoiceAsrGateway
+import java.io.File
+import java.net.URI
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -705,6 +729,332 @@ internal class ReminderStoreConsolePort(
     }
 }
 
+/** 多模型交叉评审端口适配：复用 Owner eligibility、路由钉扎与 detached 校验，绝不输出密钥。 */
+internal class OwnerReviewConsolePort(
+    private val runtime: RuntimeDependencies,
+) : ConsoleModelReviewPort {
+
+    override fun status(): Map<String, Any?> {
+        val preferences = runtime.preferences
+        val state = runtime.nativeRuntimeOwner()?.state?.value
+            ?: runtime.detachedWorkerClientOrNull()?.let { client ->
+                if (!client.acceptsCalls) {
+                    runBlocking {
+                        client.refreshSnapshotOnly()
+                        val phase = withTimeoutOrNull(900L) {
+                            client.linkPhase.first {
+                                it == RuntimeLinkPhase.READY || it == RuntimeLinkPhase.REVOKED
+                            }
+                        }
+                        if (phase != RuntimeLinkPhase.READY || !client.acceptsCalls) null
+                        else client.state.value
+                    }
+                } else {
+                    client.state.value
+                }
+            }
+            ?: return linkedMapOf<String, Any?>(
+                "ok" to true,
+                "available" to false,
+                "sessionId" to null,
+                "sessionTitle" to "",
+                "profiles" to emptyList<Map<String, Any?>>(),
+                "activeProfileId" to null,
+                "callBudget" to preferences.modelCallBudget,
+                "requestRetries" to preferences.requestRetries,
+                "reports" to emptyList<Map<String, Any?>>(),
+            )
+        val session = state.activeSession
+        val book = preferences.providerProfiles()
+        val active = book.active()
+        val choices = pinnedOwnerReviewChoices(
+            session = session.id,
+            title = session.title,
+            profiles = book.profiles.mapNotNull(::eligibleProfile),
+            activeProfileId = active?.id,
+            activeRoute = active?.let { currentReviewRoute(preferences, it) },
+            callBudget = preferences.modelCallBudget,
+            retries = preferences.requestRetries,
+        )
+        val reports = session.conversationBlocks
+            .filterIsInstance<ConversationBlock.Text>()
+            .lastOrNull { it.id.startsWith(OWNER_REVIEW_PREFIX) }
+            ?.let { listOf(linkedMapOf<String, Any?>("supplier" to "", "text" to it.content)) }
+            .orEmpty()
+        return linkedMapOf<String, Any?>(
+            "ok" to true,
+            "available" to true,
+            "sessionId" to choices.session,
+            "sessionTitle" to choices.title,
+            "profiles" to choices.available.map { profile ->
+                linkedMapOf<String, Any?>(
+                    "id" to profile.id,
+                    "name" to profile.label,
+                    "host" to profile.host,
+                    "model" to profile.model,
+                )
+            },
+            "activeProfileId" to choices.main?.id,
+            "callBudget" to choices.callBudget,
+            "requestRetries" to choices.retries,
+            "reports" to reports,
+        )
+    }
+
+    override fun start(
+        sessionId: String,
+        prompt: String,
+        firstProfileId: String,
+        secondProfileId: String,
+        synthesizerProfileId: String?,
+        rounds: Int,
+        maxCalls: Int,
+        retries: Int,
+        chinese: Boolean,
+    ): Map<String, Any?> {
+        val request = DetachedModelReviewRequest(
+            sessionId = sessionId,
+            prompt = prompt,
+            firstProfileId = firstProfileId,
+            secondProfileId = secondProfileId,
+            synthesizerProfileId = synthesizerProfileId,
+            rounds = rounds,
+            maxCalls = maxCalls,
+            retries = retries,
+            chinese = chinese,
+        )
+        if (!isValidDetachedModelReviewRequest(request)) {
+            return linkedMapOf("ok" to false, "error" to "invalid_request")
+        }
+        val preferences = runtime.preferences
+        val book = preferences.providerProfiles()
+        val active = book.active()
+        val activeRoute = active?.let { currentReviewRoute(preferences, it) }
+        val optIn = buildDetachedModelReviewOptIn(
+            book = book,
+            activeRoute = activeRoute,
+            callBudget = preferences.modelCallBudget,
+            requestRetries = preferences.requestRetries,
+            request = request,
+        ) ?: return linkedMapOf("ok" to false, "error" to "refused")
+
+        val owner = runtime.nativeRuntimeOwner()
+        if (owner != null) {
+            if (owner.state.value.sessions.none { it.id == sessionId }) {
+                return linkedMapOf("ok" to false, "error" to "session_not_found")
+            }
+            val accepted = runCatching { owner.startTaskWithModels(sessionId, prompt, optIn) }.getOrNull()
+                ?: return linkedMapOf("ok" to false, "error" to "runtime_unavailable")
+            return if (accepted) {
+                linkedMapOf("ok" to true, "accepted" to true, "sessionId" to sessionId)
+            } else {
+                linkedMapOf("ok" to false, "error" to "busy")
+            }
+        }
+
+        val client = runtime.detachedWorkerClientOrNull()
+            ?: return linkedMapOf("ok" to false, "error" to "review_unavailable")
+        if (client.state.value.sessions.none { it.id == sessionId }) {
+            return linkedMapOf("ok" to false, "error" to "session_not_found")
+        }
+        val accepted = try {
+            client.startModelReview(
+                sessionId = sessionId,
+                prompt = prompt,
+                firstProfileId = firstProfileId,
+                secondProfileId = secondProfileId,
+                synthesizerProfileId = synthesizerProfileId,
+                rounds = rounds,
+                maxCalls = maxCalls,
+                retries = retries,
+                chinese = chinese,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeNotSent) {
+            return linkedMapOf("ok" to false, "error" to "review_unavailable")
+        } catch (_: RuntimeAccessRevoked) {
+            return linkedMapOf("ok" to false, "error" to "review_unavailable")
+        } catch (_: RuntimeQueueBusy) {
+            return linkedMapOf("ok" to false, "error" to "busy")
+        } catch (_: Exception) {
+            return linkedMapOf("ok" to false, "error" to "review_unavailable")
+        }
+        return if (accepted) {
+            linkedMapOf("ok" to true, "accepted" to true, "sessionId" to sessionId)
+        } else {
+            linkedMapOf("ok" to false, "error" to "busy")
+        }
+    }
+
+    private fun currentReviewRoute(preferences: AgentPreferences, active: ProviderProfile): ReviewRoute? =
+        runCatching {
+            val key = preferences.apiKey.trim()
+            require(key.isNotEmpty() && key in profileKeys(active))
+            val model = preferences.modelName
+            val protocol = ModelConfigCodec.decode(preferences.modelConfigsJson).findById(model)?.protocol
+                ?: ApiProtocol.OPENAI_CHAT
+            ProfileModelTransport.reviewRoute(
+                BrokerProfile(
+                    active.id,
+                    model,
+                    preferences.baseUrl,
+                    listOf(key),
+                    protocol.name.lowercase(Locale.ROOT),
+                ),
+            )
+        }.getOrNull()
+
+    private fun profileKeys(profile: ProviderProfile): List<String> =
+        (listOf(profile.apiKey) + profile.apiKeys).map(String::trim).filter(String::isNotBlank).distinct()
+
+    private fun eligibleProfile(profile: ProviderProfile): OwnerProfile? = runCatching {
+        val base = URI(profile.baseUrl.trim())
+        val host = checkNotNull(base.host)
+        val candidate = BrokerProfile(
+            profile.id,
+            profile.modelName,
+            profile.baseUrl,
+            profileKeys(profile),
+            profile.apiProtocol.trim().lowercase(Locale.ROOT),
+        )
+        val route = ProfileModelTransport.reviewRoute(candidate)
+        OwnerProfile(
+            profile.id,
+            profile.name.ifBlank { profile.id },
+            if (base.port == -1) host else "$host:${base.port}",
+            profile.modelName,
+            route,
+        )
+    }.getOrNull()
+}
+
+/** 工作区脚本管理端口适配：直接委托给 [WorkspaceScriptRegistry]。 */
+internal class WorkspaceScriptsConsolePort(
+    appContext: Context,
+) : ConsoleScriptsPort {
+    private val registry = WorkspaceScriptRegistry(
+        File(appContext.filesDir, AgentToolRegistry.WORKSPACE_DIRECTORY),
+    )
+
+    override fun list(): Map<String, Any?> {
+        val raw = runCatching { registry.list() }.getOrElse {
+            return linkedMapOf("ok" to false, "status" to "error", "error_type" to "workspace_unavailable")
+        }
+        val status = raw.optString("status", "")
+        val out = jsonObjectToMap(raw).toMutableMap()
+        out["ok"] = status == "success"
+        return out
+    }
+
+    override fun register(
+        id: String,
+        relativePath: String,
+        description: String,
+        argsSchema: List<Map<String, Any?>>,
+        timeoutMs: Long,
+    ): Map<String, Any?> {
+        val specs = ArrayList<ScriptArgSpec>(argsSchema.size)
+        for (entry in argsSchema) {
+            val name = entry["name"] as? String
+                ?: return linkedMapOf("ok" to false, "status" to "error", "error_type" to "invalid_schema")
+            val typeName = (entry["type"] as? String)?.trim()?.uppercase(Locale.ROOT)
+            val type = ScriptArgType.entries.firstOrNull { it.name == typeName }
+                ?: return linkedMapOf("ok" to false, "status" to "error", "error_type" to "invalid_schema")
+            val required = (entry["required"] as? Boolean) ?: true
+            val maxLength = (entry["maxLength"] as? Number)?.toInt() ?: 128
+            val minValue = (entry["minValue"] as? Number)?.toLong()
+            val maxValue = (entry["maxValue"] as? Number)?.toLong()
+            specs += ScriptArgSpec(
+                name = name,
+                type = type,
+                required = required,
+                maxLength = maxLength,
+                minValue = minValue,
+                maxValue = maxValue,
+            )
+        }
+        val raw = runCatching {
+            registry.register(
+                id = id,
+                relativePath = relativePath,
+                description = description,
+                argsSchema = specs,
+                timeoutMs = timeoutMs,
+            )
+        }.getOrElse {
+            return linkedMapOf("ok" to false, "status" to "error", "error_type" to "workspace_unavailable")
+        }
+        val out = jsonObjectToMap(raw).toMutableMap()
+        out["ok"] = raw.optString("status", "") == "success"
+        return out
+    }
+
+    override fun remove(id: String): Map<String, Any?> {
+        val raw = runCatching { registry.remove(id) }.getOrElse {
+            return linkedMapOf("ok" to false, "status" to "error", "error_type" to "workspace_unavailable")
+        }
+        val out = jsonObjectToMap(raw).toMutableMap()
+        out["ok"] = raw.optString("status", "") == "success"
+        return out
+    }
+
+    override fun run(id: String, args: Map<String, Any?>): Map<String, Any?> {
+        val argsJson = JSONObject()
+        for ((k, v) in args) {
+            argsJson.put(k, v)
+        }
+        val result = runCatching { registry.run(id, argsJson) }.getOrElse {
+            return linkedMapOf(
+                "ok" to false,
+                "status" to "error",
+                "exit_code" to null,
+                "stdout" to "",
+                "stderr" to "",
+                "truncated" to false,
+                "error_type" to "workspace_unavailable",
+            )
+        }
+        return linkedMapOf(
+            "ok" to result.ok,
+            "status" to result.status,
+            "exit_code" to result.exitCode,
+            "stdout" to result.stdout,
+            "stderr" to result.stderr,
+            "truncated" to result.truncated,
+            "error_type" to result.errorType,
+        )
+    }
+
+    private fun jsonObjectToMap(obj: JSONObject?): Map<String, Any?> {
+        if (obj == null) return emptyMap()
+        val out = LinkedHashMap<String, Any?>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            out[key] = jsonValueToAny(obj.opt(key))
+        }
+        return out
+    }
+
+    private fun jsonArrayToList(arr: JSONArray?): List<Any?> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<Any?>(arr.length())
+        for (i in 0 until arr.length()) {
+            out += jsonValueToAny(arr.opt(i))
+        }
+        return out
+    }
+
+    private fun jsonValueToAny(value: Any?): Any? = when (value) {
+        null, JSONObject.NULL -> null
+        is JSONObject -> jsonObjectToMap(value)
+        is JSONArray -> jsonArrayToList(value)
+        is Boolean, is Int, is Long, is Short, is Byte, is Float, is Double, is String -> value
+        else -> value.toString()
+    }
+}
+
 /** 把控制台接线到 App 现有的业务实现：偏好、特权层、ASR 网关、模型发现、assets。 */
 internal object ConsoleBridge {
 
@@ -943,6 +1293,8 @@ internal object ConsoleBridge {
             },
             taskControl = buildTaskControlPort(runtime.runtime),
             reminders = ReminderStoreConsolePort(appContext),
+            review = OwnerReviewConsolePort(runtime),
+            scripts = WorkspaceScriptsConsolePort(appContext),
         )
     }
 

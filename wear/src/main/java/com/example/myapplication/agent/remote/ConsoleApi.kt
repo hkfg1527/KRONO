@@ -149,6 +149,36 @@ interface ConsoleReminderPort {
     fun snooze(id: String, delayMs: Long): Map<String, Any?>
 }
 
+/** 多模型交叉评审端口：纯接口，避免控制台 API 直接依赖 Android Context 或凭据细节。 */
+interface ConsoleModelReviewPort {
+    fun status(): Map<String, Any?>
+    fun start(
+        sessionId: String,
+        prompt: String,
+        firstProfileId: String,
+        secondProfileId: String,
+        synthesizerProfileId: String?,
+        rounds: Int,
+        maxCalls: Int,
+        retries: Int,
+        chinese: Boolean,
+    ): Map<String, Any?>
+}
+
+/** 工作区脚本管理端口：纯接口，避免控制台 API 直接依赖 Android Context 或文件系统。 */
+interface ConsoleScriptsPort {
+    fun list(): Map<String, Any?>
+    fun register(
+        id: String,
+        relativePath: String,
+        description: String,
+        argsSchema: List<Map<String, Any?>>,
+        timeoutMs: Long,
+    ): Map<String, Any?>
+    fun remove(id: String): Map<String, Any?>
+    fun run(id: String, args: Map<String, Any?>): Map<String, Any?>
+}
+
 /**
  * Bounded LRU idempotency cache for control writes.
  *
@@ -378,6 +408,8 @@ class ConsoleApi(
     private val tasks: ConsoleTaskPort? = null,
     private val taskControl: ConsoleTaskControlPort? = null,
     private val reminders: ConsoleReminderPort? = null,
+    private val review: ConsoleModelReviewPort? = null,
+    private val scripts: ConsoleScriptsPort? = null,
 ) {
     private val idempotency = ConsoleIdempotencyCache()
 
@@ -437,6 +469,24 @@ class ConsoleApi(
 
                 path == "/api/reminders/snooze" ->
                     if (method == "POST") snoozeReminder(request) else errorJson(405, "method_not_allowed")
+
+                path == "/api/review" ->
+                    if (method == "GET") reviewStatus() else errorJson(405, "method_not_allowed")
+
+                path == "/api/review/start" ->
+                    if (method == "POST") startReview(request) else errorJson(405, "method_not_allowed")
+
+                path == "/api/scripts" ->
+                    if (method == "GET") listScripts() else errorJson(405, "method_not_allowed")
+
+                path == "/api/scripts/register" ->
+                    if (method == "POST") registerScript(request) else errorJson(405, "method_not_allowed")
+
+                path == "/api/scripts/remove" ->
+                    if (method == "POST") removeScript(request) else errorJson(405, "method_not_allowed")
+
+                path == "/api/scripts/run" ->
+                    if (method == "POST") runScript(request) else errorJson(405, "method_not_allowed")
 
                 path == "/api/settings" ->
                     if (method == "POST") updateSettings(request) else errorJson(405, "method_not_allowed")
@@ -740,17 +790,524 @@ class ConsoleApi(
 
     /**
      * ConsoleJson parses integers outside Int range (such as epoch ms) as Double.
-     * Accept only exact finite positive integer values within IEEE-754 safe range.
+     * Accept only exact finite integer values within IEEE-754 safe range.
      */
-    private fun parseExactPositiveLong(number: Number): Long? = when (number) {
-        is Int, is Long, is Short, is Byte -> number.toLong().takeIf { it > 0L }
+    private fun parseExactLong(number: Number): Long? = when (number) {
+        is Int, is Long, is Short, is Byte -> number.toLong()
         is Double, is Float -> {
             val d = number.toDouble()
-            if (!d.isFinite() || d < 1.0 || d > MAX_SAFE_JSON_INT || floor(d) != d) null
+            if (!d.isFinite() || d < -MAX_SAFE_JSON_INT || d > MAX_SAFE_JSON_INT || floor(d) != d) null
             else d.toLong()
         }
         else -> null
     }
+
+    private fun parseExactPositiveLong(number: Number): Long? =
+        parseExactLong(number)?.takeIf { it > 0L }
+
+    private fun reviewStatus(): ConsoleResponse {
+        val port = review ?: return errorJson(503, "review_unavailable")
+        val raw = port.status()
+        if (raw["ok"] == false) {
+            val code = sanitizeErrorCode(raw["error"] as? String, fallback = "review_unavailable")
+            val status = when (code) {
+                "review_unavailable", "runtime_unavailable", "unavailable" -> 503
+                else -> 409
+            }
+            return errorJson(status, code)
+        }
+        val profiles = (raw["profiles"] as? List<*>).orEmpty().mapNotNull { entry ->
+            val map = entry as? Map<*, *> ?: return@mapNotNull null
+            val id = (map["id"] as? String)?.trim()?.takeIf { REVIEW_PROFILE_ID_PATTERN.matches(it) }
+                ?: return@mapNotNull null
+            val name = (map["name"] as? String)?.trim().orEmpty().ifEmpty { id }.take(MAX_REVIEW_LABEL_CHARS)
+            val host = sanitizeHost((map["host"] as? String).orEmpty())
+            val model = (map["model"] as? String)?.trim().orEmpty().take(MAX_REVIEW_MODEL_CHARS)
+            linkedMapOf<String, Any?>(
+                "id" to id,
+                "name" to name,
+                "host" to host,
+                "model" to model,
+            )
+        }
+        val activeProfileId = (raw["activeProfileId"] as? String)
+            ?.trim()
+            ?.takeIf { REVIEW_PROFILE_ID_PATTERN.matches(it) }
+        val callBudget = (raw["callBudget"] as? Number)
+            ?.let(::parseExactLong)
+            ?.coerceIn(0L, 100L)
+            ?.toInt()
+            ?: 0
+        val requestRetries = (raw["requestRetries"] as? Number)
+            ?.let(::parseExactLong)
+            ?.coerceIn(0L, 5L)
+            ?.toInt()
+            ?: 0
+        val reports = (raw["reports"] as? List<*>).orEmpty().mapNotNull { entry ->
+            val map = entry as? Map<*, *> ?: return@mapNotNull null
+            val text = (map["text"] as? String)?.take(MAX_REVIEW_REPORT_CHARS) ?: return@mapNotNull null
+            val supplier = (map["supplier"] as? String)?.trim().orEmpty().take(MAX_REVIEW_LABEL_CHARS)
+            linkedMapOf<String, Any?>(
+                "supplier" to supplier,
+                "text" to text,
+            )
+        }
+        val sessionId = (raw["sessionId"] as? String)?.let(::sanitizeTaskId)?.takeIf(String::isNotEmpty)
+        val sessionTitle = (raw["sessionTitle"] as? String)?.trim().orEmpty().take(MAX_REVIEW_TITLE_CHARS)
+        return jsonResponse(
+            200,
+            linkedMapOf<String, Any?>(
+                "ok" to true,
+                "available" to (raw["available"] == true),
+                "sessionId" to sessionId,
+                "sessionTitle" to sessionTitle,
+                "profiles" to profiles,
+                "activeProfileId" to activeProfileId,
+                "callBudget" to callBudget,
+                "requestRetries" to requestRetries,
+                "reports" to reports,
+            ),
+        )
+    }
+
+    private fun startReview(request: ConsoleRequest): ConsoleResponse {
+        val parsed = parseControlRequest(request) ?: return controlPreflightError(request)
+        val sessionId = validSessionId(parsed["sessionId"])
+            ?: return errorJson(400, "bad_value", "sessionId")
+        val rawPrompt = parsed["prompt"]
+        if (rawPrompt !is String) return errorJson(400, "bad_type", "prompt")
+        if (rawPrompt.isBlank() || rawPrompt.length > MAX_REVIEW_PROMPT_CHARS) {
+            return errorJson(400, "bad_value", "prompt")
+        }
+        val firstRaw = parsed["firstProfileId"]
+        if (firstRaw !is String) return errorJson(400, "bad_type", "firstProfileId")
+        if (!REVIEW_PROFILE_ID_PATTERN.matches(firstRaw)) {
+            return errorJson(400, "bad_value", "firstProfileId")
+        }
+        val secondRaw = parsed["secondProfileId"]
+        if (secondRaw !is String) return errorJson(400, "bad_type", "secondProfileId")
+        if (!REVIEW_PROFILE_ID_PATTERN.matches(secondRaw) || secondRaw == firstRaw) {
+            return errorJson(400, "bad_value", "secondProfileId")
+        }
+        val synthesizerProfileId = if (!parsed.containsKey("synthesizerProfileId") || parsed["synthesizerProfileId"] == null) {
+            null
+        } else {
+            val rawSynth = parsed["synthesizerProfileId"]
+            if (rawSynth !is String) return errorJson(400, "bad_type", "synthesizerProfileId")
+            val trimmed = rawSynth.trim()
+            if (trimmed.isEmpty()) {
+                null
+            } else if (!REVIEW_PROFILE_ID_PATTERN.matches(trimmed)) {
+                return errorJson(400, "bad_value", "synthesizerProfileId")
+            } else {
+                trimmed
+            }
+        }
+        val roundsNum = parsed["rounds"] as? Number ?: return errorJson(400, "bad_type", "rounds")
+        val rounds = parseExactLong(roundsNum)?.toInt() ?: return errorJson(400, "bad_value", "rounds")
+        if (rounds !in 1..MAX_REVIEW_ROUNDS) return errorJson(400, "bad_value", "rounds")
+
+        val retriesNum = parsed["retries"] as? Number ?: return errorJson(400, "bad_type", "retries")
+        val retries = parseExactLong(retriesNum)?.toInt() ?: return errorJson(400, "bad_value", "retries")
+        if (retries !in 0..MAX_REVIEW_RETRIES) return errorJson(400, "bad_value", "retries")
+
+        val maxCallsNum = parsed["maxCalls"] as? Number ?: return errorJson(400, "bad_type", "maxCalls")
+        val maxCalls = parseExactLong(maxCallsNum)?.toInt() ?: return errorJson(400, "bad_value", "maxCalls")
+        val minCalls = rounds * 2 + if (synthesizerProfileId != null) 1 else 0
+        if (maxCalls !in minCalls..MAX_REVIEW_CALLS) {
+            return jsonResponse(
+                400,
+                linkedMapOf<String, Any?>(
+                    "ok" to false,
+                    "error" to "bad_value",
+                    "field" to "maxCalls",
+                    "min" to minCalls,
+                    "max" to MAX_REVIEW_CALLS,
+                ),
+            )
+        }
+        val chinese = if (!parsed.containsKey("chinese") || parsed["chinese"] == null) {
+            false
+        } else {
+            parsed["chinese"] as? Boolean ?: return errorJson(400, "bad_type", "chinese")
+        }
+        val port = review ?: return errorJson(503, "review_unavailable")
+        val result = port.start(
+            sessionId = sessionId,
+            prompt = rawPrompt,
+            firstProfileId = firstRaw,
+            secondProfileId = secondRaw,
+            synthesizerProfileId = synthesizerProfileId,
+            rounds = rounds,
+            maxCalls = maxCalls,
+            retries = retries,
+            chinese = chinese,
+        )
+        if (result["ok"] == true) {
+            return jsonResponse(
+                200,
+                linkedMapOf<String, Any?>(
+                    "ok" to true,
+                    "accepted" to true,
+                    "sessionId" to ((result["sessionId"] as? String)?.let(::sanitizeTaskId)?.takeIf(String::isNotEmpty) ?: sessionId),
+                ),
+            )
+        }
+        val code = sanitizeErrorCode(
+            (result["error"] as? String) ?: (result["error_type"] as? String),
+            fallback = "review_rejected",
+        )
+        val status = when (code) {
+            "review_unavailable", "runtime_unavailable", "unavailable" -> 503
+            "session_not_found", "not_found" -> 404
+            "invalid_request", "bad_value", "bad_type" -> 400
+            "busy", "refused" -> 409
+            else -> 409
+        }
+        return errorJson(status, code)
+    }
+
+    private fun listScripts(): ConsoleResponse {
+        val port = scripts ?: return errorJson(503, "scripts_unavailable")
+        val result = port.list()
+        if (result["ok"] == false || result["status"] == "error") {
+            return scriptErrorResponse(result)
+        }
+        val items = (result["scripts"] as? List<*>).orEmpty().mapNotNull { entry ->
+            val map = entry as? Map<*, *> ?: return@mapNotNull null
+            val id = (map["id"] as? String)?.takeIf { SCRIPT_ID_PATTERN.matches(it) } ?: return@mapNotNull null
+            val relativePath = (map["relative_path"] as? String)?.takeIf(::isValidScriptRelativePath)
+                ?: return@mapNotNull null
+            val sha256 = (map["sha256"] as? String)?.trim().orEmpty()
+                .lowercase(Locale.ROOT)
+                .filter { it in '0'..'9' || it in 'a'..'f' }
+                .take(64)
+            val version = (map["version"] as? Number)?.let(::parseExactLong)?.toInt()?.coerceAtLeast(1) ?: 1
+            val timeoutMs = (map["timeout_ms"] as? Number)?.let(::parseExactLong)
+                ?.coerceIn(MIN_SCRIPT_TIMEOUT_MS, MAX_SCRIPT_TIMEOUT_MS) ?: DEFAULT_SCRIPT_TIMEOUT_MS
+            val description = (map["description"] as? String).orEmpty().take(MAX_SCRIPT_DESCRIPTION_CHARS)
+            val registeredAtMs = (map["registered_at_ms"] as? Number)?.let(::parseExactLong)?.coerceAtLeast(0L) ?: 0L
+            val schema = (map["args_schema"] as? List<*>).orEmpty().mapNotNull(::sanitizeScriptArgSpecOutput)
+            linkedMapOf<String, Any?>(
+                "id" to id,
+                "relative_path" to relativePath,
+                "sha256" to sha256,
+                "version" to version,
+                "timeout_ms" to timeoutMs,
+                "description" to description,
+                "args_schema" to schema,
+                "registered_at_ms" to registeredAtMs,
+            )
+        }
+        return jsonResponse(
+            200,
+            linkedMapOf<String, Any?>(
+                "ok" to true,
+                "status" to "success",
+                "count" to items.size,
+                "scripts" to items,
+            ),
+        )
+    }
+
+    private fun registerScript(request: ConsoleRequest): ConsoleResponse {
+        val parsed = parseControlRequest(request) ?: return controlPreflightError(request)
+        val rawId = parsed["id"]
+        if (rawId !is String) return errorJson(400, "bad_type", "id")
+        if (!SCRIPT_ID_PATTERN.matches(rawId)) return errorJson(400, "bad_value", "id")
+
+        val rawPath = parsed["relativePath"]
+        if (rawPath !is String) return errorJson(400, "bad_type", "relativePath")
+        if (!isValidScriptRelativePath(rawPath)) return errorJson(400, "bad_value", "relativePath")
+
+        val description = if (!parsed.containsKey("description") || parsed["description"] == null) {
+            ""
+        } else {
+            val rawDesc = parsed["description"]
+            if (rawDesc !is String) return errorJson(400, "bad_type", "description")
+            if (rawDesc.indexOf('\u0000') >= 0 || rawDesc.length > MAX_SCRIPT_DESCRIPTION_CHARS) {
+                return errorJson(400, "bad_value", "description")
+            }
+            rawDesc.trim()
+        }
+
+        val timeoutMs = if (!parsed.containsKey("timeoutMs") || parsed["timeoutMs"] == null) {
+            DEFAULT_SCRIPT_TIMEOUT_MS
+        } else {
+            val rawTimeout = parsed["timeoutMs"] as? Number ?: return errorJson(400, "bad_type", "timeoutMs")
+            val parsedTimeout = parseExactPositiveLong(rawTimeout) ?: return errorJson(400, "bad_value", "timeoutMs")
+            if (parsedTimeout !in MIN_SCRIPT_TIMEOUT_MS..MAX_SCRIPT_TIMEOUT_MS) {
+                return jsonResponse(
+                    400,
+                    linkedMapOf<String, Any?>(
+                        "ok" to false,
+                        "error" to "bad_value",
+                        "field" to "timeoutMs",
+                        "min" to MIN_SCRIPT_TIMEOUT_MS,
+                        "max" to MAX_SCRIPT_TIMEOUT_MS,
+                    ),
+                )
+            }
+            parsedTimeout
+        }
+
+        val argsSchema = if (!parsed.containsKey("argsSchema") || parsed["argsSchema"] == null) {
+            emptyList()
+        } else {
+            val rawSchema = parsed["argsSchema"] as? List<*> ?: return errorJson(400, "bad_type", "argsSchema")
+            parseScriptArgsSchema(rawSchema) ?: return errorJson(400, "bad_value", "argsSchema")
+        }
+
+        val port = scripts ?: return errorJson(503, "scripts_unavailable")
+        val result = port.register(rawId, rawPath, description, argsSchema, timeoutMs)
+        if (result["ok"] == false || result["status"] == "error") {
+            return scriptErrorResponse(result)
+        }
+        return jsonResponse(
+            200,
+            linkedMapOf<String, Any?>(
+                "ok" to true,
+                "status" to "success",
+                "id" to ((result["id"] as? String)?.takeIf { SCRIPT_ID_PATTERN.matches(it) } ?: rawId),
+                "relative_path" to ((result["relative_path"] as? String)?.takeIf(::isValidScriptRelativePath) ?: rawPath),
+                "sha256" to (result["sha256"] as? String).orEmpty().lowercase(Locale.ROOT)
+                    .filter { it in '0'..'9' || it in 'a'..'f' }.take(64),
+                "version" to ((result["version"] as? Number)?.let(::parseExactLong)?.toInt()?.coerceAtLeast(1) ?: 1),
+                "timeout_ms" to ((result["timeout_ms"] as? Number)?.let(::parseExactLong)
+                    ?.coerceIn(MIN_SCRIPT_TIMEOUT_MS, MAX_SCRIPT_TIMEOUT_MS) ?: timeoutMs),
+            ),
+        )
+    }
+
+    private fun removeScript(request: ConsoleRequest): ConsoleResponse {
+        val parsed = parseControlRequest(request) ?: return controlPreflightError(request)
+        val rawId = parsed["id"]
+        if (rawId !is String) return errorJson(400, "bad_type", "id")
+        if (!SCRIPT_ID_PATTERN.matches(rawId)) return errorJson(400, "bad_value", "id")
+        val port = scripts ?: return errorJson(503, "scripts_unavailable")
+        val result = port.remove(rawId)
+        if (result["ok"] == false || result["status"] == "error") {
+            return scriptErrorResponse(result)
+        }
+        return jsonResponse(
+            200,
+            linkedMapOf<String, Any?>(
+                "ok" to true,
+                "status" to "success",
+                "id" to rawId,
+                "removed" to (result["removed"] != false),
+            ),
+        )
+    }
+
+    private fun runScript(request: ConsoleRequest): ConsoleResponse {
+        val parsed = parseControlRequest(request) ?: return controlPreflightError(request)
+        val rawId = parsed["id"]
+        if (rawId !is String) return errorJson(400, "bad_type", "id")
+        if (!SCRIPT_ID_PATTERN.matches(rawId)) return errorJson(400, "bad_value", "id")
+
+        val args = if (!parsed.containsKey("args") || parsed["args"] == null) {
+            emptyMap<String, Any?>()
+        } else {
+            val rawArgs = parsed["args"] as? Map<*, *> ?: return errorJson(400, "bad_type", "args")
+            if (rawArgs.size > MAX_SCRIPT_ARGS) return errorJson(400, "bad_value", "args")
+            val normalized = LinkedHashMap<String, Any?>(rawArgs.size)
+            for ((k, v) in rawArgs) {
+                val key = k as? String ?: return errorJson(400, "bad_type", "args")
+                if (!SCRIPT_ARG_NAME_PATTERN.matches(key)) return errorJson(400, "bad_value", "args")
+                when (v) {
+                    is String -> {
+                        if (v.indexOf('\u0000') >= 0 || v.length > MAX_SCRIPT_STRING_ARG_LENGTH) {
+                            return errorJson(400, "bad_value", "args")
+                        }
+                        normalized[key] = v
+                    }
+                    is Boolean -> normalized[key] = v
+                    is Number -> {
+                        val exact = parseExactLong(v) ?: return errorJson(400, "bad_value", "args")
+                        normalized[key] = exact
+                    }
+                    else -> return errorJson(400, "bad_type", "args")
+                }
+            }
+            normalized
+        }
+
+        val port = scripts ?: return errorJson(503, "scripts_unavailable")
+        val result = port.run(rawId, args)
+        val rawStatus = (result["status"] as? String)?.trim()?.lowercase(Locale.ROOT)
+        val rawStdout = (result["stdout"] as? String).orEmpty()
+        val rawStderr = (result["stderr"] as? String).orEmpty()
+        val stdout = rawStdout.take(MAX_SCRIPT_OUTPUT_CHARS)
+        val stderr = rawStderr.take(MAX_SCRIPT_OUTPUT_CHARS)
+        val truncated = (result["truncated"] == true) ||
+            rawStdout.length > MAX_SCRIPT_OUTPUT_CHARS ||
+            rawStderr.length > MAX_SCRIPT_OUTPUT_CHARS
+        val exitCode = (result["exit_code"] as? Number)?.let(::parseExactLong)?.toInt()
+        val errorType = ((result["error_type"] as? String) ?: (result["error"] as? String))
+            ?.let { sanitizeErrorCode(it, fallback = "") }
+            ?.takeIf(String::isNotEmpty)
+
+        if (rawStatus in SCRIPT_RECEIPT_STATUSES) {
+            return jsonResponse(
+                200,
+                linkedMapOf<String, Any?>(
+                    "ok" to (result["ok"] == true && rawStatus == "completed"),
+                    "status" to rawStatus,
+                    "exit_code" to exitCode,
+                    "stdout" to stdout,
+                    "stderr" to stderr,
+                    "truncated" to truncated,
+                    "error_type" to errorType,
+                ),
+            )
+        }
+        val code = errorType ?: "script_rejected"
+        val httpStatus = scriptHttpStatusForError(code)
+        return jsonResponse(
+            httpStatus,
+            linkedMapOf<String, Any?>(
+                "ok" to false,
+                "status" to "error",
+                "error" to code,
+                "exit_code" to null,
+                "stdout" to stdout,
+                "stderr" to stderr,
+                "truncated" to truncated,
+                "error_type" to code,
+            ),
+        )
+    }
+
+    private fun scriptErrorResponse(result: Map<String, Any?>): ConsoleResponse {
+        val code = sanitizeErrorCode(
+            (result["error_type"] as? String) ?: (result["error"] as? String),
+            fallback = "script_rejected",
+        )
+        return jsonResponse(
+            scriptHttpStatusForError(code),
+            linkedMapOf<String, Any?>(
+                "ok" to false,
+                "status" to "error",
+                "error" to code,
+                "error_type" to code,
+            ),
+        )
+    }
+
+    private fun scriptHttpStatusForError(code: String): Int = when (code) {
+        "not_found", "script_missing" -> 404
+        "invalid_id", "invalid_description", "invalid_timeout", "invalid_schema",
+        "invalid_arg_name", "duplicate_arg_name", "invalid_path", "not_regular_file",
+        "script_too_large", "unknown_arg", "missing_arg", "invalid_arg_type",
+        "invalid_arg_value", "arg_too_long", "arg_out_of_range", "bad_value", "bad_type" -> 400
+        "digest_mismatch", "path_outside_workspace", "registry_limit_reached", "registry_corrupted" -> 409
+        "workspace_unavailable", "scripts_unavailable", "launch_failed",
+        "registry_write_failed", "registry_write_denied",
+        "script_read_failed", "script_read_denied", "interrupted" -> 503
+        else -> 409
+    }
+
+    private fun parseScriptArgsSchema(rawSchema: List<*>): List<Map<String, Any?>>? {
+        if (rawSchema.size > MAX_SCRIPT_ARGS) return null
+        val seenNames = HashSet<String>()
+        val normalized = ArrayList<Map<String, Any?>>(rawSchema.size)
+        for (entry in rawSchema) {
+            val map = entry as? Map<*, *> ?: return null
+            val name = map["name"] as? String ?: return null
+            if (!SCRIPT_ARG_NAME_PATTERN.matches(name)) return null
+            if (!seenNames.add(name.lowercase(Locale.ROOT))) return null
+            val rawType = (map["type"] as? String)?.trim()?.uppercase(Locale.ROOT) ?: return null
+            if (rawType !in SCRIPT_ARG_TYPES) return null
+            val required = if (!map.containsKey("required") || map["required"] == null) {
+                true
+            } else {
+                map["required"] as? Boolean ?: return null
+            }
+            val maxLength = if (!map.containsKey("maxLength") || map["maxLength"] == null) {
+                128
+            } else {
+                val n = map["maxLength"] as? Number ?: return null
+                parseExactLong(n)?.toInt() ?: return null
+            }
+            if (rawType == "STRING" && maxLength !in 1..MAX_SCRIPT_STRING_ARG_LENGTH) return null
+            val minValue = if (!map.containsKey("minValue") || map["minValue"] == null) {
+                null
+            } else {
+                val n = map["minValue"] as? Number ?: return null
+                parseExactLong(n) ?: return null
+            }
+            val maxValue = if (!map.containsKey("maxValue") || map["maxValue"] == null) {
+                null
+            } else {
+                val n = map["maxValue"] as? Number ?: return null
+                parseExactLong(n) ?: return null
+            }
+            if (rawType == "INT" && minValue != null && maxValue != null && minValue > maxValue) return null
+            normalized += linkedMapOf<String, Any?>(
+                "name" to name,
+                "type" to rawType,
+                "required" to required,
+                "maxLength" to maxLength,
+                "minValue" to minValue,
+                "maxValue" to maxValue,
+            )
+        }
+        return normalized
+    }
+
+    private fun sanitizeScriptArgSpecOutput(raw: Any?): Map<String, Any?>? {
+        val map = raw as? Map<*, *> ?: return null
+        val name = (map["name"] as? String)?.takeIf { SCRIPT_ARG_NAME_PATTERN.matches(it) } ?: return null
+        val type = (map["type"] as? String)?.trim()?.uppercase(Locale.ROOT)?.takeIf { it in SCRIPT_ARG_TYPES }
+            ?: return null
+        val required = map["required"] != false
+        val maxLength = (map["max_length"] as? Number)?.let(::parseExactLong)?.toInt()
+            ?.coerceIn(1, MAX_SCRIPT_STRING_ARG_LENGTH) ?: 128
+        val minValue = (map["min_value"] as? Number)?.let(::parseExactLong)
+        val maxValue = (map["max_value"] as? Number)?.let(::parseExactLong)
+        return linkedMapOf<String, Any?>(
+            "name" to name,
+            "type" to type,
+            "required" to required,
+            "max_length" to maxLength,
+            "min_value" to minValue,
+            "max_value" to maxValue,
+        )
+    }
+
+    private fun isValidScriptRelativePath(rawPath: String): Boolean {
+        if (rawPath.isBlank() || rawPath.indexOf('\u0000') >= 0 || rawPath.any { it.code < 0x20 || it.code == 0x7F }) {
+            return false
+        }
+        if (rawPath.contains(':') || rawPath.contains('\\') || rawPath.startsWith('/')) return false
+        val segments = rawPath.split('/')
+        if (segments.size < 2 || segments[0] != "scripts") return false
+        if (segments.any { it.isEmpty() || it == "." || it == ".." }) return false
+        if (segments.size == 2 && (segments[1] == ".registry.json" || segments[1].startsWith(".registry."))) {
+            return false
+        }
+        return true
+    }
+
+    private fun sanitizeHost(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        if (SAFE_HOST_PATTERN.matches(trimmed)) return trimmed
+        val parsed = runCatching {
+            URI(if (trimmed.contains("://")) trimmed else "https://$trimmed")
+        }.getOrNull() ?: return ""
+        val host = parsed.host?.takeIf(String::isNotBlank) ?: return ""
+        return if (parsed.port >= 0) "$host:${parsed.port}" else host
+    }
+
+    private fun sanitizeErrorCode(raw: String?, fallback: String): String = raw
+        ?.trim()
+        ?.lowercase(Locale.ROOT)
+        ?.filter { it in 'a'..'z' || it in '0'..'9' || it == '_' }
+        ?.take(64)
+        ?.takeIf(String::isNotEmpty)
+        ?: fallback
 
     private fun reminderResultResponse(result: Map<String, Any?>): ConsoleResponse {
         if (result["ok"] == true) {
@@ -1294,7 +1851,28 @@ class ConsoleApi(
         const val MAX_REMINDER_DEDUPE_KEY_CHARS = 128
         const val MIN_REMINDER_SNOOZE_MS = 60_000L
         const val MAX_REMINDER_SNOOZE_MS = 86_400_000L
+        const val MAX_REVIEW_PROMPT_CHARS = 2_000
+        private const val MAX_REVIEW_ROUNDS = 3
+        private const val MAX_REVIEW_CALLS = 28
+        private const val MAX_REVIEW_RETRIES = 3
+        private const val MAX_REVIEW_LABEL_CHARS = 72
+        private const val MAX_REVIEW_MODEL_CHARS = 200
+        private const val MAX_REVIEW_TITLE_CHARS = 128
+        private const val MAX_REVIEW_REPORT_CHARS = 4_000
+        const val DEFAULT_SCRIPT_TIMEOUT_MS = 5_000L
+        const val MIN_SCRIPT_TIMEOUT_MS = 500L
+        const val MAX_SCRIPT_TIMEOUT_MS = 30_000L
+        private const val MAX_SCRIPT_DESCRIPTION_CHARS = 256
+        private const val MAX_SCRIPT_ARGS = 16
+        private const val MAX_SCRIPT_STRING_ARG_LENGTH = 4_096
+        private const val MAX_SCRIPT_OUTPUT_CHARS = 16 * 1024
         private const val MAX_SAFE_JSON_INT = 9_007_199_254_740_991.0
+        private val REVIEW_PROFILE_ID_PATTERN = Regex("^[a-zA-Z0-9_-]{1,64}$")
+        private val SAFE_HOST_PATTERN = Regex("^[a-zA-Z0-9._:\\[\\]-]{1,255}$")
+        private val SCRIPT_ID_PATTERN = Regex("^[a-z][a-z0-9_-]{1,39}$")
+        private val SCRIPT_ARG_NAME_PATTERN = Regex("^[a-zA-Z_][a-zA-Z0-9_]{0,31}$")
+        private val SCRIPT_ARG_TYPES = setOf("STRING", "INT", "BOOLEAN")
+        private val SCRIPT_RECEIPT_STATUSES = setOf("completed", "failed", "timed_out")
         private val SENSITIVE_REMINDER_KEYS = setOf(
             "dedupeKey", "dedupe_key", "operationKey", "operation_key", "reconciliation_key",
         )
