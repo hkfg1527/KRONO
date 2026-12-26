@@ -309,7 +309,6 @@
     <string name="settings_text_error_scheme">必须以 http:// 或 https:// 开头</string>
     <string name="settings_text_error_host">缺少主机名</string>
     <string name="settings_action_save">保存</string>
-    <string name="settings_terminal_hint_save">回车保存 · 返回键取消</string>
 
     <!-- ===== 网页控制台入口 ===== -->
     <string name="settings_row_console">网页控制台</string>

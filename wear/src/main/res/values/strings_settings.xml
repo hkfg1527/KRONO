@@ -310,7 +310,6 @@
     <string name="settings_text_error_scheme">Must start with http:// or https://</string>
     <string name="settings_text_error_host">Missing host name</string>
     <string name="settings_action_save">Save</string>
-    <string name="settings_terminal_hint_save">Enter saves · back cancels</string>
 
     <!-- ===== 网页控制台入口 =====
          只读行：手表上没有能打 URL 的键盘，长文本也不该在 192dp 的圆屏上编辑，
