@@ -170,7 +170,7 @@ class AgentDispatcherSubAgentCancellationBehaviorTest {
                 privilege,
             )
             val runIdentity = AgentRunIdentity.create(ownerEpoch = 0L)
-            val states = mutableListOf<AgentExecutionState>()
+            val states = java.util.concurrent.CopyOnWriteArrayList<AgentExecutionState>()
             val approvalCallbacks = AtomicInteger()
             val approvalStarted = CompletableDeferred<Unit>()
             lateinit var activeRun: Job
@@ -259,6 +259,83 @@ class AgentDispatcherSubAgentCancellationBehaviorTest {
             })
             assertEquals("approval callback must not run on the retry", 1, approvalCallbacks.get())
             assertEquals("cancelled call must never execute during retry", 0, shellExecutions.get())
+        }
+    }
+
+    @Test
+    fun parentCancellationWaitsForSlowChildApprovalCancellationCleanup() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 6_000
+            val preferences = AgentPreferences(FakeSharedPreferences()).apply {
+                baseUrl = "http://127.0.0.1:${server.localPort}/v1"
+                apiKey = "subagent-cancel-slow-cleanup"
+                streamMode = false
+                requestRetries = 0
+                securityMode = SecurityMode.EXPERT
+                toolApprovalPolicy = ToolApprovalPolicy.NEVER
+                subAgentEnabled = true
+                toolWorkspaceEnabled = true
+                sandboxLevel = SandboxLevel.FULL
+            }
+            val privilege = PrivilegeManager(
+                context = context,
+                directShell = object : PrivilegedShell {
+                    override suspend fun run(command: String, timeoutMs: Long): ShellResult =
+                        error("must not execute")
+                },
+                rootChannelProvider = { RootChannel.OFF },
+                auditLogStore = RuntimeDependencies.from(context).auditLogStore,
+            )
+            val dispatcher = AgentDispatcher(
+                context,
+                AgentToolRegistry(context, preferences),
+                preferences,
+                privilege,
+            )
+            val runIdentity = AgentRunIdentity.create(ownerEpoch = 0L)
+            val approvalStarted = CompletableDeferred<Unit>()
+            dispatcher.onRequireConfirmation = { _, _, _ ->
+                approvalStarted.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        kotlinx.coroutines.delay(150)
+                    }
+                }
+            }
+            val activeRun = async(Dispatchers.IO) {
+                dispatcher.executeUserPrompt(
+                    prompt = "委派子任务读取设备状态。",
+                    runIdentity = runIdentity,
+                    onStateUpdate = {},
+                )
+            }
+            server.accept().use { socket ->
+                readRequest(socket)
+                writeJsonResponse(socket, runSubAgentToolCall())
+            }
+            server.accept().use { socket ->
+                readRequest(socket)
+                writeJsonResponse(socket, childShellToolCall())
+            }
+            approvalStarted.await()
+            activeRun.cancel(CancellationException("cancel with slow child approval unwind"))
+            activeRun.join()
+
+            val events = dispatcher.harnessEventLog.checkpoint().events
+            val childRequest = events.single {
+                it.kind == HarnessEventKind.TOOL_REQUESTED &&
+                    it.detailCode == ShellPolicy.TOOL_RUN_SHELL && it.delegationId != null
+            }
+            val childReceipt = events.firstOrNull {
+                it.kind == HarnessEventKind.TOOL_RESULT_RECORDED && it.invocationId == childRequest.invocationId
+            }
+            assertNotNull("parent must wait for child cancellation receipt before returning; events=$events", childReceipt)
+            assertEquals(HarnessToolOutcome.NOT_RUN, childReceipt!!.toolOutcome)
+            assertEquals(HarnessEventKind.TASK_STOPPED, events.last().kind)
+            assertEquals(HarnessStopReason.CANCELLED, events.last().stopReason)
         }
     }
 

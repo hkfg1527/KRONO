@@ -915,14 +915,17 @@ class AgentToolRegistry(
         // MCP 远端工具走独立分支：失败已经被翻译成结构化回执，不经过内置工具这条链路。
         // 同名的自写工具优先：define_tool 允许 mcp_ 开头的名字，注册表里已有它就按已有处理。
         var executionThrewAfterAdmission = false
-        val result = try {
-            BoundedToolReceiptRunner.shared.await(ToolOutputPolicy.DEFAULT_RECEIPT_DEADLINE_MS) {
-                // A scheduled slot is not permission; check again on the actual dispatch thread.
-                liveToolRefusal(captured, preparedToolPolicy(call), auditOk)?.let { throw LiveAdmissionChanged(it) }
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                effectAdmissionStarted = true
-                // Write only the local name after the live admission gates.
-                preferences?.recordToolCall(call.name)
+        val isStructuredDelegation =
+            !mcpTools.isMcpToolName(call.name) &&
+                selfDefinedTool(call.name) == null &&
+                (WatchTools.wireAliases[call.name] ?: call.name) == SubAgentPolicy.TOOL_NAME
+        val executeWork: suspend () -> ToolResult = {
+            // A scheduled slot is not permission; check again on the actual dispatch thread.
+            liveToolRefusal(captured, preparedToolPolicy(call), auditOk)?.let { throw LiveAdmissionChanged(it) }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            effectAdmissionStarted = true
+            // Write only the local name after the live admission gates.
+            preferences?.recordToolCall(call.name)
                 if (mcpTools.isMcpToolName(call.name) && selfDefinedTool(call.name) == null) {
                     mcpTools.toolResult(call.id, call.name, call.arguments)
                 } else {
@@ -1023,7 +1026,22 @@ class AgentToolRegistry(
                             resultStatus == "rejected" || resultStatus == "failed"
                     )
                 }
-            } ?: ToolResult(call.id, call.name,
+        }
+        val result = try {
+            val executed = if (isStructuredDelegation) {
+                // Keep subagent delegation structured so cancellation waits for the
+                // child's pre-dispatch receipt cleanup before the parent unwinds, and
+                // avoid occupying one of BoundedToolReceiptRunner's child-tool slots.
+                kotlinx.coroutines.withTimeoutOrNull(ToolOutputPolicy.DEFAULT_RECEIPT_DEADLINE_MS) {
+                    executeWork()
+                }
+            } else {
+                BoundedToolReceiptRunner.shared.await(
+                    ToolOutputPolicy.DEFAULT_RECEIPT_DEADLINE_MS,
+                    executeWork,
+                )
+            }
+            executed ?: ToolResult(call.id, call.name,
                 errorJson("tool_result_unknown", "等待工具回执超时，不能确认结果。请先核对，不要自动重试。").toString(),
                 isError = true)
         } catch (denied: LiveAdmissionChanged) {
