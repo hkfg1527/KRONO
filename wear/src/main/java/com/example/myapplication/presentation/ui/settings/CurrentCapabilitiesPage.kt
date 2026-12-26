@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,6 +27,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.foundation.lazy.items
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnState
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.Card
@@ -613,6 +615,9 @@ internal fun CurrentCapabilitiesPage(onBack: () -> Unit) {
     var selectedFilter by remember { mutableStateOf(CapabilityDirectoryFilter.ALL) }
     var requestInFlight by remember { mutableStateOf(false) }
     var showToolRules by remember { mutableStateOf(false) }
+    var focusedTool by remember { mutableStateOf<String?>(null) }
+    val directoryState = rememberTransformingLazyColumnState()
+    val queryState = remember { mutableStateOf(ToolDirectoryQuery()) }
     var refreshTick by remember { mutableStateOf(0) }
 
     suspend fun reloadCapabilities() {
@@ -635,8 +640,9 @@ internal fun CurrentCapabilitiesPage(onBack: () -> Unit) {
     }
 
     if (showToolRules) {
-        ToolRulesPage(onBack = {
+        ToolRulesPage(focusedName = focusedTool, onBack = {
             showToolRules = false
+            focusedTool = null
             refreshTick++
         })
         return
@@ -653,6 +659,12 @@ internal fun CurrentCapabilitiesPage(onBack: () -> Unit) {
         onRefresh = { scope.launch { reloadCapabilities() } },
         onBack = onBack,
         onOpenToolRules = { showToolRules = true },
+        onEditRule = {
+            focusedTool = it
+            showToolRules = true
+        },
+        listState = directoryState,
+        queryState = queryState,
     )
 }
 
@@ -664,14 +676,18 @@ internal fun CurrentCapabilitiesDirectoryContent(
     onRefresh: () -> Unit,
     onBack: () -> Unit,
     onOpenToolRules: (() -> Unit)? = null,
+    onEditRule: ((String) -> Unit)? = null,
+    listState: TransformingLazyColumnState = rememberTransformingLazyColumnState(),
+    queryState: androidx.compose.runtime.MutableState<ToolDirectoryQuery> = remember { mutableStateOf(ToolDirectoryQuery()) },
 ) {
+    var query by queryState
     val context = LocalContext.current
     val isZh = remember(context) {
         context.resources.configuration.locales.get(0)?.language?.startsWith("zh") == true
     }
 
     SettingsScreenScaffold(
-        state = rememberTransformingLazyColumnState(),
+        state = listState,
         onBack = onBack,
         rowSpacing = SettingsLayout.DetailRowSpacing,
     ) { motion ->
@@ -796,9 +812,23 @@ internal fun CurrentCapabilitiesDirectoryContent(
                 }
 
                 if (directoryItems.isNotEmpty()) {
-                    val exposedCount = directoryItems.count { it.inModelCatalog }
-                    val restrictedCount = directoryItems.count { it.runtimeState == CapabilityRuntimeState.RESTRICTED }
-                    val disabledCount = directoryItems.count { it.runtimeState == CapabilityRuntimeState.DISABLED }
+                    val matches = directoryItems.filter {
+                        query.matches(it, if (query.text.isBlank()) "" else
+                            capabilityDisplayName(context, it.entry.name, it.remoteToolName, isZh))
+                    }
+                    val exposedCount = matches.count { it.inModelCatalog }
+                    val restrictedCount = matches.count { it.runtimeState == CapabilityRuntimeState.RESTRICTED }
+                    val disabledCount = matches.count { it.runtimeState == CapabilityRuntimeState.DISABLED }
+                    item(key = "directory-search") {
+                        ToolDirectoryControls(query, isZh, rules = false) { query = it }
+                    }
+                    if (query != ToolDirectoryQuery()) item(key = "clear-search") {
+                        OutlinedButton(
+                            onClick = { query = ToolDirectoryQuery(); onSelectFilter(CapabilityDirectoryFilter.ALL) },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text(localizedText(isZh, "清除筛选", "Clear filters")) },
+                        )
+                    }
                     item(key = "summary") {
                         Card(
                             modifier = Modifier
@@ -823,7 +853,7 @@ internal fun CurrentCapabilitiesDirectoryContent(
                     item(key = "filters") {
                         CapabilityFilterGrid(
                             selectedFilter = selectedFilter,
-                            allCount = directoryItems.size,
+                            allCount = matches.size,
                             exposedCount = exposedCount,
                             restrictedCount = restrictedCount,
                             disabledCount = disabledCount,
@@ -831,7 +861,7 @@ internal fun CurrentCapabilitiesDirectoryContent(
                             onSelectFilter = onSelectFilter,
                         )
                     }
-                    val filteredItems = directoryItems.filter { it.matchesFilter(selectedFilter) }
+                    val filteredItems = matches.filter { it.matchesFilter(selectedFilter) }
                     if (filteredItems.isEmpty()) {
                         item(key = "empty-filter") {
                             Card(
@@ -875,6 +905,7 @@ internal fun CurrentCapabilitiesDirectoryContent(
                                     item = toolItem,
                                     categoryLabel = stringResource(categoryRes),
                                     isZh = isZh,
+                                    onEditRule = onEditRule,
                                 )
                             }
                         }
@@ -966,8 +997,15 @@ private fun CapabilityFilterChip(
         .semantics { this.selected = selected }
         .testTag(tag)
     val contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+    val shape = when (tag) {
+        CAPABILITIES_FILTER_ALL_TAG -> RoundedCornerShape(28.dp, 12.dp, 12.dp, 12.dp)
+        CAPABILITIES_FILTER_EXPOSED_TAG -> RoundedCornerShape(12.dp, 28.dp, 12.dp, 12.dp)
+        CAPABILITIES_FILTER_RESTRICTED_TAG -> RoundedCornerShape(12.dp, 12.dp, 12.dp, 28.dp)
+        else -> RoundedCornerShape(12.dp, 12.dp, 28.dp, 12.dp)
+    }
     if (selected) {
-        FilledTonalButton(
+        Button(
+            shape = shape,
             onClick = onClick,
             modifier = chipModifier,
             contentPadding = contentPadding,
@@ -983,7 +1021,8 @@ private fun CapabilityFilterChip(
             },
         )
     } else {
-        OutlinedButton(
+        FilledTonalButton(
+            shape = shape,
             onClick = onClick,
             modifier = chipModifier,
             contentPadding = contentPadding,
@@ -1006,6 +1045,7 @@ private fun CapabilityToolCard(
     item: CapabilityDirectoryItem,
     categoryLabel: String,
     isZh: Boolean,
+    onEditRule: ((String) -> Unit)?,
 ) {
     val sourceLabel = when (item.source) {
         CapabilitySource.BUILTIN -> localizedText(isZh, "内置", "Built-in")
@@ -1060,7 +1100,7 @@ private fun CapabilityToolCard(
         else ->
             MaterialTheme.colorScheme.surfaceContainerLow
     }
-    val displayTitle = capabilityDisplayName(item.entry.name, item.remoteToolName, isZh)
+    val displayTitle = capabilityDisplayName(LocalContext.current, item.entry.name, item.remoteToolName, isZh)
     val subtitleText = if (displayTitle == item.entry.name) {
         "$categoryLabel · $sourceLabel"
     } else {
@@ -1114,6 +1154,16 @@ private fun CapabilityToolCard(
                         },
                     )
                 }
+                if (onEditRule != null) {
+                    Button(
+                        onClick = { onEditRule(item.entry.name) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = {
+                            Text(localizedText(isZh, "编辑策略", "Edit policy"),
+                                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                        },
+                    )
+                }
             }
         },
         colors = CardDefaults.cardColors(containerColor = containerColor),
@@ -1125,8 +1175,7 @@ private fun CapabilityToolCard(
     )
 }
 
-@Composable
-private fun capabilityDisplayName(name: String, remoteToolName: String?, isZh: Boolean): String {
+internal fun capabilityDisplayName(context: Context, name: String, remoteToolName: String?, isZh: Boolean): String {
     val resId = when (name) {
         "device" -> R.string.tool_chip_device
         "get_device_status" -> R.string.settings_row_tool_device_status
@@ -1172,7 +1221,7 @@ private fun capabilityDisplayName(name: String, remoteToolName: String?, isZh: B
         else -> null
     }
     return when {
-        resId != null -> stringResource(resId)
+        resId != null -> context.getString(resId)
         name == "workspace_script" -> localizedText(isZh, "工作区脚本", "Workspace script")
         !remoteToolName.isNullOrBlank() -> remoteToolName
         else -> name

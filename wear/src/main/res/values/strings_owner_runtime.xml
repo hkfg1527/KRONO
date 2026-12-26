@@ -46,7 +46,7 @@
     <string name="settings_owner_latest_review">Latest review status</string>
     <string name="settings_owner_terminal_input_hint">pwd · ls · date · id · echo text · exit</string>
     <string name="settings_owner_terminal_send">Send local command</string>
-    <string name="settings_owner_terminal_stop">Stop (keep output)</string>
+    <string name="settings_owner_terminal_stop">Stop and clear output</string>
     <string name="settings_owner_terminal_invalid_input">Command not allowed. Use a listed command without shell syntax.</string>
     <string name="settings_owner_terminal_queue_full">Terminal is busy. Try again when the current command finishes.</string>
     <string name="settings_owner_install_uncertain">The active version changed, but storage did not confirm the update. Reopen this page to check recovery before trying again.</string>

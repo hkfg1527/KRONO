@@ -397,3 +397,49 @@ test('pc-files.js never accesses persistent browser storage APIs or wildcard ori
     assert.equal(source.includes(forbidden), false, `pc-files.js must not reference ${forbidden}`);
   }
 });
+
+test('local file browser filters, navigates and previews without discarding the editor', async () => {
+  class Field {
+    value = '';
+    children = [];
+    dataset = {};
+    addEventListener(event, listener) { this[event] = listener; }
+    set textContent(text) { this.text = text; this.children = []; }
+    get textContent() { return this.text || ''; }
+    appendChild(el) { this.children.push(el); }
+    setAttribute(key, value) { this[key] = value; }
+    find(label) { return this.text === label ? this : this.children.map(child => child.find(label)).find(Boolean); }
+  }
+  const fields = {};
+  const doc = { createElement: () => new Field(), getElementById: key => (fields[key] ??= new Field()) };
+  const win = { document: doc, addEventListener() {}, confirm: () => false, location: { protocol:'http:', hostname:'192.168.0.1' } };
+  const session = loadPcFiles().mountUi(win);
+  await session.importVirtualFile('box/a.txt', 'small');
+  await session.importVirtualFile('box/z.md', '<script>test</script>');
+  await fields.pfRefreshBtn.click();
+  await fields.pfFileList.find('进入').click();
+  assert.equal(fields.pfDirInput.value, 'box');
+  fields.pfSort.value='size'; fields.pfSort.change();
+  assert.ok(fields.pfFileList.children[0].find('[文件] z.md'));
+  fields.pfSearch.value='Z.MD'; fields.pfSearch.input();
+  assert.equal(fields.pfFileList.children.length,1);
+  fields.pfEditor.value='draft';
+  await fields.pfFileList.find('预览').click();
+  assert.equal(fields.pfPreviewText.textContent,'<script>test</script>');
+  await fields.pfFileList.find('打开').click();
+  assert.equal(fields.pfEditor.value,'draft');
+  await fields.pfSelectVisible.click();
+  assert.equal(fields.pfExportSelected.disabled,false);
+  await fields.pfExportSelected.click();
+  assert.equal(session.getReceipts().some(r => r.action === 'export'),false);
+  win.confirm = () => true;
+  await fields.pfExportSelected.click();
+  const exports = session.getReceipts().filter(r => r.action === 'export');
+  assert.equal(exports.length, 1);
+  assert.equal(exports[0].path, 'box/z.md');
+  assert.equal(exports[0].outcome, 'requested');
+  await fields.pfCrumbs.find('根目录').click();
+  assert.equal(fields.pfDirInput.value,'');
+  assert.equal(fields.pfExportSelected.disabled,true);
+  assert.equal(fields.pfPreviewText.textContent,'');
+});

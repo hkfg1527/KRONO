@@ -20,7 +20,7 @@ import androidx.wear.compose.material3.CardDefaults
 import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
-import androidx.wear.compose.material3.OutlinedButton
+import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -155,12 +155,18 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
         projectLocalTaskDetails(snapshot, sessionId, unresolved)
     }
     var resourceRefreshTick by remember { mutableStateOf(0) }
+    var selection by remember(sessionId) { mutableStateOf(EvidenceSelection()) }
+    var ranking by remember(sessionId) { mutableStateOf(false) }
+    var timeline by remember { mutableStateOf(false) }
+    var retryRank by remember { mutableStateOf(false) }
+    var points by remember { mutableStateOf(emptyList<TaskCheckpoint>()) }
     var checkpointSummary by remember(dependencies, sessionId) { mutableStateOf<CheckpointSummary?>(null) }
     LaunchedEffect(dependencies, sessionId, task?.terminalOrder, resourceRefreshTick) {
-        checkpointSummary = withContext(Dispatchers.IO) {
-            runCatching { summarizeTaskCheckpoints(dependencies.taskCheckpoints.loadAll()) }
-                .getOrElse { CheckpointSummary(failed = true) }
+        val result = withContext(Dispatchers.IO) {
+            runCatching { dependencies.taskCheckpoints.loadAll().sortedByDescending { it.updatedAtMs } }
         }
+        points = result.getOrDefault(emptyList())
+        checkpointSummary = if (result.isFailure) CheckpointSummary(failed = true) else summarizeTaskCheckpoints(points)
     }
     var showReceipts by remember(sessionId, isCurrent) { mutableStateOf(false) }
     var receipts by remember(sessionId, showReceipts, task?.terminalOrder, resourceRefreshTick) {
@@ -177,11 +183,11 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
         }
     }
     val completedToolResults = task?.agentState?.completedToolResults.orEmpty()
-    val savedReceiptRows = receipts?.rows.orEmpty()
+    // Durable receipts lack live call IDs. Keep their independent list out of live counts.
     var invocationEvidence by remember(sessionId) {
         mutableStateOf<Pair<List<InvocationEvidenceRow>, InvocationEvidenceSummary>?>(null)
     }
-    LaunchedEffect(isCurrent, history, completedToolResults, savedReceiptRows) {
+    LaunchedEffect(isCurrent, history, completedToolResults) {
         if (!isCurrent) {
             invocationEvidence = emptyList<InvocationEvidenceRow>() to InvocationEvidenceSummary()
         } else {
@@ -189,13 +195,13 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
                 val rows = buildInvocationEvidenceRows(
                     history = history.orEmpty(),
                     completedToolResults = completedToolResults,
-                    savedReceipts = savedReceiptRows,
                 )
                 rows to summarizeInvocationEvidence(rows)
             }
         }
     }
     var resourceSummary by remember(dependencies) { mutableStateOf<DeviceResourceSummary?>(null) }
+    var baseline by remember { mutableStateOf<DeviceResourceSummary?>(null) }
     var refreshingResources by remember { mutableStateOf(false) }
     LaunchedEffect(dependencies, resourceRefreshTick) {
         refreshingResources = true
@@ -203,6 +209,7 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
             runCatching { parseDeviceResourceSummary(dependencies.currentResourceMonitorResult()) }
                 .getOrElse { DeviceResourceSummary(failed = true) }
         }
+        if (baseline == null) baseline = resourceSummary?.takeUnless { it.failed }
         refreshingResources = false
     }
 
@@ -256,25 +263,61 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
                 }
             } else {
                 val (allRows, summary) = evidenceState
-                val displayRows = if (showReceipts) {
-                    allRows.filterNot { it.source == InvocationEvidenceSource.SAVED_RECEIPT }
-                } else {
-                    allRows
-                }
+                val visible = selection.select(allRows)
                 item(key = "invocation-evidence-summary") {
-                    InvocationEvidenceSummaryCard(summary = summary)
+                    InvocationEvidenceSummaryCard(summary = summary,
+                        receiptCursorPresent = points.firstOrNull { it.taskId == sessionId }?.receiptCursor != null)
                 }
-                items(count = displayRows.size, key = { "invocation-evidence-$it" }) { index ->
-                    InvocationEvidenceCard(
-                        row = displayRows[index],
-                        ordinal = displayRows.size - index,
-                    )
+                if (allRows.isNotEmpty()) {
+                    item {
+                        DetailActionPair(
+                            if (ranking) (if (isZh) "收起排行" else "Hide tools") else (if (isZh) "工具排行" else "By tool"),
+                            if (selection.onlyProblems) (if (isZh) "取消核查" else "All results") else (if (isZh) "待核查" else "Review"),
+                            { ranking = !ranking },
+                            { selection = selection.copy(onlyProblems = !selection.onlyProblems) },
+                        )
+                    }
+                    if (ranking) for (g in rankEvidence(allRows)) item(key = "tool-" + g.name) {
+                        FilledTonalButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { selection = EvidenceSelection(tool = g.name); ranking = false },
+                            label = { Text(g.name + " · " + g.count) },
+                            secondaryLabel = {
+                                Text(if (isZh) "失败或不支持 ${g.failures} · 未核验 ${g.unverified}"
+                                    else "${g.failures} failed/unsupported · ${g.unverified} unverified")
+                            },
+                        )
+                    }
+                    item {
+                        val sources = listOf(null, InvocationEvidenceSource.LIVE_RESULT, InvocationEvidenceSource.HISTORY)
+                        val source = when (selection.source) {
+                            InvocationEvidenceSource.HISTORY -> if (isZh) "历史" else "History"
+                            InvocationEvidenceSource.LIVE_RESULT -> if (isZh) "实时" else "Live"
+                            else -> if (isZh) "全部来源" else "Sources"
+                        }
+                        val stages = listOf(null) + allRows.map { it.stage }.distinct()
+                        DetailActionPair(
+                            source, selection.stage?.let { invocationStageLabel(it, isZh) }
+                                ?: if (isZh) "全部阶段" else "Stages",
+                            { selection = selection.copy(source = sources.getOrNull(sources.indexOf(selection.source) + 1)) },
+                            { selection = selection.copy(stage = stages.getOrNull(stages.indexOf(selection.stage) + 1)) },
+                        )
+                    }
+                    if (selection != EvidenceSelection()) item {
+                        Button(onClick = { selection = EvidenceSelection() }, modifier = Modifier.fillMaxWidth()) {
+                            Text(listOfNotNull(selection.tool, "${visible.size}/${allRows.size}",
+                                if (isZh) "重置" else "Reset").joinToString(" · "))
+                        }
+                    }
+                }
+                items(count = visible.size, key = { "invocation-evidence-${visible[it].ordinal}" }) { index ->
+                    InvocationEvidenceCard(row = visible[index].row, ordinal = visible[index].ordinal)
                 }
             }
         }
         if (projection.isCurrentSession) {
             item(key = "saved-receipts-toggle") {
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = { showReceipts = !showReceipts },
                     modifier = Modifier.fillMaxWidth(),
                     label = {
@@ -315,6 +358,24 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
         item {
             LocalTaskCheckpointsCard(checkpointSummary)
         }
+        if (points.isNotEmpty()) {
+            item {
+                FilledTonalButton(modifier = Modifier.fillMaxWidth(), onClick = { timeline = !timeline }) {
+                    Text(if (timeline) (if (isZh) "收起时间线" else "Hide timeline")
+                        else (if (isZh) "检查点时间线" else "Checkpoint timeline"))
+                }
+            }
+            if (timeline) for (point in points) item(key = "checkpoint-" + point.taskId) {
+                val stamp = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,
+                    java.text.DateFormat.SHORT).format(java.util.Date(point.updatedAtMs))
+                val scope = if (point.taskId == sessionId) (if (isZh) "当前会话" else "This chat")
+                    else (if (isZh) "其他会话" else "Other chat")
+                LocalTaskInfoCard(listOfNotNull(scope, stamp, checkpointLabel(point.status, isZh),
+                    if (point.evidenceCursor != null) (if (isZh) "证据游标" else "Evidence cursor") else null,
+                    if (point.receiptCursor != null) (if (isZh) "回执游标" else "Receipt cursor") else null,
+                ).joinToString(" · "))
+            }
+        }
         item {
             ListHeader { Text(stringResource(R.string.settings_task_resources_title)) }
         }
@@ -324,6 +385,18 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
                 refreshing = refreshingResources,
                 onRefresh = { resourceRefreshTick++ },
             )
+        }
+        val reference = baseline
+        val latest = resourceSummary
+        if (reference != null && latest != null && reference !== latest && !refreshingResources) {
+            val changes = resourceChanges(reference, latest, isZh)
+            if (changes.isNotEmpty()) item {
+                FilledTonalButton(
+                    modifier = Modifier.fillMaxWidth(), onClick = { baseline = latest },
+                    label = { Text(if (isZh) "对比基准 · 点按重设" else "Changes · reset baseline") },
+                    secondaryLabel = { Text(changes.joinToString("\n"), maxLines = 4) },
+                )
+            }
         }
         item {
             ListHeader { Text(stringResource(R.string.settings_task_attempt_title)) }
@@ -337,7 +410,19 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
                 R.string.settings_task_attempt_risk to receipt.riskNarration,
                 R.string.settings_task_attempt_review to receipt.ownerReview,
                 R.string.settings_task_attempt_worker to receipt.controlledWorker)
-            for ((label, count) in routes) item(key = label) {
+            val retries = routes.sumOf { it.second.retry.toLong() }
+            val total = retries + routes.sumOf { it.second.initial.toLong() }
+            if (retries > 0) item {
+                FilledTonalButton(modifier = Modifier.fillMaxWidth(), onClick = { retryRank = !retryRank },
+                    label = { Text(if (isZh) "重试 $retries / $total" else "Retries $retries / $total") },
+                    secondaryLabel = {
+                        Text(if (retryRank) (if (isZh) "查看所有路径" else "Show all routes")
+                            else (if (isZh) "按重试次数定位" else "Rank retrying routes"))
+                    })
+            }
+            val ranked = if (retryRank && retries > 0) routes.filter { it.second.retry > 0 }
+                .sortedByDescending { it.second.retry } else routes
+            for ((label, count) in ranked) item(key = label) {
                 LocalTaskInfoCard(stringResource(R.string.settings_task_attempt_count, stringResource(label), count.initial, count.retry))
             }
         }
@@ -511,7 +596,7 @@ internal fun LocalTaskResourceCard(
                     )
                 }
             }
-            OutlinedButton(
+            FilledTonalButton(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !refreshing,
                 onClick = onRefresh,

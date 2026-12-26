@@ -42,7 +42,6 @@ import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
-import androidx.wear.compose.material3.OutlinedButton
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TitleCard
 import com.example.myapplication.R
@@ -129,12 +128,18 @@ internal fun OwnerToolsPage(
         item(key = "owner-title") {
             SettingsHeaderRow(stringResource(menuTitle), motion = motion, onBack = back)
         }
-        menuPages.forEach { page ->
-            item(key = page.name) {
-                OwnerTonalButton(
-                    text = stringResource(page.text),
-                    onClick = { selected = page },
-                )
+        menuPages.chunked(2).forEach { pair ->
+            item(key = pair.first().name) {
+                if (pair.size == 2 && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.15f) {
+                    DetailActionPair(
+                        stringResource(pair[0].text), stringResource(pair[1].text),
+                        { selected = pair[0] }, { selected = pair[1] },
+                    )
+                } else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    pair.forEach { page ->
+                        OwnerTonalButton(text = stringResource(page.text), onClick = { selected = page })
+                    }
+                }
             }
         }
     }
@@ -421,15 +426,15 @@ private fun OwnerActionPage(
                         }
                     }
                     item(key = "terminal-stop") {
-                        OwnerOutlinedButton(
+                        OwnerTonalButton(
                             text = stringResource(R.string.settings_owner_terminal_stop),
                             onClick = { stopTerminal() },
                         )
                     }
                     item(key = "terminal-exit") {
-                        OwnerOutlinedButton(
+                        OwnerTonalButton(
                             text = stringResource(R.string.settings_owner_terminal_exit),
-                            onClick = { stopTerminal() },
+                            onClick = { stopTerminal(); onBack() },
                         )
                     }
                 }
@@ -791,24 +796,4 @@ private fun OwnerTonalButton(
             },
         )
     }
-}
-
-@Composable
-private fun OwnerOutlinedButton(
-    text: String,
-    onClick: () -> Unit,
-    enabled: Boolean = true,
-) {
-    OutlinedButton(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.fillMaxWidth(),
-        label = {
-            Text(
-                text = text,
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center,
-            )
-        },
-    )
 }

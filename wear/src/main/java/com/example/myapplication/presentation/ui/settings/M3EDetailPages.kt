@@ -86,7 +86,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.wear.compose.material3.MaterialTheme
-import androidx.wear.compose.material3.OutlinedButton
 import androidx.wear.compose.material3.RadioButton
 import androidx.wear.compose.material3.Slider
 import androidx.wear.compose.material3.Text
@@ -101,6 +100,7 @@ import com.example.myapplication.agent.ReasoningEffort
 import com.example.myapplication.agent.SamplingBounds
 import com.example.myapplication.agent.SettingsChangeBus
 import com.example.myapplication.agent.contract.MemoryEntry
+import com.example.myapplication.agent.contract.MemoryFactBook
 import com.example.myapplication.agent.net.NetworkTarget
 import com.example.myapplication.agent.remote.ConsoleServer
 import com.example.myapplication.agent.remote.ConsoleService
@@ -147,7 +147,7 @@ private fun M3EDetailHeader(
             context.vibrateTick()
             onBack()
         },
-        shape = MaterialTheme.shapes.large,
+        shape = RoundedCornerShape(28.dp, 28.dp, 16.dp, 16.dp),
         colors = CardDefaults.cardColors(
             // 三级详情页标题承担导航和上下文提示，使用低强调表面避免把每页切成
             // 一块高对比色卡片。主操作仍保留 primary 档，层级靠排版和留白表达。
@@ -163,13 +163,13 @@ private fun M3EDetailHeader(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Icon(
                 painter = painterResource(R.drawable.ic_arrow_back_24),
                 contentDescription = null,
                 tint = accent,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(24.dp),
             )
             Column(
                 modifier = Modifier.weight(1f),
@@ -177,7 +177,9 @@ private fun M3EDetailHeader(
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -185,6 +187,8 @@ private fun M3EDetailHeader(
                 if (!summary.isNullOrBlank()) {
                     Text(
                         text = summary,
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
@@ -192,6 +196,7 @@ private fun M3EDetailHeader(
                     )
                 }
             }
+            androidx.compose.foundation.layout.Spacer(Modifier.size(24.dp))
         }
     }
 }
@@ -810,7 +815,7 @@ internal fun M3EProviderProfilesPage(
                                 }
                             }
                             if (isSelected) {
-                                OutlinedButton(
+                                FilledTonalButton(
                                     onClick = { pendingOverwrite = option.copy(label = displayName) },
                                     modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                                     label = {
@@ -1339,7 +1344,7 @@ fun M3EInfoPage(
         item(key = "console_toggle") {
             SettingsRowFrame(index = 4, motion = motion) {
                 if (isRunning) {
-                    OutlinedButton(
+                    Button(
                         onClick = {
                             context.vibrateConfirm()
                             ConsoleService.stop(context)
@@ -1579,7 +1584,7 @@ internal fun M3EModelHubPage(
         if (onRunNetDiag != null) {
             item(key = "net_diag_shortcut") {
                 SettingsRowFrame(index = 4, motion = motion) {
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = {
                             if (!runningDiag) {
                                 context.vibrateConfirm()
@@ -1882,7 +1887,7 @@ private fun TransformingLazyColumnScope.modelTuningSection(
         val removeIdx = cursor
         item(key = "tuning_remove_model") {
             SettingsRowFrame(index = removeIdx, motion = motion) {
-                OutlinedButton(
+                Button(
                     onClick = onRequestRemoveModel,
                     colors = dangerButtonColors(),
                     modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
@@ -1991,7 +1996,7 @@ private fun ModelNumericConfigRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = {
                             focusManager.clearFocus()
                             draft = ""
@@ -2378,7 +2383,7 @@ internal fun M3EDiagExportPage(
         }
         item(key = "preview_toggle") {
             SettingsRowFrame(index = 4, motion = motion) {
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = {
                         logLines = DiagnosticLogBuffer.recentLines(DIAG_PREVIEW_LIMIT)
                         showLogs = !showLogs
@@ -2431,7 +2436,7 @@ internal fun M3EDiagExportPage(
         if (logLines.isNotEmpty()) {
             item(key = "clear_logs") {
                 SettingsRowFrame(index = 6, motion = motion) {
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = {
                             context.vibrateConfirm()
                             DiagnosticLogBuffer.clear()
@@ -2641,7 +2646,7 @@ internal fun M3EMemoryEntryCard(
     val collapsedState = stringResource(R.string.settings_memory_entry_collapsed_state)
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         contentPadding = SettingsLayout.RowContentPadding,
         modifier = Modifier
             .fillMaxWidth()
@@ -2651,9 +2656,13 @@ internal fun M3EMemoryEntryCard(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            if (entry.category.isNotBlank()) {
+                Text(entry.category, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
             if (editing) {
                 M3ESettingsTextField(
                     value = draft,
+                    maxLines = 3,
                     onValueChange = {
                         draft = it
                         saveFailed = false
@@ -2679,7 +2688,7 @@ internal fun M3EMemoryEntryCard(
                     horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = {
                             draft = entry.content
                             saveFailed = false
@@ -2732,7 +2741,7 @@ internal fun M3EMemoryEntryCard(
                         enter = if (animationsEnabled) androidx.compose.animation.expandVertically() else androidx.compose.animation.EnterTransition.None,
                         exit = if (animationsEnabled) androidx.compose.animation.shrinkVertically() else androidx.compose.animation.ExitTransition.None,
                     ) {
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = { expanded = !expanded },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             modifier = Modifier
@@ -2752,7 +2761,7 @@ internal fun M3EMemoryEntryCard(
                             )
                         }
                     }
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = { editing = true; saveFailed = false },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         modifier = Modifier.heightIn(min = SettingsLayout.RowMinHeight).testTag(M3E_MEMORY_ENTRY_EDIT_TAG),
@@ -2792,8 +2801,35 @@ internal fun M3EMemoryListPage(
     var showClearDialog by remember(item.key) { mutableStateOf(false) }
     val emptyErrorText = stringResource(R.string.settings_text_error_empty)
     val dupOrFullText = stringResource(R.string.settings_memory_duplicate_or_full)
+    val zh = context.resources.configuration.locales[0].language == "zh"
+    val maxLength = remember(context) { AgentPreferences(context).memoryMaxFactLength }
+    var review by remember { mutableStateOf(false) }
+    var tools by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf<String?>(null) }
+    var order by remember { mutableStateOf(MemoryOrder.ORIGINAL) }
+    val groups = remember(entries) { listOf<String?>(null) + entries.map { it.category }.distinct() }
+    val selected = category?.takeIf { it in groups }
+    val visible = remember(entries, query, selected, order) { entries.selectMemories(query, selected, order) }
+    val filtering = query.isNotBlank() || selected != null
+    val issue = remember(draft, entries, maxLength, zh) {
+        if (draft.isBlank()) null else when (entries.checkMemoryDraft(draft, maxLength)) {
+            MemoryFactBook.Status.DUPLICATE -> if (zh) "已记住相同内容" else "Already saved"
+            MemoryFactBook.Status.FULL -> if (zh) "记忆已满，请先移除旧条目" else "Full. Remove an old memory."
+            MemoryFactBook.Status.INVALID -> if (zh) "单条最多 $maxLength 字" else "Limit $maxLength characters"
+            else -> null
+        }
+    }
+    if (review) {
+        MemoryCandidatePage(zh) {
+            review = false
+            entries = onLoadEntries()
+        }
+        return
+    }
 
     fun submitNew() {
+        if (issue != null) return
         val text = draft.trim()
         if (text.isEmpty()) {
             feedback = emptyErrorText
@@ -2818,61 +2854,129 @@ internal fun M3EMemoryListPage(
         item(key = "header") {
             M3EDetailHeader(item = item, onBack = onBack)
         }
-        item(key = "add_field") {
+        item(key = "memory_tools") {
             SettingsRowFrame(index = 1, motion = motion) {
-                M3ESettingsTextField(
-                    value = draft,
-                    onValueChange = {
-                        draft = it
-                        feedback = null
-                    },
-                    placeholder = stringResource(R.string.settings_text_placeholder),
-                    isError = feedback != null,
-                    keyboardActions = KeyboardActions(onDone = {
-                        focusManager.clearFocus()
-                        submitNew()
-                    }),
-                )
-            }
-        }
-        item(key = "add_save") {
-            SettingsRowFrame(index = 2, motion = motion) {
-                Button(
-                    onClick = {
-                        focusManager.clearFocus()
-                        submitNew()
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                FilledTonalButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { tools = !tools },
                     label = {
                         Text(
-                            text = stringResource(R.string.settings_memory_add),
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            modifier = Modifier.fillMaxWidth(),
+                            if (tools) {
+                                if (zh) "查看结果 · ${visible.size}" else "Results · ${visible.size}"
+                            } else if (zh) "查找与管理" else "Find & manage",
                         )
+                    },
+                    secondaryLabel = {
+                        val count = "${entries.size} / ${AgentPreferences.MAX_MEMORY_FACTS}"
+                        Text(if (zh) "已用 $count 条" else "$count saved")
                     },
                 )
             }
         }
-        if (feedback != null) {
-            item(key = "mem_feedback") {
-                SettingsRowFrame(index = 3, motion = motion) {
-                    Text(
-                        text = feedback.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        modifier = Modifier.fillMaxWidth(),
+        if (tools) {
+            item(key = "memory_query") {
+                M3ESettingsTextField(
+                    value = query, onValueChange = { query = it },
+                    placeholder = if (zh) "正文或分类" else "Text or category",
+                )
+            }
+            item(key = "memory_category") {
+                val label = when (selected) {
+                    null -> if (zh) "全部分类" else "All categories"
+                    "" -> if (zh) "未分类" else "Uncategorized"
+                    else -> selected
+                }
+                FilledTonalButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = groups.size > 1,
+                    onClick = { category = groups[(groups.indexOf(selected) + 1) % groups.size] },
+                    label = { Text(label) },
+                )
+            }
+            item(key = "memory_order") {
+                FilledTonalButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { order = MemoryOrder.entries[(order.ordinal + 1) % MemoryOrder.entries.size] },
+                    label = { Text(if (zh) "排序 · ${order.zh}" else "Sort · ${order.en}") },
+                )
+            }
+            item(key = "memory_candidates") {
+                Button(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { focusManager.clearFocus(); review = true },
+                    label = { Text(if (zh) "候选记忆" else "Pending memories") },
+                )
+            }
+        }
+        if (filtering || order != MemoryOrder.ORIGINAL) {
+            item(key = "memory_reset") {
+                FilledTonalButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { query = ""; category = null; order = MemoryOrder.ORIGINAL },
+                    label = { Text(if (zh) "重置筛选与排序" else "Reset view") },
+                )
+            }
+        }
+        if (!filtering && !tools) {
+            item(key = "add_field") {
+                SettingsRowFrame(index = 1, motion = motion) {
+                    M3ESettingsTextField(
+                        value = draft,
+                        onValueChange = {
+                            draft = it
+                            feedback = null
+                        },
+                        placeholder = stringResource(R.string.settings_text_placeholder),
+                        isError = feedback != null || issue != null,
+                        keyboardActions = KeyboardActions(onDone = {
+                            focusManager.clearFocus()
+                            submitNew()
+                        }),
                     )
                 }
             }
+            item(key = "add_save") {
+                SettingsRowFrame(index = 2, motion = motion) {
+                    Button(
+                        enabled = issue == null,
+                        onClick = {
+                            focusManager.clearFocus()
+                            submitNew()
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                        label = {
+                            Text(
+                                text = stringResource(R.string.settings_memory_add),
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        },
+                    )
+                }
+            }
+            if (feedback != null || issue != null) {
+                item(key = "mem_feedback") {
+                    SettingsRowFrame(index = 3, motion = motion) {
+                        Text(
+                            text = issue ?: feedback.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
         }
-        if (entries.isEmpty()) {
+        if (visible.isEmpty()) {
             item(key = "mem_empty") {
                 SettingsRowFrame(index = 4, motion = motion) {
                     Text(
-                        text = stringResource(R.string.settings_value_empty),
+                        text = if (filtering) {
+                            if (zh) "未找到匹配记忆" else "No matches"
+                        } else stringResource(R.string.settings_value_empty),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -2881,7 +2985,7 @@ internal fun M3EMemoryListPage(
                 }
             }
         } else {
-            itemsIndexed(entries, key = { _, entry -> "mem_${entry.id}" }) { idx, entry ->
+            itemsIndexed(visible, key = { _, entry -> "mem_${entry.id}" }) { idx, entry ->
                 SettingsRowFrame(index = 4 + idx, motion = motion) {
                     M3EMemoryEntryCard(
                         entry = entry,
@@ -2901,9 +3005,9 @@ internal fun M3EMemoryListPage(
                     )
                 }
             }
-            item(key = "mem_clear_all") {
+            if (!filtering && !tools) item(key = "mem_clear_all") {
                 SettingsRowFrame(index = 4 + entries.size, motion = motion) {
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = { showClearDialog = true },
                         colors = dangerButtonColors(),
                         modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),

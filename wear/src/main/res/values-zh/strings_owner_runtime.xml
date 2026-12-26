@@ -46,7 +46,7 @@
     <string name="settings_owner_latest_review">最近一次评审状态</string>
     <string name="settings_owner_terminal_input_hint">pwd · ls · date · id · echo 文字 · exit</string>
     <string name="settings_owner_terminal_send">发送本机命令</string>
-    <string name="settings_owner_terminal_stop">停止（保留输出）</string>
+    <string name="settings_owner_terminal_stop">停止并清空输出</string>
     <string name="settings_owner_terminal_invalid_input">不支持此命令。请使用列表里的命令，不要附加 Shell 语法。</string>
     <string name="settings_owner_terminal_queue_full">终端正忙，请等当前命令完成后再试。</string>
     <string name="settings_owner_install_uncertain">版本已切换，但存储未确认写入。请重新打开本页检查恢复结果，不要马上重试。</string>

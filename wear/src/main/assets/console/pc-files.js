@@ -572,6 +572,32 @@
     const receiptLog = doc.getElementById('pfReceiptLog');
     const statusLine = doc.getElementById('pfStatus');
 
+    const byId = (id) => doc.getElementById(id);
+    const search = byId('pfSearch'), sort = byId('pfSort'), kind = byId('pfKind');
+    const crumbs = byId('pfCrumbs'), preview = byId('pfPreview'), previewText = byId('pfPreviewText');
+    const exportSelected = byId('pfExportSelected');
+    const selection = new Set();
+    const selectionLimit = 10;
+    let entries = [], visible = [], listingId = 0, readId = 0, exporting = false;
+    let baseline = '', truncated = false;
+    const dirty = () => editor.value !== baseline;
+    const canDiscard = () => !dirty() || win.confirm('编辑区有未保存的修改。放弃这些修改？');
+    function action(title, run) {
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.className = 'btn btn--tonal btn--sm';
+      button.textContent = title;
+      button.addEventListener('click', run);
+      return button;
+    }
+    function clearPreview() {
+      readId++;
+      preview.hidden = true;
+      byId('pfPreviewTitle').textContent = previewText.textContent = '';
+    }
+    function resetEditor() {
+      baseline = selectedPath = pathInput.value = editor.value = '';
+    }
     function setStatus(text, isError = false) {
       if (!statusLine) return;
       statusLine.textContent = text;
@@ -599,7 +625,7 @@
         title.textContent = `${item.action} · ${item.outcome}${item.error ? ` (${item.error})` : ''}`;
         const hint = doc.createElement('div');
         hint.className = 'row-hint';
-        hint.textContent = `${item.mode} · ${item.path || '/'} · ${item.bytes} B`;
+        hint.textContent = `${item.mode} · ${item.path || '/'} · ${item.bytes} ${item.action === 'list' ? '项' : 'B'}`;
         label.appendChild(title);
         label.appendChild(hint);
         row.appendChild(label);
@@ -607,31 +633,70 @@
       }
     }
 
+    function navigate(path) {
+      dirInput.value = path;
+      search.value = kind.value = '';
+      return refreshList();
+    }
+
+    function updateSelection() {
+      const bytes = entries.reduce((sum, e) => sum + (selection.has(e.path) ? e.size : 0), 0);
+      byId('pfSelection').textContent = '已选 ' + selection.size + ' / ' + selectionLimit + ' · ' + bytes + ' B';
+      exportSelected.disabled = !selection.size || exporting;
+      byId('pfDeselect').disabled = !selection.size;
+      byId('pfSelectVisible').disabled = !visible.some(canExport);
+    }
+
+    function exactPath(entry) {
+      const checked = normalizeSafeRelPath(entry.path);
+      return checked.ok && checked.normalized === entry.path;
+    }
+
+    function canExport(entry) {
+      return entry.kind === 'file' && entry.size <= MAX_FILE_BYTES && exactPath(entry);
+    }
+
     async function refreshList() {
-      if (!fileList) return;
-      const targetDir = dirInput ? dirInput.value.trim() : currentDir;
-      currentDir = targetDir;
-      const res = await session.list(targetDir);
-      fileList.textContent = '';
+      const request = ++listingId;
+      clearPreview();
+      entries = visible = [];
+      selection.clear();
+      updateSelection();
+      fileList.textContent = '正在读取目录…';
+      byId('pfSummary').textContent = '';
+      const res = await session.list(dirInput.value.trim());
+      if (listingId !== request) return;
+      renderReceipts();
       if (!res.receipt.ok) {
-        const msg = doc.createElement('div');
-        msg.className = 'row';
-        msg.textContent = `未列出目录：${res.receipt.error || res.receipt.outcome}`;
-        fileList.appendChild(msg);
-        renderReceipts();
+        fileList.textContent = '未列出目录：' + (res.receipt.error || res.receipt.outcome);
         return;
       }
-      if (res.entries.length === 0) {
-        const empty = doc.createElement('div');
-        empty.className = 'row';
-        empty.textContent = session.capabilities.supportsDirectoryPicker
-          ? '目录为空'
-          : '暂无内存文件，点击“导入文件”或直接新建并保存';
-        fileList.appendChild(empty);
-        renderReceipts();
-        return;
-      }
-      for (const entry of res.entries) {
+      currentDir = dirInput.value = res.receipt.path;
+      crumbs.textContent = '';
+      crumbs.appendChild(action('根目录', () => navigate('')));
+      const segments = currentDir.split('/').filter(Boolean);
+      segments.forEach((name, i) => {
+        crumbs.appendChild(action(name, () => navigate(segments.slice(0, i + 1).join('/'))));
+      });
+      entries = res.entries;
+      truncated = res.receipt.truncated;
+      paintList();
+    }
+
+    function paintList() {
+      const needle = search.value.trim().toLowerCase();
+      visible = entries.filter(e => (!kind.value || e.kind === kind.value) && e.name.toLowerCase().includes(needle));
+      visible.sort((a, b) => {
+        if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
+        if (sort.value === 'size' && a.size !== b.size) return b.size - a.size;
+        return a.name.localeCompare(b.name, undefined, { numeric: true }) * (sort.value === 'reverse' ? -1 : 1);
+      });
+      const bytes = visible.reduce((sum, item) => sum + (item.size || 0), 0);
+      byId('pfSummary').textContent = '显示 ' + visible.length + ' / ' + entries.length +
+        ' 项 · 可见文件 ' + bytes + ' B' + (truncated ? ' · 仅搜索前 ' + MAX_LIST_ENTRIES + ' 项' : '');
+      updateSelection();
+      fileList.textContent = visible.length ? '' : (entries.length ? '当前目录没有匹配项' : '目录为空');
+      for (const entry of visible) {
         const row = doc.createElement('div');
         row.className = 'row';
         const label = doc.createElement('div');
@@ -645,40 +710,104 @@
         label.appendChild(title);
         label.appendChild(hint);
 
-        const openBtn = doc.createElement('button');
-        openBtn.type = 'button';
-        openBtn.className = 'btn btn--tonal btn--sm';
-        openBtn.textContent = entry.kind === 'directory' ? '进入' : '打开';
-        openBtn.addEventListener('click', async () => {
-          if (entry.kind === 'directory') {
-            if (dirInput) dirInput.value = entry.path;
-            await refreshList();
-            return;
-          }
-          const read = await session.readFile(entry.path);
-          if (read.receipt.ok) {
-            selectedPath = entry.path;
-            if (pathInput) pathInput.value = entry.path;
-            if (editor) editor.value = read.text ?? '';
-            setStatus(`已读取 ${entry.path} (${read.receipt.bytes} B)`);
-          } else {
-            setStatus(`读取失败：${read.receipt.error}`, true);
-          }
-          renderReceipts();
-        });
-
+        if (entry.kind === 'file') {
+          const box = doc.createElement('input');
+          box.type = 'checkbox';
+          box.checked = selection.has(entry.path);
+          box.disabled = !canExport(entry);
+          box.setAttribute('aria-label', '选择 ' + entry.name);
+          box.addEventListener('change', () => {
+            if (box.checked && selection.size >= selectionLimit) {
+              box.checked = false;
+              setStatus('单次最多选择 10 个文件', true);
+              return;
+            }
+            if (box.checked) selection.add(entry.path);
+            else selection.delete(entry.path);
+            updateSelection();
+          });
+          row.appendChild(box);
+        }
         row.appendChild(label);
-        row.appendChild(openBtn);
+        if (!exactPath(entry)) {
+          hint.textContent += ' · 路径不兼容';
+        } else if (entry.kind === 'directory') {
+          row.appendChild(action('进入', () => navigate(entry.path)));
+        } else if (canExport(entry)) {
+          row.appendChild(action('预览', () => openText(entry, true)));
+          row.appendChild(action('打开', () => openText(entry, false)));
+        } else {
+          hint.textContent += ' · 超过 512 KB';
+        }
         fileList.appendChild(row);
       }
-      if (res.receipt.truncated) {
-        const trunc = doc.createElement('div');
-        trunc.className = 'row-hint';
-        trunc.textContent = `已达到单页上限 ${MAX_LIST_ENTRIES} 项，列表已截断。`;
-        fileList.appendChild(trunc);
-      }
-      renderReceipts();
     }
+
+    async function openText(entry, readOnly) {
+      clearPreview();
+      const request = readId;
+      const read = await session.readFile(entry.path);
+      if (request !== readId) return;
+      renderReceipts();
+      if (!read.receipt.ok) return setStatus('读取失败：' + read.receipt.error, true);
+      if (/[\x00-\x08\x0e-\x1f\ufffd]/.test(read.text)) {
+        return setStatus('检测到二进制或无效编码，请选择原文件导出。', true);
+      }
+      if (readOnly) {
+        const maxChars = 8192;
+        preview.hidden = false;
+        byId('pfPreviewTitle').textContent = entry.path + ' · ' + read.receipt.bytes + ' B' +
+          (read.text.length > maxChars ? ' · 仅显示前 8192 字符' : ' · 只读');
+        previewText.textContent = read.text.slice(0, maxChars);
+        previewText.focus?.();
+      } else if (canDiscard()) {
+        selectedPath = pathInput.value = entry.path;
+        editor.value = read.text;
+        baseline = editor.value;
+        editor.focus?.();
+        setStatus('已读取 ' + entry.path + ' (' + read.receipt.bytes + ' B)');
+      }
+    }
+
+    function refilter() {
+      selection.clear();
+      paintList();
+    }
+    search.addEventListener('input', refilter);
+    kind.addEventListener('change', refilter);
+    sort.addEventListener('change', paintList);
+    dirInput.addEventListener('keydown', event => { if (event.key === 'Enter') navigate(dirInput.value); });
+    byId('pfClosePreview').addEventListener('click', clearPreview);
+    byId('pfDeselect').addEventListener('click', refilter);
+    byId('pfSelectVisible').addEventListener('click', () => {
+      const files = visible.filter(canExport);
+      selection.clear();
+      files.slice(0, selectionLimit).forEach(entry => selection.add(entry.path));
+      if (files.length > selectionLimit) setStatus('仅选择前 10 个可导出文件。');
+      paintList();
+    });
+    exportSelected.addEventListener('click', async () => {
+      const paths = Array.from(selection);
+      if (!paths.length || exporting || !win.confirm('将请求浏览器下载以下已保存文件，可能需要允许多文件下载。\n' + paths.join('\n'))) return;
+      const request = listingId;
+      exporting = true;
+      updateSelection();
+      let requested = 0;
+      try {
+        for (const path of paths) {
+          if (request !== listingId) break;
+          const result = await session.exportFile(path);
+          if (result.receipt.ok) requested++;
+        }
+        if (request === listingId) setStatus('已请求下载 ' + requested + ' / ' + paths.length + ' 个文件，请核对浏览器下载记录。', requested < paths.length);
+      } catch {
+        setStatus('批量导出中止，请核对浏览器下载记录。', true);
+      } finally {
+        exporting = false;
+        updateSelection();
+        renderReceipts();
+      }
+    });
 
     if (modeBadge) {
       modeBadge.textContent = session.capabilities.supportsDirectoryPicker ? '目录授权模式' : '纯内存导入/导出';
@@ -695,7 +824,12 @@
     if (authBtn) {
       authBtn.hidden = !session.capabilities.supportsDirectoryPicker;
       authBtn.addEventListener('click', async () => {
+        if (exporting || !canDiscard()) return;
         const res = await session.authorizeDirectory('readwrite');
+        if (res.receipt.ok) {
+          resetEditor();
+          dirInput.value = search.value = kind.value = '';
+        }
         setStatus(
           res.receipt.ok
             ? `已授权目录：${res.directoryName}`
@@ -709,13 +843,21 @@
       importBtn.addEventListener('click', () => importInput.click());
       importInput.addEventListener('change', async () => {
         const files = Array.from(importInput.files || []);
+        if (!files.length) return;
+        if (!win.confirm('导入到 ' + (currentDir || '根目录') + '，同名文件会被覆盖。继续？')) {
+          importInput.value = '';
+          return;
+        }
+        const base = currentDir;
+        const request = listingId;
         for (const file of files) {
           if (file.size > MAX_FILE_BYTES) {
             setStatus(`文件过大：${file.name} (${file.size} B > ${MAX_FILE_BYTES} B)`, true);
             continue;
           }
           const content = new Uint8Array(await file.arrayBuffer());
-          const targetPath = file.name;
+          if (request !== listingId) break;
+          const targetPath = base ? base + '/' + file.name : file.name;
           const res = session.capabilities.supportsDirectoryPicker
             ? await session.writeFile(targetPath, content, file.type)
             : await session.importVirtualFile(targetPath, content, file.type);
@@ -725,11 +867,19 @@
         await refreshList();
       });
     }
-    if (refreshBtn) refreshBtn.addEventListener('click', () => { refreshList(); });
+    if (refreshBtn) refreshBtn.addEventListener('click', refreshList);
     if (saveBtn) {
       saveBtn.addEventListener('click', async () => {
         const target = pathInput ? pathInput.value.trim() : selectedPath;
-        const res = await session.writeFile(target, editor ? editor.value : '');
+        const checked = normalizeSafeRelPath(target);
+        if (!checked.ok) return setStatus('无效路径：' + checked.error, true);
+        if (!win.confirm('保存到 ' + checked.normalized + '？同名文件会被覆盖。')) return;
+        const value = editor.value;
+        const res = await session.writeFile(checked.normalized, value);
+        if (res.receipt.ok && pathInput.value.trim() === target) {
+          baseline = value;
+          selectedPath = pathInput.value = checked.normalized;
+        }
         setStatus(res.receipt.ok ? `已保存 ${target} (${res.receipt.bytes} B)` : `保存失败：${res.receipt.error}`, !res.receipt.ok);
         await refreshList();
       });
@@ -737,6 +887,7 @@
     if (exportBtn) {
       exportBtn.addEventListener('click', async () => {
         const target = pathInput ? pathInput.value.trim() : selectedPath;
+        if (dirty() && !win.confirm('只导出已保存版本，不包含编辑区的修改。继续？')) return;
         const res = await session.exportFile(target);
         setStatus(res.receipt.ok ? `已发起浏览器导出：${target}（请确认系统下载结果）` : `导出失败：${res.receipt.error}`, !res.receipt.ok);
         renderReceipts();
@@ -745,26 +896,43 @@
     if (deleteBtn) {
       deleteBtn.addEventListener('click', async () => {
         const target = pathInput ? pathInput.value.trim() : selectedPath;
-        const res = await session.deleteFile(target);
-        if (res.receipt.ok && editor) editor.value = '';
+        const checked = normalizeSafeRelPath(target);
+        if (!checked.ok) return setStatus('无效路径：' + checked.error, true);
+        if (!win.confirm('确认删除 ' + checked.normalized + '？此操作不可撤销。')) return;
+        const res = await session.deleteFile(checked.normalized);
+        if (res.receipt.ok && selectedPath === checked.normalized && !dirty()) resetEditor();
         setStatus(res.receipt.ok ? `已删除 ${target}` : `删除失败：${res.receipt.error}`, !res.receipt.ok);
         await refreshList();
       });
     }
     if (clearBtn) {
       clearBtn.addEventListener('click', async () => {
+        if (!win.confirm('将清空未保存的编辑、内存文件和目录授权。继续？')) return;
         session.clearSession();
-        if (editor) editor.value = '';
-        if (pathInput) pathInput.value = '';
-        selectedPath = '';
+        resetEditor();
+        dirInput.value = currentDir = search.value = kind.value = '';
         setStatus('已清空本会话全部目录句柄、内存文件与临时链接');
         await refreshList();
       });
     }
 
-    const cleanup = () => { session.clearSession(); };
-    win.addEventListener('pagehide', cleanup);
-    win.addEventListener('beforeunload', cleanup);
+    win.addEventListener('pagehide', () => {
+      ++listingId;
+      clearPreview();
+      resetEditor();
+      session.clearSession();
+      currentDir = dirInput.value = search.value = kind.value = '';
+      fileList.textContent = crumbs.textContent = receiptLog.textContent = statusLine.textContent = '';
+      entries = visible = [];
+      selection.clear();
+      updateSelection();
+      byId('pfSummary').textContent = '';
+    });
+    win.addEventListener('beforeunload', event => {
+      if (!dirty()) return;
+      event.preventDefault();
+      event.returnValue = true;
+    });
     renderReceipts();
     refreshList();
     return session;

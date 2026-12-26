@@ -1,6 +1,8 @@
 package com.example.myapplication.presentation.ui.settings
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,13 +39,14 @@ internal fun AboutPage(onBack: () -> Unit) {
     SettingsScreenScaffold(
         state = rememberTransformingLazyColumnState(),
         onBack = onBack,
-        rowSpacing = SettingsLayout.DetailRowSpacing,
+        rowSpacing = 4.dp,
     ) { motion ->
         item(key = "header") {
             SettingsHeaderRow(title = stringResource(R.string.settings_about), motion = motion, onBack = onBack)
         }
         item(key = "product") {
             TitleCard(
+                shape = RoundedCornerShape(28.dp, 28.dp, 10.dp, 10.dp),
                 title = {
                     Text(
                         text = stringResource(R.string.app_name),
@@ -65,6 +68,7 @@ internal fun AboutPage(onBack: () -> Unit) {
         }
         item(key = "author") {
             TitleCard(
+                shape = RoundedCornerShape(10.dp, 10.dp, 28.dp, 28.dp),
                 title = { Text(text = stringResource(R.string.settings_about_author)) },
                 content = {
                     Text(
@@ -94,27 +98,31 @@ internal fun AboutPage(onBack: () -> Unit) {
         item(key = "disclaimer") {
             ListHeader { Text(stringResource(R.string.settings_about_disclaimer)) }
         }
-        listOf(
+        val notices = listOf(
             R.string.settings_about_accuracy,
             R.string.settings_about_privacy,
             R.string.settings_about_risks,
             R.string.settings_about_cost,
             R.string.settings_about_warranty,
-        ).forEach { id ->
-            item(key = id) { AboutCard(stringResource(id)) }
+        )
+        notices.forEachIndexed { index, id ->
+            item(key = id) { AboutCard(stringResource(id), index, notices.lastIndex) }
         }
         item(key = "license") {
             ListHeader { Text(stringResource(R.string.settings_about_license)) }
         }
         license.forEachIndexed { index, text ->
-            item(key = "mit-$index") { AboutCard(text) }
+            item(key = "mit-$index") { AboutCard(text, index, license.lastIndex) }
         }
     }
 }
 
 @Composable
-private fun AboutCard(text: String) {
+private fun AboutCard(text: String, index: Int, last: Int) {
+    val top = if (index == 0) 24.dp else 8.dp
+    val bottom = if (index == last) 24.dp else 8.dp
     Card(
+        shape = RoundedCornerShape(top, top, bottom, bottom),
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         contentPadding = SettingsLayout.RowContentPadding,

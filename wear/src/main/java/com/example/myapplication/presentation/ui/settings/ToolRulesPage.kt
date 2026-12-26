@@ -34,6 +34,7 @@ import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.OutlinedButton
+import androidx.wear.compose.material3.RadioButton
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TitleCard
 import com.example.myapplication.R
@@ -290,7 +291,7 @@ private suspend fun loadToolRulesSnapshot(context: Context): ToolRulesSnapshot {
 }
 
 @Composable
-internal fun ToolRulesPage(onBack: () -> Unit) {
+internal fun ToolRulesPage(focusedName: String? = null, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val preferences = remember(context) { RuntimeDependencies.from(context).preferences }
@@ -317,6 +318,7 @@ internal fun ToolRulesPage(onBack: () -> Unit) {
     }
 
     ToolRulesContent(
+        focusedName = focusedName,
         snapshot = snapshot,
         isLoading = isLoading,
         loadFailed = loadFailed,
@@ -354,12 +356,14 @@ internal fun ToolRulesContent(
     onCycleRule: (toolName: String, nextRule: ToolPermissionRule?) -> Unit,
     onResetOverrides: () -> Unit,
     onBack: () -> Unit,
+    focusedName: String? = null,
 ) {
     val context = LocalContext.current
     val isZh = remember(context) {
         context.resources.configuration.locales.get(0)?.language?.startsWith("zh") == true
     }
     var showResetDialog by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf(ToolDirectoryQuery()) }
 
     BackHandler(enabled = !showResetDialog, onBack = onBack)
 
@@ -393,8 +397,8 @@ internal fun ToolRulesContent(
                 Text(
                     text = toolRuleLocalizedText(
                         isZh,
-                        "单工具策略优先于全局审批档位。DENY 始终优先拦截；高风险/强制审批工具（如 run_shell、workspace_script、define_tool、remember_fact、root_diagnose、copy_to_clipboard、MCP 等）即使设为 ALLOW 仍受审批闸门约束。",
-                        "Per-tool rules override the global approval policy. DENY always wins; high-risk / always-approve tools (run_shell, workspace_script, define_tool, remember_fact, root_diagnose, copy_to_clipboard, MCP, etc.) remain gated by approval even when set to ALLOW.",
+                        "单项策略优先于全局设置。拒绝优先，允许也不能跳过强制审批。",
+                        "Tool rules override global settings. Denials take priority. Mandatory approval still applies.",
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -444,6 +448,60 @@ internal fun ToolRulesContent(
             }
         }
         if (snapshot != null) {
+            if (focusedName != null) {
+                val target = snapshot.rows.firstOrNull { it.name == focusedName }
+                    ?: snapshot.extraRows.firstOrNull { it.name == focusedName }
+                if (target == null) {
+                    item(key = "missing-tool") {
+                        Text(toolRuleLocalizedText(isZh, "当前目录已无此工具", "Tool no longer listed"))
+                    }
+                } else {
+                    item(key = "selected-rule") {
+                        Card(modifier = Modifier.fillMaxWidth(), contentPadding = SettingsLayout.RowContentPadding) {
+                            Text(target.name, style = MaterialTheme.typography.titleSmall)
+                            Text(toolRuleLocalizedText(isZh, "当前生效 ${target.effectiveRule.name}",
+                                "Effective ${target.effectiveRule.name}"))
+                            if (target.requiresApprovalAlways || target.conditionalWriteApproval) {
+                                Text(toolRuleLocalizedText(isZh, "强制审批条件仍生效", "Mandatory checks still apply"),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    for (choice in listOf(null, ToolPermissionRule.ALLOW, ToolPermissionRule.ASK, ToolPermissionRule.DENY)) {
+                        item(key = "choice-$choice") {
+                            RadioButton(
+                                selected = target.directRule == choice,
+                                onSelect = { if (target.directRule != choice) onCycleRule(target.name, choice) },
+                                enabled = !isLoading,
+                                label = {
+                                    Text(stringResource(when (choice) {
+                                        null -> R.string.capability_rule_inherited
+                                        ToolPermissionRule.ALLOW -> R.string.capability_rule_allow
+                                        ToolPermissionRule.ASK -> R.string.capability_rule_ask
+                                        ToolPermissionRule.DENY -> R.string.capability_rule_deny
+                                    }))
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                            )
+                        }
+                    }
+                }
+                return@SettingsScreenScaffold
+            }
+            fun matches(row: ToolRuleRowItem) = query.matches(row, if (query.text.isBlank()) "" else
+                capabilityDisplayName(context, row.name, row.remoteToolName, isZh))
+            val visibleRows = snapshot.rows.filter(::matches)
+            val visibleExtras = snapshot.extraRows.filter(::matches)
+            item(key = "rule-search") {
+                ToolDirectoryControls(query, isZh, rules = true) { query = it }
+            }
+            if (query != ToolDirectoryQuery()) item(key = "clear-search") {
+                OutlinedButton(
+                    onClick = { query = ToolDirectoryQuery() },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(toolRuleLocalizedText(isZh, "清除筛选", "Clear filters")) },
+                )
+            }
             val allowCount = validOverrides.values.count { it == ToolPermissionRule.ALLOW }
             val askCount = validOverrides.values.count { it == ToolPermissionRule.ASK }
             val denyCount = validOverrides.values.count { it == ToolPermissionRule.DENY }
@@ -458,8 +516,8 @@ internal fun ToolRulesContent(
                     Text(
                         text = toolRuleLocalizedText(
                             isZh,
-                            "覆写 $rawCount · ALLOW $allowCount · ASK $askCount · DENY $denyCount",
-                            "Overrides $rawCount · ALLOW $allowCount · ASK $askCount · DENY $denyCount",
+                            "全部覆写 $rawCount · 允许 $allowCount · 询问 $askCount · 拒绝 $denyCount",
+                            "All overrides $rawCount · Allow $allowCount · Ask $askCount · Deny $denyCount",
                         ),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -468,8 +526,8 @@ internal fun ToolRulesContent(
                     )
                 }
             }
-            item(key = "reset") {
-                OutlinedButton(
+            if (query == ToolDirectoryQuery()) item(key = "reset") {
+                FilledTonalButton(
                     onClick = { showResetDialog = true },
                     enabled = rawCount > 0,
                     modifier = Modifier
@@ -501,7 +559,7 @@ internal fun ToolRulesContent(
                         )
                     }
                 }
-            } else if (snapshot.rows.isEmpty() && snapshot.extraRows.isEmpty()) {
+            } else if (visibleRows.isEmpty() && visibleExtras.isEmpty()) {
                 item(key = "empty") {
                     Card(
                         modifier = Modifier
@@ -512,7 +570,8 @@ internal fun ToolRulesContent(
                         contentPadding = SettingsLayout.RowContentPadding,
                     ) {
                         Text(
-                            text = stringResource(R.string.settings_capabilities_empty),
+                            text = if (query == ToolDirectoryQuery()) stringResource(R.string.settings_capabilities_empty)
+                                else toolRuleLocalizedText(isZh, "没有匹配的策略", "No matching rules"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -528,7 +587,7 @@ internal fun ToolRulesContent(
                 CapabilityCategory.OTHER to R.string.settings_capabilities_other,
             )
             for ((category, categoryRes) in categories) {
-                val entries = snapshot.rows.filter { it.category == category }
+                val entries = visibleRows.filter { it.category == category }
                 if (entries.isEmpty()) continue
                 item(key = "header-$category") {
                     val categoryTitle = stringResource(categoryRes)
@@ -545,19 +604,19 @@ internal fun ToolRulesContent(
                 }
             }
 
-            if (snapshot.extraRows.isNotEmpty()) {
+            if (visibleExtras.isNotEmpty()) {
                 item(key = "header-extra") {
                     ListHeader(modifier = Modifier.testTag(TOOL_RULES_EXTRA_SECTION_TAG)) {
                         Text(
                             toolRuleLocalizedText(
                                 isZh,
-                                "其他已保存覆写 (${snapshot.extraRows.size})",
-                                "Other saved overrides (${snapshot.extraRows.size})",
+                                "其他已保存覆写 (${visibleExtras.size})",
+                                "Other saved overrides (${visibleExtras.size})",
                             ),
                         )
                     }
                 }
-                items(snapshot.extraRows, key = { "extra-${it.name}" }) { row ->
+                items(visibleExtras, key = { "extra-${it.name}" }) { row ->
                     ToolRuleCard(
                         row = row,
                         isZh = isZh,
@@ -701,37 +760,20 @@ private fun ToolRuleCard(
                     .fillMaxWidth()
                     .heightIn(min = SettingsLayout.RowMinHeight)
                     .testTag(TOOL_RULES_CYCLE_PREFIX + row.name)
-                if (row.directRule != null) {
-                    FilledTonalButton(
-                        onClick = onCycle,
-                        modifier = buttonModifier,
-                        label = {
-                            Text(
-                                text = cycleLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        },
-                    )
-                } else {
-                    OutlinedButton(
-                        onClick = onCycle,
-                        modifier = buttonModifier,
-                        label = {
-                            Text(
-                                text = cycleLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        },
-                    )
-                }
+                FilledTonalButton(
+                    onClick = onCycle,
+                    modifier = buttonModifier,
+                    label = {
+                        Text(
+                            text = cycleLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                )
             }
         },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
