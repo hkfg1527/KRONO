@@ -1,6 +1,7 @@
 package com.example.myapplication.presentation.ui.settings
 
 import android.content.Context
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,9 +19,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -35,6 +38,7 @@ import androidx.wear.compose.material3.CardDefaults
 import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.ListHeader
+import androidx.wear.compose.material3.LocalContentColor
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.OutlinedButton
 import androidx.wear.compose.material3.Text
@@ -723,10 +727,9 @@ internal fun CurrentCapabilitiesDirectoryContent(
                         .heightIn(min = SettingsLayout.RowMinHeight)
                         .testTag(TOOL_RULES_OPEN_BUTTON_TAG),
                     label = {
-                        Text(
-                            text = localizedText(isZh, "工具策略管理", "Tool rules"),
-                            modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Center,
+                        InlineIconLabel(
+                            iconRes = R.drawable.ic_m3_shield_24,
+                            label = localizedText(isZh, "工具策略管理", "Tool rules"),
                         )
                     },
                 )
@@ -817,6 +820,9 @@ internal fun CurrentCapabilitiesDirectoryContent(
                             capabilityDisplayName(context, it.entry.name, it.remoteToolName, isZh))
                     }
                     val exposedCount = matches.count { it.inModelCatalog }
+                    val exposedActiveCount = matches.count {
+                        it.inModelCatalog && it.runtimeState == CapabilityRuntimeState.EXPOSED
+                    }
                     val restrictedCount = matches.count { it.runtimeState == CapabilityRuntimeState.RESTRICTED }
                     val disabledCount = matches.count { it.runtimeState == CapabilityRuntimeState.DISABLED }
                     item(key = "directory-search") {
@@ -826,7 +832,12 @@ internal fun CurrentCapabilitiesDirectoryContent(
                         OutlinedButton(
                             onClick = { query = ToolDirectoryQuery(); onSelectFilter(CapabilityDirectoryFilter.ALL) },
                             modifier = Modifier.fillMaxWidth(),
-                            label = { Text(localizedText(isZh, "清除筛选", "Clear filters")) },
+                            label = {
+                                InlineIconLabel(
+                                    iconRes = R.drawable.ic_close_24,
+                                    label = localizedText(isZh, "清除筛选", "Clear filters"),
+                                )
+                            },
                         )
                     }
                     item(key = "summary") {
@@ -837,17 +848,26 @@ internal fun CurrentCapabilitiesDirectoryContent(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                             contentPadding = SettingsLayout.RowContentPadding,
                         ) {
-                            Text(
-                                text = localizedText(
-                                    isZh = isZh,
-                                    zh = "已暴露 $exposedCount · 受限 $restrictedCount · 已禁用 $disabledCount",
-                                    en = "Exposed $exposedCount · Restricted $restrictedCount · Disabled $disabledCount",
-                                ),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                InlineIconLabel(
+                                    iconRes = R.drawable.ic_m3_info_24,
+                                    label = localizedText(
+                                        isZh = isZh,
+                                        zh = "已暴露 $exposedCount · 受限 $restrictedCount · 已禁用 $disabledCount",
+                                        en = "Exposed $exposedCount · Restricted $restrictedCount · Disabled $disabledCount",
+                                    ),
+                                    iconTint = MaterialTheme.colorScheme.primary,
+                                    textColor = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                                ProportionalBreakdownBar(
+                                    segments = listOf(
+                                        BarSegment(exposedActiveCount, MaterialTheme.colorScheme.primary),
+                                        BarSegment(restrictedCount, MaterialTheme.colorScheme.tertiary),
+                                        BarSegment(disabledCount, MaterialTheme.colorScheme.outlineVariant),
+                                    ),
+                                )
+                            }
                         }
                     }
                     item(key = "filters") {
@@ -948,16 +968,22 @@ private fun CapabilityFilterGrid(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             CapabilityFilterChip(
-                label = localizedText(isZh, "全部 $allCount", "All $allCount"),
+                iconRes = R.drawable.ic_m3_filter_24,
+                label = localizedText(isZh, "全部", "All"),
+                count = allCount,
                 selected = selectedFilter == CapabilityDirectoryFilter.ALL,
                 tag = CAPABILITIES_FILTER_ALL_TAG,
+                iconTint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f),
                 onClick = { onSelectFilter(CapabilityDirectoryFilter.ALL) },
             )
             CapabilityFilterChip(
-                label = localizedText(isZh, "已暴露 $exposedCount", "Exposed $exposedCount"),
+                iconRes = R.drawable.ic_m3_verified_24,
+                label = localizedText(isZh, "已暴露", "Exposed"),
+                count = exposedCount,
                 selected = selectedFilter == CapabilityDirectoryFilter.EXPOSED,
                 tag = CAPABILITIES_FILTER_EXPOSED_TAG,
+                iconTint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f),
                 onClick = { onSelectFilter(CapabilityDirectoryFilter.EXPOSED) },
             )
@@ -967,16 +993,22 @@ private fun CapabilityFilterGrid(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             CapabilityFilterChip(
-                label = localizedText(isZh, "受限 $restrictedCount", "Restricted $restrictedCount"),
+                iconRes = R.drawable.ic_m3_lock_24,
+                label = localizedText(isZh, "受限", "Restricted"),
+                count = restrictedCount,
                 selected = selectedFilter == CapabilityDirectoryFilter.RESTRICTED,
                 tag = CAPABILITIES_FILTER_RESTRICTED_TAG,
+                iconTint = MaterialTheme.colorScheme.tertiary,
                 modifier = Modifier.weight(1f),
                 onClick = { onSelectFilter(CapabilityDirectoryFilter.RESTRICTED) },
             )
             CapabilityFilterChip(
-                label = localizedText(isZh, "已禁用 $disabledCount", "Disabled $disabledCount"),
+                iconRes = R.drawable.ic_m3_policy_block_24,
+                label = localizedText(isZh, "已禁用", "Disabled"),
+                count = disabledCount,
                 selected = selectedFilter == CapabilityDirectoryFilter.DISABLED,
                 tag = CAPABILITIES_FILTER_DISABLED_TAG,
+                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
                 onClick = { onSelectFilter(CapabilityDirectoryFilter.DISABLED) },
             )
@@ -986,22 +1018,40 @@ private fun CapabilityFilterGrid(
 
 @Composable
 private fun CapabilityFilterChip(
+    @DrawableRes iconRes: Int,
     label: String,
+    count: Int,
     selected: Boolean,
     tag: String,
+    iconTint: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val chipModifier = modifier
-        .heightIn(min = 48.dp)
-        .semantics { this.selected = selected }
+        .heightIn(min = 60.dp)
+        .semantics {
+            this.selected = selected
+            contentDescription = "$label $count"
+        }
         .testTag(tag)
-    val contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+    val contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
     val shape = when (tag) {
         CAPABILITIES_FILTER_ALL_TAG -> RoundedCornerShape(28.dp, 12.dp, 12.dp, 12.dp)
         CAPABILITIES_FILTER_EXPOSED_TAG -> RoundedCornerShape(12.dp, 28.dp, 12.dp, 12.dp)
         CAPABILITIES_FILTER_RESTRICTED_TAG -> RoundedCornerShape(12.dp, 12.dp, 12.dp, 28.dp)
         else -> RoundedCornerShape(12.dp, 12.dp, 28.dp, 12.dp)
+    }
+    val tileContent: @Composable () -> Unit = {
+        BentoIconTileContent(
+            iconRes = iconRes,
+            label = label,
+            count = count.toString(),
+            iconTint = if (selected) LocalContentColor.current else iconTint,
+            labelColor = LocalContentColor.current,
+            countColor = if (selected) LocalContentColor.current else MaterialTheme.colorScheme.onSurface,
+            iconSize = 18.dp,
+            maxLines = 1,
+        )
     }
     if (selected) {
         Button(
@@ -1009,16 +1059,7 @@ private fun CapabilityFilterChip(
             onClick = onClick,
             modifier = chipModifier,
             contentPadding = contentPadding,
-            label = {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
+            label = { tileContent() },
         )
     } else {
         FilledTonalButton(
@@ -1026,16 +1067,7 @@ private fun CapabilityFilterChip(
             onClick = onClick,
             modifier = chipModifier,
             contentPadding = contentPadding,
-            label = {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
+            label = { tileContent() },
         )
     }
 }
@@ -1108,18 +1140,29 @@ private fun CapabilityToolCard(
     }
     val reasonText = item.unavailableReason?.let { unavailableReasonText(it, isZh) }
 
+    val statusIcon = when {
+        item.inModelCatalog && item.runtimeState == CapabilityRuntimeState.EXPOSED ->
+            R.drawable.ic_m3_verified_24
+        item.inModelCatalog ->
+            R.drawable.ic_m3_lock_24
+        item.runtimeState == CapabilityRuntimeState.DISABLED ->
+            R.drawable.ic_m3_policy_block_24
+        else ->
+            R.drawable.ic_m3_warning_24
+    }
     TitleCard(
         title = {
-            Text(
-                text = displayTitle,
-                style = MaterialTheme.typography.titleSmall,
-                color = if (item.inModelCatalog) {
+            CardHeaderRow(
+                iconRes = statusIcon,
+                title = displayTitle,
+                iconTint = statusColor,
+                titleColor = if (item.inModelCatalog) {
                     MaterialTheme.colorScheme.onSurface
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleSmall,
+                iconSize = 18.dp,
             )
         },
         subtitle = {
@@ -1159,8 +1202,10 @@ private fun CapabilityToolCard(
                         onClick = { onEditRule(item.entry.name) },
                         modifier = Modifier.fillMaxWidth(),
                         label = {
-                            Text(localizedText(isZh, "编辑策略", "Edit policy"),
-                                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_edit_24,
+                                label = localizedText(isZh, "编辑策略", "Edit policy"),
+                            )
                         },
                     )
                 }
@@ -1268,7 +1313,12 @@ internal fun CurrentCapabilitiesStatusContent(
             modifier = Modifier.fillMaxWidth(),
             enabled = state.phase != CurrentCapabilitiesLoadPhase.LOADING,
             onClick = onRefresh,
-        ) { Text(stringResource(R.string.settings_capabilities_refresh)) }
+        ) {
+            InlineIconLabel(
+                iconRes = R.drawable.ic_m3_refresh_24,
+                label = stringResource(R.string.settings_capabilities_refresh),
+            )
+        }
         when {
             state.phase == CurrentCapabilitiesLoadPhase.LOADING && state.snapshot == null -> {
                 Card(

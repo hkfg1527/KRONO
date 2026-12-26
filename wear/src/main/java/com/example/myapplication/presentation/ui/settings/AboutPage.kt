@@ -11,7 +11,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.Card
 import androidx.wear.compose.material3.CardDefaults
@@ -48,10 +47,13 @@ internal fun AboutPage(onBack: () -> Unit) {
             TitleCard(
                 shape = RoundedCornerShape(28.dp, 28.dp, 10.dp, 10.dp),
                 title = {
-                    Text(
-                        text = stringResource(R.string.app_name),
+                    CardHeaderRow(
+                        iconRes = R.drawable.ic_m3_verified_24,
+                        title = stringResource(R.string.app_name),
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        titleColor = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                        iconSize = 20.dp,
                     )
                 },
                 subtitle = {
@@ -69,7 +71,16 @@ internal fun AboutPage(onBack: () -> Unit) {
         item(key = "author") {
             TitleCard(
                 shape = RoundedCornerShape(10.dp, 10.dp, 28.dp, 28.dp),
-                title = { Text(text = stringResource(R.string.settings_about_author)) },
+                title = {
+                    CardHeaderRow(
+                        iconRes = R.drawable.ic_m3_info_24,
+                        title = stringResource(R.string.settings_about_author),
+                        iconTint = MaterialTheme.colorScheme.secondary,
+                        titleColor = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.titleSmall,
+                        iconSize = 18.dp,
+                    )
+                },
                 content = {
                     Text(
                         text = "花开富贵1527\n(hkfg1527)",
@@ -87,10 +98,9 @@ internal fun AboutPage(onBack: () -> Unit) {
                 onClick = { ownerTools = true },
                 modifier = Modifier.fillMaxWidth(),
                 label = {
-                    Text(
-                        text = stringResource(R.string.settings_owner_tools),
-                        modifier = Modifier.fillMaxWidth(),
-                        textAlign = TextAlign.Center,
+                    InlineIconLabel(
+                        iconRes = R.drawable.ic_drawer_settings,
+                        label = stringResource(R.string.settings_owner_tools),
                     )
                 },
             )

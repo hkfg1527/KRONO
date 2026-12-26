@@ -579,6 +579,14 @@ private fun TerminalSettingItemRow(
             onClick = onEditText,
             enabled = item.enabled,
             modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+            icon = {
+                Icon(
+                    painter = painterResource(R.drawable.ic_edit_24),
+                    contentDescription = null,
+                    tint = TerminalPalette.Foreground,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
             label = {
                 Text(
                     text = title,
@@ -608,12 +616,14 @@ private fun TerminalSettingItemRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text(
-                    text = title,
+                CardHeaderRow(
+                    iconRes = R.drawable.ic_m3_network_24,
+                    title = title,
+                    iconTint = TerminalPalette.Foreground,
+                    titleColor = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    iconSize = 18.dp,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 BasicText(
                     text = "${TerminalText.ROW_PREFIX}$valueText",
@@ -627,6 +637,14 @@ private fun TerminalSettingItemRow(
             onClick = onOpenOverlay,
             enabled = item.enabled,
             modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+            icon = {
+                Icon(
+                    painter = painterResource(R.drawable.ic_drawer_settings),
+                    contentDescription = null,
+                    tint = TerminalPalette.Foreground,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
             label = {
                 Text(
                     text = title,
@@ -648,6 +666,14 @@ private fun TerminalSettingItemRow(
             onClick = { onRunAction(control) },
             enabled = item.enabled,
             modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+            icon = {
+                Icon(
+                    painter = painterResource(terminalActionIconRes(control.actionId)),
+                    contentDescription = null,
+                    tint = TerminalPalette.Foreground,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
             label = {
                 Text(
                     text = title,
@@ -669,6 +695,14 @@ private fun TerminalSettingItemRow(
             onClick = onOpenOverlay,
             enabled = item.enabled,
             modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+            icon = {
+                Icon(
+                    painter = painterResource(R.drawable.ic_m3_history_24),
+                    contentDescription = null,
+                    tint = TerminalPalette.Foreground,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
             label = {
                 Text(
                     text = title,
@@ -687,6 +721,23 @@ private fun TerminalSettingItemRow(
             },
         )
     }
+}
+
+private fun terminalActionIconRes(actionId: String): Int = when (actionId) {
+    ACTION_FETCH_MODELS -> R.drawable.ic_m3_refresh_24
+    ACTION_NET_DIAG -> R.drawable.ic_m3_network_24
+    ACTION_DIAG_EXPORT -> R.drawable.ic_m3_export_24
+    ACTION_LEGACY_HISTORY_MIGRATION -> R.drawable.ic_m3_archive_24
+    ACTION_OWNER_ARTIFACTS -> R.drawable.ic_m3_storage_24
+    ACTION_CURRENT_CAPABILITIES -> R.drawable.ic_m3_shield_24
+    ACTION_LOCAL_TASK_DETAILS -> R.drawable.ic_m3_history_24
+    ACTION_REMINDERS -> R.drawable.ic_m3_alarm_24
+    ACTION_MODEL_REVIEW -> R.drawable.ic_m3_compare_24
+    ACTION_EXTENSIONS -> R.drawable.ic_m3_code_24
+    ACTION_LOCAL_PTY -> R.drawable.ic_drawer_bolt
+    ACTION_REPLAY_ONBOARDING -> R.drawable.ic_m3_refresh_24
+    ACTION_ABOUT -> R.drawable.ic_m3_info_24
+    else -> R.drawable.ic_m3_terminal_24
 }
 
 /** 右列取值：开关是 `[ ON  ]`、选项是标签、数值是字符条 + 数字、文本是掩码或内容。 */

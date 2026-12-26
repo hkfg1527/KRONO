@@ -1259,6 +1259,14 @@ fun M3EInfoPage(
                         if (isRunning) R.string.settings_console_status_running else R.string.settings_console_status_stopped,
                     ),
                     value = if (isRunning) server.port.toString() else "",
+                    leading = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_m3_network_24),
+                            contentDescription = null,
+                            tint = if (drifted) dangerContentColor() else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
                     valueColor = if (drifted) dangerContentColor() else MaterialTheme.colorScheme.primary,
                     containerColor = if (isRunning) {
                         MaterialTheme.colorScheme.primaryContainer
@@ -1296,6 +1304,14 @@ fun M3EInfoPage(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            if (copyable) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_m3_content_copy_24),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                             Text(
                                 text = stringResource(R.string.settings_console_code_label),
                                 style = MaterialTheme.typography.bodySmall,
@@ -1352,11 +1368,10 @@ fun M3EInfoPage(
                         colors = dangerButtonColors(),
                         modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                         label = {
-                            Text(
-                                text = stringResource(R.string.settings_console_stop),
-                                textAlign = TextAlign.Center,
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_m3_stop_24,
+                                label = stringResource(R.string.settings_console_stop),
                                 maxLines = 1,
-                                modifier = Modifier.fillMaxWidth(),
                             )
                         },
                     )
@@ -1368,11 +1383,10 @@ fun M3EInfoPage(
                         },
                         modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                         label = {
-                            Text(
-                                text = stringResource(R.string.settings_console_start),
-                                textAlign = TextAlign.Center,
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_m3_play_24,
+                                label = stringResource(R.string.settings_console_start),
                                 maxLines = 1,
-                                modifier = Modifier.fillMaxWidth(),
                             )
                         },
                     )
@@ -1530,15 +1544,14 @@ internal fun M3EModelHubPage(
                     enabled = !runningFetch,
                     modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                     label = {
-                        Text(
-                            text = if (runningFetch) {
+                        InlineIconLabel(
+                            iconRes = R.drawable.ic_m3_refresh_24,
+                            label = if (runningFetch) {
                                 stringResource(R.string.settings_model_fetching)
                             } else {
                                 stringResource(R.string.settings_model_fetch_now)
                             },
-                            textAlign = TextAlign.Center,
                             maxLines = 1,
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     },
                 )
@@ -1598,13 +1611,12 @@ internal fun M3EModelHubPage(
                         enabled = !runningDiag,
                         modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                         label = {
-                            Text(
-                                text = stringResource(
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_m3_network_24,
+                                label = stringResource(
                                     if (runningDiag) R.string.settings_net_diag_running else R.string.settings_model_net_diag_shortcut,
                                 ),
-                                textAlign = TextAlign.Center,
                                 maxLines = 1,
-                                modifier = Modifier.fillMaxWidth(),
                             )
                         },
                     )
@@ -1641,11 +1653,10 @@ internal fun M3EModelHubPage(
                     },
                     modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                     label = {
-                        Text(
-                            text = stringResource(R.string.settings_model_custom_add),
-                            textAlign = TextAlign.Center,
+                        InlineIconLabel(
+                            iconRes = R.drawable.ic_drawer_add,
+                            label = stringResource(R.string.settings_model_custom_add),
                             maxLines = 1,
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     },
                 )
@@ -2205,15 +2216,14 @@ internal fun M3EActionPage(
                     enabled = item.enabled && !running,
                     modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                     label = {
-                        Text(
-                            text = if (running) {
+                        InlineIconLabel(
+                            iconRes = R.drawable.ic_m3_refresh_24,
+                            label = if (running) {
                                 stringResource(R.string.settings_model_fetching)
                             } else {
                                 stringResource(R.string.settings_action_run)
                             },
-                            textAlign = TextAlign.Center,
                             maxLines = 1,
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     },
                 )
@@ -2329,6 +2339,14 @@ internal fun M3EDiagExportPage(
                 SettingsInfoRow(
                     title = stringResource(R.string.settings_diag_buffer_count),
                     value = stringResource(R.string.settings_diag_buffer_lines, logLines.size),
+                    leading = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_m3_history_24),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
                     valueColor = MaterialTheme.colorScheme.primary,
                 )
             }
@@ -2345,13 +2363,12 @@ internal fun M3EDiagExportPage(
                     },
                     modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                     label = {
-                        Text(
-                            text = stringResource(
+                        InlineIconLabel(
+                            iconRes = R.drawable.ic_m3_export_24,
+                            label = stringResource(
                                 if (failed) R.string.settings_diag_export_failed else R.string.settings_diag_export_btn,
                             ),
-                            textAlign = TextAlign.Center,
                             maxLines = 1,
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     },
                 )
@@ -2390,13 +2407,12 @@ internal fun M3EDiagExportPage(
                     },
                     modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                     label = {
-                        Text(
-                            text = stringResource(
+                        InlineIconLabel(
+                            iconRes = R.drawable.ic_m3_visibility_24,
+                            label = stringResource(
                                 if (showLogs) R.string.settings_diag_preview_hide else R.string.settings_diag_preview_show,
                             ),
-                            textAlign = TextAlign.Center,
                             maxLines = 1,
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     },
                 )
@@ -2446,11 +2462,10 @@ internal fun M3EDiagExportPage(
                         colors = dangerButtonColors(),
                         modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                         label = {
-                            Text(
-                                text = stringResource(R.string.settings_diag_buffer_clear),
-                                textAlign = TextAlign.Center,
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_delete_24,
+                                label = stringResource(R.string.settings_diag_buffer_clear),
                                 maxLines = 1,
-                                modifier = Modifier.fillMaxWidth(),
                             )
                         },
                     )
@@ -2501,15 +2516,14 @@ internal fun M3ENetDiagPage(
                     enabled = item.enabled && !running,
                     modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                     label = {
-                        Text(
-                            text = if (running) {
+                        InlineIconLabel(
+                            iconRes = R.drawable.ic_m3_network_24,
+                            label = if (running) {
                                 stringResource(R.string.settings_net_diag_running)
                             } else {
                                 stringResource(R.string.settings_action_run)
                             },
-                            textAlign = TextAlign.Center,
                             maxLines = 1,
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     },
                 )
@@ -2856,21 +2870,37 @@ internal fun M3EMemoryListPage(
         }
         item(key = "memory_tools") {
             SettingsRowFrame(index = 1, motion = motion) {
-                FilledTonalButton(
+                val atCap = entries.size >= AgentPreferences.MAX_MEMORY_FACTS
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = { tools = !tools },
-                    label = {
-                        Text(
-                            if (tools) {
-                                if (zh) "查看结果 · ${visible.size}" else "Results · ${visible.size}"
-                            } else if (zh) "查找与管理" else "Find & manage",
-                        )
-                    },
-                    secondaryLabel = {
-                        val count = "${entries.size} / ${AgentPreferences.MAX_MEMORY_FACTS}"
-                        Text(if (zh) "已用 $count 条" else "$count saved")
-                    },
-                )
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilledTonalButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { tools = !tools },
+                        label = {
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_drawer_search,
+                                label = if (tools) {
+                                    if (zh) "查看结果 · ${visible.size}" else "Results · ${visible.size}"
+                                } else if (zh) "查找与管理" else "Find & manage",
+                            )
+                        },
+                        secondaryLabel = {
+                            val count = "${entries.size} / ${AgentPreferences.MAX_MEMORY_FACTS}"
+                            Text(
+                                text = if (zh) "已用 $count 条" else "$count saved",
+                                modifier = Modifier.fillMaxWidth(),
+                                textAlign = TextAlign.Center,
+                            )
+                        },
+                    )
+                    QuotaProgressBar(
+                        used = entries.size.toLong(),
+                        total = AgentPreferences.MAX_MEMORY_FACTS.toLong(),
+                        fillColor = if (atCap) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
         }
         if (tools) {
@@ -2890,21 +2920,31 @@ internal fun M3EMemoryListPage(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = groups.size > 1,
                     onClick = { category = groups[(groups.indexOf(selected) + 1) % groups.size] },
-                    label = { Text(label) },
+                    label = { InlineIconLabel(iconRes = R.drawable.ic_m3_filter_24, label = label) },
                 )
             }
             item(key = "memory_order") {
                 FilledTonalButton(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { order = MemoryOrder.entries[(order.ordinal + 1) % MemoryOrder.entries.size] },
-                    label = { Text(if (zh) "排序 · ${order.zh}" else "Sort · ${order.en}") },
+                    label = {
+                        InlineIconLabel(
+                            iconRes = R.drawable.ic_m3_sort_24,
+                            label = if (zh) "排序 · ${order.zh}" else "Sort · ${order.en}",
+                        )
+                    },
                 )
             }
             item(key = "memory_candidates") {
                 Button(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { focusManager.clearFocus(); review = true },
-                    label = { Text(if (zh) "候选记忆" else "Pending memories") },
+                    label = {
+                        InlineIconLabel(
+                            iconRes = R.drawable.ic_m3_history_24,
+                            label = if (zh) "候选记忆" else "Pending memories",
+                        )
+                    },
                 )
             }
         }
@@ -2913,7 +2953,12 @@ internal fun M3EMemoryListPage(
                 FilledTonalButton(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { query = ""; category = null; order = MemoryOrder.ORIGINAL },
-                    label = { Text(if (zh) "重置筛选与排序" else "Reset view") },
+                    label = {
+                        InlineIconLabel(
+                            iconRes = R.drawable.ic_close_24,
+                            label = if (zh) "重置筛选与排序" else "Reset view",
+                        )
+                    },
                 )
             }
         }
@@ -2945,11 +2990,9 @@ internal fun M3EMemoryListPage(
                         },
                         modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                         label = {
-                            Text(
-                                text = stringResource(R.string.settings_memory_add),
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                modifier = Modifier.fillMaxWidth(),
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_drawer_add,
+                                label = stringResource(R.string.settings_memory_add),
                             )
                         },
                     )
@@ -3012,11 +3055,10 @@ internal fun M3EMemoryListPage(
                         colors = dangerButtonColors(),
                         modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
                         label = {
-                            Text(
-                                text = stringResource(R.string.settings_memory_clear),
-                                textAlign = TextAlign.Center,
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_delete_24,
+                                label = stringResource(R.string.settings_memory_clear),
                                 maxLines = 1,
-                                modifier = Modifier.fillMaxWidth(),
                             )
                         },
                     )

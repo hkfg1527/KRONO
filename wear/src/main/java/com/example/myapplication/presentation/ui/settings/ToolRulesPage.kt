@@ -394,14 +394,18 @@ internal fun ToolRulesContent(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 contentPadding = SettingsLayout.RowContentPadding,
             ) {
-                Text(
-                    text = toolRuleLocalizedText(
+                CardHeaderRow(
+                    iconRes = R.drawable.ic_m3_warning_24,
+                    title = toolRuleLocalizedText(
                         isZh,
                         "单项策略优先于全局设置。拒绝优先，允许也不能跳过强制审批。",
                         "Tool rules override global settings. Denials take priority. Mandatory approval still applies.",
                     ),
+                    iconTint = MaterialTheme.colorScheme.tertiary,
+                    titleColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    iconSize = 16.dp,
+                    maxLines = Int.MAX_VALUE,
                 )
             }
         }
@@ -499,7 +503,12 @@ internal fun ToolRulesContent(
                 OutlinedButton(
                     onClick = { query = ToolDirectoryQuery() },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text(toolRuleLocalizedText(isZh, "清除筛选", "Clear filters")) },
+                    label = {
+                        InlineIconLabel(
+                            iconRes = R.drawable.ic_close_24,
+                            label = toolRuleLocalizedText(isZh, "清除筛选", "Clear filters"),
+                        )
+                    },
                 )
             }
             val allowCount = validOverrides.values.count { it == ToolPermissionRule.ALLOW }
@@ -513,17 +522,28 @@ internal fun ToolRulesContent(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                     contentPadding = SettingsLayout.RowContentPadding,
                 ) {
-                    Text(
-                        text = toolRuleLocalizedText(
-                            isZh,
-                            "全部覆写 $rawCount · 允许 $allowCount · 询问 $askCount · 拒绝 $denyCount",
-                            "All overrides $rawCount · Allow $allowCount · Ask $askCount · Deny $denyCount",
-                        ),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        InlineIconLabel(
+                            iconRes = R.drawable.ic_m3_shield_24,
+                            label = toolRuleLocalizedText(
+                                isZh,
+                                "全部覆写 $rawCount · 允许 $allowCount · 询问 $askCount · 拒绝 $denyCount",
+                                "All overrides $rawCount · Allow $allowCount · Ask $askCount · Deny $denyCount",
+                            ),
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            textColor = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        if (rawCount > 0) {
+                            ProportionalBreakdownBar(
+                                segments = listOf(
+                                    BarSegment(allowCount, MaterialTheme.colorScheme.primary),
+                                    BarSegment(askCount, MaterialTheme.colorScheme.tertiary),
+                                    BarSegment(denyCount, MaterialTheme.colorScheme.error),
+                                ),
+                            )
+                        }
+                    }
                 }
             }
             if (query == ToolDirectoryQuery()) item(key = "reset") {
@@ -535,10 +555,9 @@ internal fun ToolRulesContent(
                         .heightIn(min = SettingsLayout.RowMinHeight)
                         .testTag(TOOL_RULES_RESET_BUTTON_TAG),
                     label = {
-                        Text(
-                            text = toolRuleLocalizedText(isZh, "重置覆写", "Reset overrides"),
-                            modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Center,
+                        InlineIconLabel(
+                            iconRes = R.drawable.ic_m3_refresh_24,
+                            label = toolRuleLocalizedText(isZh, "重置覆写", "Reset overrides"),
                         )
                     },
                 )
@@ -692,16 +711,33 @@ private fun ToolRuleCard(
     )
     val nextRule = nextToolRule(row.directRule)
     val cycleLabel = "${toolRuleBadgeText(row.directRule, isZh)} → ${toolRuleBadgeText(nextRule, isZh)}"
+    val statusIcon = when (row.effectiveRule) {
+        ToolPermissionRule.ALLOW -> R.drawable.ic_m3_verified_24
+        ToolPermissionRule.ASK -> R.drawable.ic_m3_lock_24
+        ToolPermissionRule.DENY -> R.drawable.ic_m3_policy_block_24
+    }
+    val statusTint = when (row.effectiveRule) {
+        ToolPermissionRule.ALLOW -> MaterialTheme.colorScheme.primary
+        ToolPermissionRule.ASK -> MaterialTheme.colorScheme.tertiary
+        ToolPermissionRule.DENY -> MaterialTheme.colorScheme.error
+    }
+    val nextIcon = when (nextRule) {
+        ToolPermissionRule.ALLOW -> R.drawable.ic_m3_verified_24
+        ToolPermissionRule.ASK -> R.drawable.ic_m3_lock_24
+        ToolPermissionRule.DENY -> R.drawable.ic_m3_policy_block_24
+        null -> R.drawable.ic_m3_shield_24
+    }
 
     // FilledTonalButton defaults to surfaceContainer; keep the hosting card on surfaceContainerLow.
     TitleCard(
         title = {
-            Text(
-                text = row.name,
+            CardHeaderRow(
+                iconRes = statusIcon,
+                title = row.name,
+                iconTint = statusTint,
+                titleColor = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                iconSize = 18.dp,
             )
         },
         subtitle = {
@@ -764,13 +800,11 @@ private fun ToolRuleCard(
                     onClick = onCycle,
                     modifier = buttonModifier,
                     label = {
-                        Text(
-                            text = cycleLabel,
+                        InlineIconLabel(
+                            iconRes = nextIcon,
+                            label = cycleLabel,
                             style = MaterialTheme.typography.labelMedium,
-                            textAlign = TextAlign.Center,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     },
                 )

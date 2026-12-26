@@ -230,7 +230,10 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
             item { LocalTaskInfoCard(stringResource(label)) }
             if (workerPhase == RuntimeLinkPhase.OFFLINE && remote != null) item {
                 Button(modifier = Modifier.fillMaxWidth(), onClick = remote::refreshSnapshotOnly) {
-                    Text(stringResource(R.string.settings_task_worker_refresh))
+                    InlineIconLabel(
+                        iconRes = R.drawable.ic_m3_refresh_24,
+                        label = stringResource(R.string.settings_task_worker_refresh),
+                    )
                 }
             }
         }
@@ -249,7 +252,12 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
             if (projection.showStopAction && nativeOwner != null) item {
                 Button(modifier = Modifier.fillMaxWidth(), onClick = {
                     nativeOwner.stopFromLocalDetails(sessionId, snapshot.tasks[sessionId]?.terminalOrder ?: 0L)
-                }) { Text(stringResource(R.string.settings_task_stop)) }
+                }) {
+                    InlineIconLabel(
+                        iconRes = R.drawable.ic_m3_stop_24,
+                        label = stringResource(R.string.settings_task_stop),
+                    )
+                }
             }
             item(key = "invocation-evidence-header") {
                 ListHeader {
@@ -270,11 +278,14 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
                 }
                 if (allRows.isNotEmpty()) {
                     item {
-                        DetailActionPair(
-                            if (ranking) (if (isZh) "收起排行" else "Hide tools") else (if (isZh) "工具排行" else "By tool"),
-                            if (selection.onlyProblems) (if (isZh) "取消核查" else "All results") else (if (isZh) "待核查" else "Review"),
-                            { ranking = !ranking },
-                            { selection = selection.copy(onlyProblems = !selection.onlyProblems) },
+                        BentoActionPair(
+                            leftIconRes = R.drawable.ic_m3_sort_24,
+                            leftLabel = if (ranking) (if (isZh) "收起排行" else "Hide tools") else (if (isZh) "工具排行" else "By tool"),
+                            rightIconRes = R.drawable.ic_m3_warning_24,
+                            rightLabel = if (selection.onlyProblems) (if (isZh) "取消核查" else "All results") else (if (isZh) "待核查" else "Review"),
+                            onLeft = { ranking = !ranking },
+                            onRight = { selection = selection.copy(onlyProblems = !selection.onlyProblems) },
+                            rightIconTint = MaterialTheme.colorScheme.tertiary,
                         )
                     }
                     if (ranking) for (g in rankEvidence(allRows)) item(key = "tool-" + g.name) {
@@ -296,11 +307,18 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
                             else -> if (isZh) "全部来源" else "Sources"
                         }
                         val stages = listOf(null) + allRows.map { it.stage }.distinct()
-                        DetailActionPair(
-                            source, selection.stage?.let { invocationStageLabel(it, isZh) }
-                                ?: if (isZh) "全部阶段" else "Stages",
-                            { selection = selection.copy(source = sources.getOrNull(sources.indexOf(selection.source) + 1)) },
-                            { selection = selection.copy(stage = stages.getOrNull(stages.indexOf(selection.stage) + 1)) },
+                        val fullStageLabel = selection.stage?.let { invocationStageLabel(it, isZh) }
+                            ?: if (isZh) "全部阶段" else "Stages"
+                        val compactStageLabel = selection.stage?.let { compactInvocationStageLabel(it, isZh) }
+                            ?: if (isZh) "全部阶段" else "Stages"
+                        BentoActionPair(
+                            leftIconRes = R.drawable.ic_m3_filter_24,
+                            leftLabel = source,
+                            rightIconRes = R.drawable.ic_m3_history_24,
+                            rightLabel = compactStageLabel,
+                            onLeft = { selection = selection.copy(source = sources.getOrNull(sources.indexOf(selection.source) + 1)) },
+                            onRight = { selection = selection.copy(stage = stages.getOrNull(stages.indexOf(selection.stage) + 1)) },
+                            rightContentDescription = fullStageLabel,
                         )
                     }
                     if (selection != EvidenceSelection()) item {
@@ -321,10 +339,9 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
                     onClick = { showReceipts = !showReceipts },
                     modifier = Modifier.fillMaxWidth(),
                     label = {
-                        Text(
-                            stringResource(if (showReceipts) R.string.run_receipts_hide else R.string.run_receipts_show),
-                            modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Center,
+                        InlineIconLabel(
+                            iconRes = R.drawable.ic_m3_history_24,
+                            label = stringResource(if (showReceipts) R.string.run_receipts_hide else R.string.run_receipts_show),
                         )
                     },
                 )
@@ -361,8 +378,11 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
         if (points.isNotEmpty()) {
             item {
                 FilledTonalButton(modifier = Modifier.fillMaxWidth(), onClick = { timeline = !timeline }) {
-                    Text(if (timeline) (if (isZh) "收起时间线" else "Hide timeline")
-                        else (if (isZh) "检查点时间线" else "Checkpoint timeline"))
+                    InlineIconLabel(
+                        iconRes = R.drawable.ic_m3_history_24,
+                        label = if (timeline) (if (isZh) "收起时间线" else "Hide timeline")
+                            else (if (isZh) "检查点时间线" else "Checkpoint timeline"),
+                    )
                 }
             }
             if (timeline) for (point in points) item(key = "checkpoint-" + point.taskId) {
@@ -414,7 +434,12 @@ internal fun LocalTaskDetailsPage(onBack: () -> Unit) {
             val total = retries + routes.sumOf { it.second.initial.toLong() }
             if (retries > 0) item {
                 FilledTonalButton(modifier = Modifier.fillMaxWidth(), onClick = { retryRank = !retryRank },
-                    label = { Text(if (isZh) "重试 $retries / $total" else "Retries $retries / $total") },
+                    label = {
+                        InlineIconLabel(
+                            iconRes = R.drawable.ic_m3_sort_24,
+                            label = if (isZh) "重试 $retries / $total" else "Retries $retries / $total",
+                        )
+                    },
                     secondaryLabel = {
                         Text(if (retryRank) (if (isZh) "查看所有路径" else "Show all routes")
                             else (if (isZh) "按重试次数定位" else "Rank retrying routes"))
@@ -452,7 +477,23 @@ internal fun LocalTaskStatusCard(projection: LocalTaskDetailsProjection) {
                     )
                 }
             } else {
-                Text(stringResource(localTaskStatusLabel(projection.status)), style = MaterialTheme.typography.titleMedium)
+                val (statusIcon, statusTint) = when (projection.status) {
+                    TaskStatus.COMPLETED -> R.drawable.ic_m3_verified_24 to MaterialTheme.colorScheme.primary
+                    TaskStatus.FAILED -> R.drawable.ic_m3_warning_24 to MaterialTheme.colorScheme.error
+                    TaskStatus.WAITING_APPROVAL -> R.drawable.ic_m3_lock_24 to MaterialTheme.colorScheme.tertiary
+                    TaskStatus.CANCELLED,
+                    TaskStatus.INTERRUPTED,
+                    -> R.drawable.ic_m3_stop_24 to MaterialTheme.colorScheme.error
+                    else -> R.drawable.ic_m3_info_24 to MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                CardHeaderRow(
+                    iconRes = statusIcon,
+                    title = stringResource(localTaskStatusLabel(projection.status)),
+                    iconTint = statusTint,
+                    titleColor = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleMedium,
+                    iconSize = 20.dp,
+                )
             }
             Text(stringResource(R.string.settings_task_phase_value, stringResource(localTaskPhaseLabel(projection.loopPhase))))
             Text(stringResource(localTaskEvidenceLabel(projection.evidence)))
@@ -501,10 +542,26 @@ internal fun LocalTaskCheckpointsCard(summary: CheckpointSummary?) {
                     color = MaterialTheme.colorScheme.error,
                 )
                 else -> {
-                    Text(
-                        text = stringResource(R.string.settings_task_checkpoints_total, summary.total),
+                    CardHeaderRow(
+                        iconRes = R.drawable.ic_m3_history_24,
+                        title = stringResource(R.string.settings_task_checkpoints_total, summary.total),
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        titleColor = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.bodyMedium,
+                        iconSize = 18.dp,
                     )
+                    if (summary.total > 0) {
+                        val otherCount = (summary.total - summary.recoveryRequired - summary.waitingApproval - summary.interrupted)
+                            .coerceAtLeast(0)
+                        ProportionalBreakdownBar(
+                            segments = listOf(
+                                BarSegment(otherCount, MaterialTheme.colorScheme.primary),
+                                BarSegment(summary.waitingApproval, MaterialTheme.colorScheme.tertiary),
+                                BarSegment(summary.recoveryRequired, MaterialTheme.colorScheme.error),
+                                BarSegment(summary.interrupted, MaterialTheme.colorScheme.outlineVariant),
+                            ),
+                        )
+                    }
                     Text(
                         text = stringResource(
                             R.string.settings_task_checkpoints_counts,
@@ -556,34 +613,67 @@ internal fun LocalTaskResourceCard(
                         summary.ramAvailableMb?.toString() ?: unknown,
                         summary.ramTotalMb?.toString() ?: unknown,
                     )
-                    Text(
-                        text = ramText,
+                    val ramLow = summary.lowMemory == true
+                    val ramColor = if (ramLow) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    CardHeaderRow(
+                        iconRes = R.drawable.ic_m3_memory_24,
+                        title = ramText,
+                        iconTint = ramColor,
+                        titleColor = if (ramLow) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (summary.lowMemory == true) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
+                        iconSize = 16.dp,
                     )
-                    Text(
-                        text = stringResource(
+                    if (summary.ramAvailableMb != null && summary.ramTotalMb != null && summary.ramTotalMb > 0L) {
+                        QuotaProgressBar(
+                            used = (summary.ramTotalMb - summary.ramAvailableMb).coerceAtLeast(0L),
+                            total = summary.ramTotalMb,
+                            fillColor = ramColor,
+                        )
+                    }
+                    val storageLow = summary.storageFreeMb != null && summary.storageTotalMb != null &&
+                        summary.storageTotalMb > 0L && summary.storageFreeMb * 10L < summary.storageTotalMb
+                    val storageColor = if (storageLow) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+                    CardHeaderRow(
+                        iconRes = R.drawable.ic_m3_storage_24,
+                        title = stringResource(
                             R.string.settings_task_resources_storage,
                             summary.storageFreeMb?.toString() ?: unknown,
                             summary.storageTotalMb?.toString() ?: unknown,
                         ),
+                        iconTint = storageColor,
+                        titleColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        iconSize = 16.dp,
                     )
+                    if (summary.storageFreeMb != null && summary.storageTotalMb != null && summary.storageTotalMb > 0L) {
+                        QuotaProgressBar(
+                            used = (summary.storageTotalMb - summary.storageFreeMb).coerceAtLeast(0L),
+                            total = summary.storageTotalMb,
+                            fillColor = storageColor,
+                        )
+                    }
                     val batteryParts = buildList {
                         add(summary.batteryPercent?.let { "$it%" } ?: unknown)
                         if (summary.charging == true) add(stringResource(R.string.settings_task_resources_charging))
                         summary.batteryTempC?.let { add(String.format(Locale.US, "%.1f°C", it)) }
                     }.joinToString(" · ")
-                    Text(
-                        text = stringResource(R.string.settings_task_resources_battery, batteryParts),
+                    val batteryLow = summary.batteryPercent != null && summary.batteryPercent <= 20 && summary.charging != true
+                    val batteryColor = if (batteryLow) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
+                    CardHeaderRow(
+                        iconRes = R.drawable.ic_m3_battery_24,
+                        title = stringResource(R.string.settings_task_resources_battery, batteryParts),
+                        iconTint = batteryColor,
+                        titleColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        iconSize = 16.dp,
                     )
+                    if (summary.batteryPercent != null) {
+                        QuotaProgressBar(
+                            used = summary.batteryPercent.toLong(),
+                            total = 100L,
+                            fillColor = batteryColor,
+                        )
+                    }
                     val powerSaveText = when (summary.powerSave) {
                         true -> stringResource(R.string.settings_task_resources_on)
                         false -> stringResource(R.string.settings_task_resources_off)
@@ -601,13 +691,12 @@ internal fun LocalTaskResourceCard(
                 enabled = !refreshing,
                 onClick = onRefresh,
                 label = {
-                    Text(
-                        text = stringResource(
+                    InlineIconLabel(
+                        iconRes = R.drawable.ic_m3_refresh_24,
+                        label = stringResource(
                             if (refreshing) R.string.settings_task_resources_refreshing
                             else R.string.settings_task_resources_refresh,
                         ),
-                        modifier = Modifier.fillMaxWidth(),
-                        textAlign = TextAlign.Center,
                     )
                 },
             )

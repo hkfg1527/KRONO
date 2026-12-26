@@ -66,12 +66,13 @@ internal fun ExecutionProfileChoicePage(
                 modifier = Modifier.fillMaxWidth().testTag(PROFILE_ADMISSION_HEADER_TAG),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = stringResource(item.titleRes),
+                    CardHeaderRow(
+                        iconRes = R.drawable.ic_drawer_settings,
+                        title = stringResource(item.titleRes),
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        titleColor = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                        iconSize = 20.dp,
                     )
                     item.summaryRes?.let { summary ->
                         Text(
@@ -129,10 +130,13 @@ private fun ProfileAdmissionPreviewCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = stringResource(R.string.profile_admission_next_task_preview),
+            CardHeaderRow(
+                iconRes = R.drawable.ic_m3_shield_24,
+                title = stringResource(R.string.profile_admission_next_task_preview),
+                iconTint = MaterialTheme.colorScheme.primary,
+                titleColor = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
+                iconSize = 18.dp,
             )
             Text(
                 text = profileName,
@@ -203,10 +207,13 @@ internal fun DeviceGuardCard(guardState: DeviceGuardState?) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = stringResource(R.string.profile_guard_title),
+            CardHeaderRow(
+                iconRes = R.drawable.ic_m3_thermostat_24,
+                title = stringResource(R.string.profile_guard_title),
+                iconTint = MaterialTheme.colorScheme.primary,
+                titleColor = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
+                iconSize = 18.dp,
             )
             if (guardState == null) {
                 Text(

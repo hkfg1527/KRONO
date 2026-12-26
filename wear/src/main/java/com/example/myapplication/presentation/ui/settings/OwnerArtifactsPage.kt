@@ -5,8 +5,11 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -20,13 +23,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.AlertDialog
 import androidx.wear.compose.material3.AlertDialogDefaults
+import androidx.wear.compose.material3.Card
+import androidx.wear.compose.material3.CardDefaults
 import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.Button
+import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import com.example.myapplication.R
@@ -165,8 +173,33 @@ internal fun OwnerArtifactsPage(onBack: () -> Unit) {
         }
         if (rows.isNotEmpty()) {
             item {
-                Text(stringResource(R.string.artifact_usage, rows.size, archive.capacity, rows.sumOf { it.bytes }),
-                    style = MaterialTheme.typography.labelSmall)
+                val atLimit = archive.capacity > 0 && rows.size >= archive.capacity
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    contentPadding = SettingsLayout.RowContentPadding,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CardHeaderRow(
+                            iconRes = R.drawable.ic_m3_storage_24,
+                            title = stringResource(
+                                R.string.artifact_usage,
+                                rows.size,
+                                archive.capacity,
+                                rows.sumOf { it.bytes },
+                            ),
+                            iconTint = if (atLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            titleColor = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.labelSmall,
+                            iconSize = 16.dp,
+                        )
+                        QuotaProgressBar(
+                            used = rows.size.toLong(),
+                            total = archive.capacity.toLong(),
+                            fillColor = if (atLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
             }
             item {
                 M3ESettingsTextField(value = query, onValueChange = { query = it.take(80) },
@@ -176,7 +209,10 @@ internal fun OwnerArtifactsPage(onBack: () -> Unit) {
                 val orders = listOf(R.string.artifact_newest, R.string.artifact_largest,
                     R.string.artifact_oldest, R.string.artifact_name)
                 FilledTonalButton(modifier = Modifier.fillMaxWidth(), onClick = { order = (order + 1) % orders.size }) {
-                    Text(stringResource(orders[order]))
+                    InlineIconLabel(
+                        iconRes = R.drawable.ic_m3_sort_24,
+                        label = stringResource(orders[order]),
+                    )
                 }
             }
             if (matches != null && visible.isEmpty()) item { ArtifactNote(R.string.artifact_none) }
@@ -190,10 +226,27 @@ internal fun OwnerArtifactsPage(onBack: () -> Unit) {
                 FilledTonalButton(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { preview = if (preview == row.id) null else row.id },
-                    label = { Text(row.name) },
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_m3_visibility_24),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = row.name,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     secondaryLabel = {
                         val action = stringResource(if (preview == row.id) R.string.artifact_hide else R.string.artifact_preview)
-                        Text(action + " · " + stringResource(R.string.artifact_expires, expiry))
+                        Text(
+                            text = action + " · " + stringResource(R.string.artifact_expires, expiry),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     },
                 )
             }
@@ -213,11 +266,23 @@ internal fun OwnerArtifactsPage(onBack: () -> Unit) {
                             documentRequest = null
                             notice = R.string.settings_owner_artifacts_export_unavailable
                         }
-                    }) { Text(stringResource(R.string.settings_owner_artifacts_export_row, row.name, row.bytes)) }
+                    }) {
+                    InlineIconLabel(
+                        iconRes = R.drawable.ic_m3_export_24,
+                        label = stringResource(R.string.settings_owner_artifacts_export_row, row.name, row.bytes),
+                        maxLines = 1,
+                    )
+                }
             }
             item(key = "delete-" + row.id) {
                 FilledTonalButton(modifier = Modifier.fillMaxWidth(), enabled = !working && documentRequest == null,
-                    onClick = { pendingRemoval = row }) { Text(stringResource(R.string.artifact_remove, row.name)) }
+                    onClick = { pendingRemoval = row }) {
+                    InlineIconLabel(
+                        iconRes = R.drawable.ic_delete_24,
+                        label = stringResource(R.string.artifact_remove, row.name),
+                        maxLines = 1,
+                    )
+                }
             }
         }
         item { ArtifactNote(R.string.settings_owner_artifacts_policy) }
@@ -254,7 +319,12 @@ internal fun OwnerArtifactsPage(onBack: () -> Unit) {
                             notice = R.string.settings_owner_artifacts_error
                         } finally { working = false }
                     }
-                }) { Text(stringResource(R.string.settings_owner_artifacts_keep)) }
+                }) {
+                    InlineIconLabel(
+                        iconRes = R.drawable.ic_m3_archive_24,
+                        label = stringResource(R.string.settings_owner_artifacts_keep),
+                    )
+                }
             }
         } else item { ArtifactNote(R.string.settings_owner_artifacts_unavailable) }
         item {
@@ -269,7 +339,12 @@ internal fun OwnerArtifactsPage(onBack: () -> Unit) {
                         notice = R.string.settings_owner_artifacts_error
                     } finally { working = false }
                 }
-            }) { Text(stringResource(R.string.settings_owner_artifacts_cleanup)) }
+            }) {
+                InlineIconLabel(
+                    iconRes = R.drawable.ic_delete_24,
+                    label = stringResource(R.string.settings_owner_artifacts_cleanup),
+                )
+            }
         }
     }
 }

@@ -18,6 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.time.LocalDate
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -565,6 +566,820 @@ class PocketListsTest {
                 assertFalse(props.has("amount"))
             }
         }
+    }
+
+    @Test
+    fun tagsAndPrioritySanitizeValidateDefaultAndFilterCleanly() {
+        seed(
+            "personal",
+            item("legacy", "todo", "Old legacy item", 10L, done = false),
+        )
+        countingContext.resetCounts()
+        val legacyListed = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "list").put("list", "todo"),
+        ).getJSONArray("items").getJSONObject(0)
+        assertEquals("normal", legacyListed.getString("priority"))
+        assertEquals(emptyList<String>(), strings(legacyListed.getJSONArray("tags")))
+        assertEquals(0, countingContext.editCount)
+        assertEquals(0, countingContext.commitCount)
+
+        val longTag = "a".repeat(40)
+        val added = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "add")
+                .put("list", "todo")
+                .put("text", "Prepare release")
+                .put("priority", "  HIGH  ")
+                .put("tags", JSONArray(listOf("  #Work ", "WORK", "urgent\tnow", "   ", longTag))),
+        )
+        val highId = added.getString("id")
+        assertEquals("high", added.getString("priority"))
+        assertEquals(listOf("work", "urgent now", "a".repeat(PocketLists.MAX_TAG_LENGTH)), strings(added.getJSONArray("tags")))
+
+        val lowItem = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "add")
+                .put("list", "todo")
+                .put("text", "Clean desk")
+                .put("priority", "low")
+                .put("tags", JSONArray(listOf("home"))),
+        )
+        val lowId = lowItem.getString("id")
+        PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "complete").put("id", lowId),
+        )
+
+        val beforeInvalid = prefs.getString("personal", null)
+        assertThrowsIllegalArgument {
+            PocketLists.execute(
+                countingContext,
+                plan = false,
+                JSONObject()
+                    .put("action", "add")
+                    .put("list", "todo")
+                    .put("text", "Too many tags")
+                    .put("tags", JSONArray(listOf("t1", "t2", "t3", "t4", "t5", "t6", "t7"))),
+            )
+        }
+        assertThrowsIllegalArgument {
+            PocketLists.execute(
+                countingContext,
+                plan = false,
+                JSONObject()
+                    .put("action", "add")
+                    .put("list", "todo")
+                    .put("text", "Bad priority")
+                    .put("priority", "urgent"),
+            )
+        }
+        assertThrowsIllegalArgument {
+            PocketLists.execute(
+                countingContext,
+                plan = false,
+                JSONObject()
+                    .put("action", "add")
+                    .put("list", "todo")
+                    .put("text", "Non-array tags")
+                    .put("tags", "work"),
+            )
+        }
+        assertThrowsIllegalArgument {
+            PocketLists.execute(
+                countingContext,
+                plan = false,
+                JSONObject()
+                    .put("action", "add")
+                    .put("list", "todo")
+                    .put("text", "Non-string tag element")
+                    .put("tags", JSONArray(listOf("ok", 123))),
+            )
+        }
+        assertEquals(beforeInvalid, prefs.getString("personal", null))
+
+        val filteredList = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "list")
+                .put("list", "todo")
+                .put("tag", "#WORK")
+                .put("priority", "high")
+                .put("done", false),
+        )
+        assertEquals(1, filteredList.getInt("count"))
+        assertEquals(listOf(highId), itemIds(filteredList.getJSONArray("items")))
+
+        val filteredSearch = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "search")
+                .put("list", "todo")
+                .put("priority", "low")
+                .put("done", true),
+        )
+        assertEquals(3, filteredSearch.getInt("total_count"))
+        assertEquals(1, filteredSearch.getInt("matched_count"))
+        assertEquals(listOf(lowId), itemIds(filteredSearch.getJSONArray("items")))
+
+        val cleared = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "edit")
+                .put("id", highId)
+                .put("tags", JSONArray())
+                .put("priority", JSONObject.NULL),
+        )
+        assertEquals("normal", cleared.getString("priority"))
+        assertEquals(emptyList<String>(), strings(cleared.getJSONArray("tags")))
+    }
+
+    @Test
+    fun dueDateValidatesStrictlyAndCombinesWithTagAndPriorityFilters() {
+        val today = LocalDate.of(2026, 12, 26)
+        val overdueWorkId = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "add")
+                .put("list", "todo")
+                .put("text", "Submit tax")
+                .put("priority", "high")
+                .put("tags", JSONArray(listOf("work")))
+                .put("dueDate", "2026-12-20"),
+            today = today,
+        ).getString("id")
+        val overdueDoneId = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "add")
+                .put("list", "todo")
+                .put("text", "Already paid bill")
+                .put("priority", "high")
+                .put("tags", JSONArray(listOf("work")))
+                .put("dueDate", "2026-12-19"),
+            today = today,
+        ).getString("id")
+        PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "complete").put("id", overdueDoneId),
+            today = today,
+        )
+        val dueTodayId = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "add")
+                .put("list", "todo")
+                .put("text", "Ship patch")
+                .put("dueDate", "2026-12-26"),
+            today = today,
+        ).getString("id")
+        val upcomingId = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "add")
+                .put("list", "todo")
+                .put("text", "Plan trip")
+                .put("dueDate", "2026-12-30"),
+            today = today,
+        ).getString("id")
+        val upcomingDoneId = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "add")
+                .put("list", "todo")
+                .put("text", "Pre-booked hotel")
+                .put("dueDate", "2026-12-31"),
+            today = today,
+        ).getString("id")
+        PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "complete").put("id", upcomingDoneId),
+            today = today,
+        )
+        val leapYearId = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "add")
+                .put("list", "todo")
+                .put("text", "Leap check")
+                .put("dueDate", "2024-02-29"),
+            today = LocalDate.of(2024, 2, 28),
+        ).getString("id")
+
+        val snapshotBeforeBadDates = prefs.getString("personal", null)
+        for (badDate in listOf("2026-02-30", "2026-02-29", "2026-13-01", "2026-04-31", "2026-2-5", "2026-02-30T00:00", "invalid")) {
+            assertThrowsIllegalArgument {
+                PocketLists.execute(
+                    countingContext,
+                    plan = false,
+                    JSONObject()
+                        .put("action", "add")
+                        .put("list", "todo")
+                        .put("text", "Bad date")
+                        .put("dueDate", badDate),
+                    today = today,
+                )
+            }
+        }
+        assertThrowsIllegalArgument {
+            PocketLists.execute(
+                countingContext,
+                plan = false,
+                JSONObject()
+                    .put("action", "edit")
+                    .put("id", dueTodayId)
+                    .put("dueDate", "2026-02-30"),
+                today = today,
+            )
+        }
+        assertThrowsIllegalArgument {
+            PocketLists.execute(
+                countingContext,
+                plan = false,
+                JSONObject().put("action", "search").put("dueFilter", "next_week"),
+                today = today,
+            )
+        }
+        assertEquals(snapshotBeforeBadDates, prefs.getString("personal", null))
+
+        val combinedOverdue = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "search")
+                .put("list", "todo")
+                .put("tag", "work")
+                .put("priority", "high")
+                .put("dueFilter", "overdue"),
+            today = today,
+        )
+        assertEquals(listOf(overdueWorkId), itemIds(combinedOverdue.getJSONArray("items")))
+
+        val todayItems = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "list").put("list", "todo").put("dueFilter", "today"),
+            today = today,
+        )
+        assertEquals(listOf(dueTodayId), itemIds(todayItems.getJSONArray("items")))
+
+        val upcomingItems = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "list").put("list", "todo").put("dueFilter", "upcoming"),
+            today = today,
+        )
+        assertEquals(listOf(upcomingId), itemIds(upcomingItems.getJSONArray("items")))
+
+        val anyItems = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "list").put("list", "todo").put("dueFilter", "any"),
+            today = today,
+        )
+        assertEquals(6, anyItems.getInt("count"))
+
+        val clearedDue = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "edit").put("id", leapYearId).put("dueDate", ""),
+            today = today,
+        )
+        assertFalse(clearedDue.has("dueDate"))
+    }
+
+    @Test
+    fun templatesSaveListApplyWithFreshUncheckedIdsRespectCapAndIsolateStores() {
+        val src1 = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "add")
+                .put("list", "shopping")
+                .put("text", "Milk")
+                .put("priority", "high")
+                .put("tags", JSONArray(listOf("dairy"))),
+        ).getString("id")
+        val src2 = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "add")
+                .put("list", "shopping")
+                .put("text", "Eggs"),
+        ).getString("id")
+        PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "complete").put("id", src1),
+        )
+        val expId = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "add")
+                .put("list", "expenses")
+                .put("text", "Coffee")
+                .put("amount", "15.50"),
+        ).getString("id")
+
+        val saved = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "template_save")
+                .put("name", "Weekend Groceries")
+                .put("list", "shopping")
+                .put("ids", JSONArray(listOf(src1, src2))),
+        )
+        assertEquals("template_save", saved.getString("action"))
+        assertEquals(2, saved.getInt("item_count"))
+        assertFalse(saved.getBoolean("replaced"))
+
+        val replaced = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "template_save")
+                .put("name", "  weekend   groceries ")
+                .put("list", "shopping"),
+        )
+        assertTrue(replaced.getBoolean("replaced"))
+        assertEquals(1, replaced.getInt("template_count"))
+
+        countingContext.resetCounts()
+        val listed = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "template_list"),
+        )
+        assertEquals(1, listed.getInt("count"))
+        assertEquals(0, countingContext.editCount)
+        assertEquals(0, countingContext.commitCount)
+
+        // Plan store must not see personal templates
+        assertEquals(
+            0,
+            PocketLists.execute(
+                countingContext,
+                plan = true,
+                JSONObject().put("action", "template_list"),
+            ).getInt("count"),
+        )
+
+        val applied = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "template_apply")
+                .put("name", "weekend groceries")
+                .put("target_list", "todo"),
+        )
+        assertEquals(2, applied.getInt("created_count"))
+        val createdIds = strings(applied.getJSONArray("created_ids")).toSet()
+        assertEquals(2, createdIds.size)
+        assertFalse(src1 in createdIds)
+        assertFalse(src2 in createdIds)
+        val createdItems = applied.getJSONArray("items")
+        for (i in 0 until createdItems.length()) {
+            val row = createdItems.getJSONObject(i)
+            assertFalse(row.getBoolean("done"))
+            assertEquals("todo", row.getString("list"))
+        }
+        assertEquals("high", createdItems.getJSONObject(0).getString("priority"))
+        assertEquals(listOf("dairy"), strings(createdItems.getJSONObject(0).getJSONArray("tags")))
+
+        // Applying non-expense template to expenses must fail
+        assertThrowsIllegalArgument {
+            PocketLists.execute(
+                countingContext,
+                plan = false,
+                JSONObject()
+                    .put("action", "template_apply")
+                    .put("name", "weekend groceries")
+                    .put("target_list", "expenses"),
+            )
+        }
+
+        // Expense template drops amount when applied to todo
+        PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "template_save")
+                .put("name", "Daily Coffee")
+                .put("ids", JSONArray(listOf(expId))),
+        )
+        val expToTodo = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject()
+                .put("action", "template_apply")
+                .put("name", "Daily Coffee")
+                .put("target_list", "todo"),
+        )
+        assertFalse(expToTodo.getJSONArray("items").getJSONObject(0).has("amount"))
+
+        // Enforce MAX_TEMPLATES = 20 cap
+        for (i in 3..PocketLists.MAX_TEMPLATES) {
+            PocketLists.execute(
+                countingContext,
+                plan = false,
+                JSONObject()
+                    .put("action", "template_save")
+                    .put("name", "Template $i")
+                    .put("ids", JSONArray(listOf(src2))),
+            )
+        }
+        assertThrowsIllegalArgument {
+            PocketLists.execute(
+                countingContext,
+                plan = false,
+                JSONObject()
+                    .put("action", "template_save")
+                    .put("name", "Template Overflow")
+                    .put("ids", JSONArray(listOf(src2))),
+            )
+        }
+
+        val removed = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "template_remove").put("name", "Daily Coffee"),
+        )
+        assertEquals(PocketLists.MAX_TEMPLATES - 1, removed.getInt("template_count"))
+        assertThrowsIllegalState {
+            PocketLists.execute(
+                countingContext,
+                plan = false,
+                JSONObject().put("action", "template_remove").put("name", "Daily Coffee"),
+            )
+        }
+    }
+
+    @Test
+    fun undoRestoresEditsDeletesMergesArchivesWithoutClobberingUnrelatedItemsAndIsBounded() {
+        countingContext.resetCounts()
+        val emptyUndo = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "undo"),
+        )
+        assertFalse(emptyUndo.getBoolean("undone"))
+        assertEquals(0, countingContext.editCount)
+
+        seed(
+            "personal",
+            item("a", "todo", "Alpha", 100L, done = false),
+            item("b", "todo", "Beta", 200L, done = false),
+            item("b-dup", "todo", "  beta ", 300L, done = true),
+        )
+        // Edit A
+        PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "edit").put("id", "a").put("text", "Alpha v2").put("priority", "high"),
+        )
+        // Simulate an unrelated newer item inserted externally without an undo record
+        val current = JSONArray(prefs.getString("personal", "[]"))
+        current.put(item("ext", "notes", "External note", 999L, done = false))
+        assertTrue(prefs.edit().putString("personal", current.toString()).commit())
+
+        val undoEdit = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "undo"),
+        )
+        assertTrue(undoEdit.getBoolean("undone"))
+        assertEquals("edit", undoEdit.getString("undone_action"))
+        val afterUndoEdit = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "list"),
+        ).getJSONArray("items")
+        assertEquals(listOf("a", "b", "b-dup", "ext"), itemIds(afterUndoEdit))
+        assertEquals("Alpha", afterUndoEdit.getJSONObject(0).getString("text"))
+        assertEquals("normal", afterUndoEdit.getJSONObject(0).getString("priority"))
+
+        // Remove A and restore via undo at original position without touching ext
+        PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "remove").put("id", "a"),
+        )
+        val undoRemove = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "undo"),
+        )
+        assertEquals("remove", undoRemove.getString("undone_action"))
+        assertEquals(
+            listOf("a", "b", "b-dup", "ext"),
+            itemIds(PocketLists.execute(countingContext, false, JSONObject().put("action", "list")).getJSONArray("items")),
+        )
+
+        // Merge duplicates then undo restores both earliest done=false and duplicate item
+        PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "merge_duplicates").put("list", "todo"),
+        )
+        assertEquals(
+            listOf("a", "b", "ext"),
+            itemIds(PocketLists.execute(countingContext, false, JSONObject().put("action", "list")).getJSONArray("items")),
+        )
+        val undoMerge = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "undo"),
+        )
+        assertEquals("merge_duplicates", undoMerge.getString("undone_action"))
+        val afterUndoMerge = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "list").put("list", "todo"),
+        ).getJSONArray("items")
+        assertEquals(listOf("a", "b", "b-dup"), itemIds(afterUndoMerge))
+        assertFalse(afterUndoMerge.getJSONObject(1).getBoolean("done"))
+        assertTrue(afterUndoMerge.getJSONObject(2).getBoolean("done"))
+
+        // Archive completed then undo restores item and removes from archive
+        val archiveRes = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "archive_completed").put("list", "todo"),
+        )
+        assertEquals(1, archiveRes.getInt("archived_count"))
+        assertEquals(
+            listOf("b-dup"),
+            itemIds(PocketLists.execute(countingContext, false, JSONObject().put("action", "list_archived")).getJSONArray("items")),
+        )
+        assertEquals(
+            listOf("a", "b"),
+            itemIds(PocketLists.execute(countingContext, false, JSONObject().put("action", "list").put("list", "todo")).getJSONArray("items")),
+        )
+        val undoArchive = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "undo"),
+        )
+        assertEquals("archive_completed", undoArchive.getString("undone_action"))
+        assertEquals(
+            0,
+            PocketLists.execute(countingContext, false, JSONObject().put("action", "list_archived")).getInt("count"),
+        )
+        assertEquals(
+            listOf("a", "b", "b-dup"),
+            itemIds(PocketLists.execute(countingContext, false, JSONObject().put("action", "list").put("list", "todo")).getJSONArray("items")),
+        )
+
+        // Bound check: 12 edits retain only last MAX_UNDO_STEPS (10)
+        for (i in 1..(PocketLists.MAX_UNDO_STEPS + 2)) {
+            PocketLists.execute(
+                countingContext,
+                plan = false,
+                JSONObject().put("action", "edit").put("id", "a").put("text", "Step $i"),
+            )
+        }
+        var undoneCount = 0
+        while (PocketLists.execute(countingContext, false, JSONObject().put("action", "undo")).getBoolean("undone")) {
+            undoneCount++
+        }
+        assertEquals(PocketLists.MAX_UNDO_STEPS, undoneCount)
+        assertEquals(
+            "Step 2",
+            PocketLists.execute(countingContext, false, JSONObject().put("action", "list").put("list", "todo"))
+                .getJSONArray("items").getJSONObject(0).getString("text"),
+        )
+    }
+
+    @Test
+    fun undoRestoreFailsWithoutPoppingWhenActiveStoreIsFull() {
+        val entries = (1..100).map { idx -> item("id-$idx", "todo", "Item $idx", idx.toLong(), done = false) }
+        seed("personal", *entries.toTypedArray())
+        PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "remove").put("id", "id-1"),
+        )
+        // Fill slot back up directly without touching undo stack
+        val filled = JSONArray(prefs.getString("personal", "[]"))
+        filled.put(item("replacement", "todo", "New", 999L, done = false))
+        assertTrue(prefs.edit().putString("personal", filled.toString()).commit())
+
+        assertThrowsIllegalState {
+            PocketLists.execute(countingContext, false, JSONObject().put("action", "undo"))
+        }
+        // Undo entry must remain intact after freeing the replacement slot
+        val freed = JSONArray()
+        val stored = JSONArray(prefs.getString("personal", "[]"))
+        for (i in 0 until stored.length()) {
+            val row = stored.getJSONObject(i)
+            if (row.getString("id") != "replacement") freed.put(row)
+        }
+        assertTrue(prefs.edit().putString("personal", freed.toString()).commit())
+        assertTrue(PocketLists.execute(countingContext, false, JSONObject().put("action", "undo")).getBoolean("undone"))
+        val restored = PocketLists.execute(countingContext, false, JSONObject().put("action", "list"))
+        assertEquals(100, restored.getInt("count"))
+        assertEquals("id-1", restored.getJSONArray("items").getJSONObject(0).getString("id"))
+    }
+
+    @Test
+    fun archiveCompletedPreservesExpenseRollupBoundsRingAndSupportsUndoEviction() {
+        seed(
+            "personal",
+            item("e1", "expenses", "Coffee", 100L, done = true, amount = "12.50"),
+            item("e2", "expenses", "Coffee", 200L, done = false, amount = "7.50"),
+            item("t1", "todo", "Done task", 300L, done = true),
+            item("t2", "todo", "Open task", 400L, done = false),
+        )
+        val archivedExpenses = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "archive_completed").put("list", "expenses"),
+        )
+        assertEquals(1, archivedExpenses.getInt("archived_count"))
+        assertEquals(0, archivedExpenses.getInt("evicted_count"))
+        assertEquals(1, archivedExpenses.getInt("remaining_count"))
+        assertEquals("12.50", archivedExpenses.getString("archived_expense_total"))
+
+        val activeList = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "list").put("list", "expenses"),
+        )
+        assertEquals("7.50", activeList.getString("total"))
+        assertEquals("7.50", activeList.getString("active_total"))
+        assertEquals("12.50", activeList.getString("archived_total"))
+
+        val combinedList = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "list").put("list", "expenses").put("include_archived", true),
+        )
+        assertEquals("20.00", combinedList.getString("total"))
+        assertEquals("7.50", combinedList.getString("active_total"))
+        assertEquals("12.50", combinedList.getString("archived_total"))
+
+        val spendingActiveOnly = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "spending"),
+        )
+        assertEquals("7.50", spendingActiveOnly.getString("total"))
+        assertEquals("12.50", spendingActiveOnly.getString("archived_total"))
+
+        val spendingAll = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "spending").put("include_archived", true),
+        )
+        assertEquals("20.00", spendingAll.getString("total"))
+        assertEquals(2, spendingAll.getJSONArray("groups").getJSONObject(0).getInt("count"))
+
+        countingContext.resetCounts()
+        val listedArchive = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "list_archived").put("list", "expenses"),
+        )
+        assertEquals(1, listedArchive.getInt("count"))
+        assertEquals("12.50", listedArchive.getString("total"))
+        assertEquals(listOf("e1"), itemIds(listedArchive.getJSONArray("items")))
+        assertEquals(0, countingContext.editCount)
+
+        // Pre-seed 99 archived items, archive 3 more -> 2 evicted, undo restores the 2 evicted items
+        val existingArchived = JSONArray()
+        for (i in 1..99) {
+            existingArchived.put(item("arch-$i", "todo", "Archived $i", i.toLong(), done = true))
+        }
+        assertTrue(prefs.edit().putString("personal_archived", existingArchived.toString()).commit())
+        seed(
+            "personal",
+            item("d1", "todo", "Done 1", 10L, done = true),
+            item("d2", "todo", "Done 2", 20L, done = true),
+            item("d3", "todo", "Done 3", 30L, done = true),
+        )
+        val overflowArchive = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "archive_completed").put("list", "todo"),
+        )
+        assertEquals(3, overflowArchive.getInt("archived_count"))
+        assertEquals(2, overflowArchive.getInt("evicted_count"))
+        assertEquals(PocketLists.MAX_ARCHIVED, overflowArchive.getInt("archive_total_count"))
+
+        val undoneOverflow = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "undo"),
+        )
+        assertTrue(undoneOverflow.getBoolean("undone"))
+        assertEquals(99, PocketLists.execute(countingContext, false, JSONObject().put("action", "list_archived")).getInt("total_count"))
+        assertEquals(
+            listOf("d1", "d2", "d3"),
+            itemIds(PocketLists.execute(countingContext, false, JSONObject().put("action", "list")).getJSONArray("items")),
+        )
+    }
+
+    @Test
+    fun exportNeutralizesCsvFormulaInjectionQuotesRfc4180EscapesMarkdownAndBoundsSize() {
+        seed(
+            "personal",
+            item("f1", "todo", "=SUM(A1,B1)", 100L, done = false).put("tags", JSONArray(listOf("sec"))),
+            item("f2", "todo", "+cmd|'/C calc'!A0", 200L, done = false),
+            item("f3", "todo", "-1+1", 300L, done = false),
+            item("f4", "todo", "@SUM(1+1)", 400L, done = false),
+            item("f5", "todo", "\t=1+1", 500L, done = false),
+            item("f6", "todo", "\r=1+1", 600L, done = false),
+            item("f7", "todo", "He said \"hi\", ok | <tag>\nline2", 700L, done = true),
+            item("f8", "expenses", "Tea", 800L, done = false, amount = "4.20"),
+        )
+        countingContext.resetCounts()
+        val csvResult = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "export").put("format", "csv"),
+        )
+        assertEquals("csv", csvResult.getString("format"))
+        assertEquals("text/csv; charset=utf-8", csvResult.getString("mime_type"))
+        assertEquals(8, csvResult.getInt("row_count"))
+        assertEquals(8, csvResult.getInt("total_count"))
+        assertEquals("4.20", csvResult.getString("expense_total"))
+        assertFalse(csvResult.getBoolean("truncated"))
+        assertEquals(0, countingContext.editCount)
+
+        val csv = csvResult.getString("content")
+        assertTrue(csv.startsWith("id,list,text,done,priority,tags,due_date,amount,created_ms\n"))
+        assertTrue(csv.contains("\"'=SUM(A1,B1)\""))
+        assertTrue(csv.contains("'+cmd|'/C calc'!A0"))
+        assertTrue(csv.contains("'-1+1"))
+        assertTrue(csv.contains("'@SUM(1+1)"))
+        assertTrue(csv.contains("'\t=1+1"))
+        assertTrue(csv.contains("\"'\r=1+1\""))
+        assertTrue(csv.contains("\"He said \"\"hi\"\", ok | <tag>\nline2\""))
+
+        val mdResult = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "export").put("format", "markdown"),
+        )
+        assertEquals("markdown", mdResult.getString("format"))
+        assertEquals("text/markdown; charset=utf-8", mdResult.getString("mime_type"))
+        val md = mdResult.getString("content")
+        assertTrue(md.startsWith("| List | Text | Done | Priority | Tags | Due Date | Amount |\n| --- | --- | --- | --- | --- | --- | --- |\n"))
+        assertTrue(md.contains("ok \\| &lt;tag&gt; line2"))
+        assertTrue(md.contains("Total: 8 | Open: 7 | Done: 1 | Expenses: 4.20"))
+
+        assertThrowsIllegalArgument {
+            PocketLists.execute(
+                countingContext,
+                plan = false,
+                JSONObject().put("action", "export").put("format", "xml"),
+            )
+        }
+
+        // Bounded output size check for both CSV and Markdown
+        val largeEntries = (1..100).map { idx ->
+            item("big-$idx", "todo", "测".repeat(200), idx.toLong(), done = false)
+        }
+        seed("personal", *largeEntries.toTypedArray())
+        val boundedCsv = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "export").put("format", "csv"),
+        )
+        assertTrue(boundedCsv.getBoolean("truncated"))
+        assertTrue(boundedCsv.getInt("row_count") < 100)
+        assertTrue(boundedCsv.getInt("byte_length") <= PocketLists.MAX_EXPORT_BYTES)
+        assertTrue(boundedCsv.getString("content").toByteArray(Charsets.UTF_8).size <= PocketLists.MAX_EXPORT_BYTES)
+
+        val boundedMd = PocketLists.execute(
+            countingContext,
+            plan = false,
+            JSONObject().put("action", "export").put("format", "markdown"),
+        )
+        assertTrue(boundedMd.getBoolean("truncated"))
+        assertTrue(boundedMd.getInt("row_count") < 100)
+        assertTrue(boundedMd.getInt("byte_length") <= PocketLists.MAX_EXPORT_BYTES)
+        assertTrue(boundedMd.getString("content").contains("Total: 100 | Open: 100 | Done: 0 | Expenses: 0.00"))
     }
 
     private fun seed(key: String, vararg items: JSONObject) {

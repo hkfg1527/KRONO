@@ -27,6 +27,7 @@ import androidx.wear.compose.material3.CardDefaults
 import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
+import com.example.myapplication.R
 import com.example.myapplication.agent.AgentPreferences
 import com.example.myapplication.agent.RuntimeDependencies
 import com.example.myapplication.agent.SettingsChangeBus
@@ -139,7 +140,12 @@ internal fun MemoryCandidatePage(zh: Boolean, onBack: () -> Unit) {
                         runtime.memory.proposeCandidate(text, group, runtime.preferences.memoryMaxFactLength) != null
                     }
                 },
-                label = { Text(if (zh) "暂存待确认" else "Save for review") },
+                label = {
+                    InlineIconLabel(
+                        iconRes = R.drawable.ic_drawer_add,
+                        label = if (zh) "暂存待确认" else "Save for review",
+                    )
+                },
             )
         }
         notice?.let { message -> item { Text(message, textAlign = TextAlign.Center) } }
@@ -147,7 +153,12 @@ internal fun MemoryCandidatePage(zh: Boolean, onBack: () -> Unit) {
             FilledTonalButton(
                 modifier = Modifier.fillMaxWidth(), enabled = !busy,
                 onClick = { refresh() },
-                label = { Text(if (zh) "刷新 · ${candidates.size} 条待确认" else "Refresh · ${candidates.size} pending") },
+                label = {
+                    InlineIconLabel(
+                        iconRes = R.drawable.ic_m3_refresh_24,
+                        label = if (zh) "刷新 · ${candidates.size} 条待确认" else "Refresh · ${candidates.size} pending",
+                    )
+                },
             )
         }
         items(candidates, key = { it.id }) { entry ->
@@ -163,12 +174,24 @@ internal fun MemoryCandidatePage(zh: Boolean, onBack: () -> Unit) {
                         FilledTonalButton(
                             modifier = Modifier.weight(1f), enabled = !busy,
                             onClick = { pending = entry to false },
-                            label = { Text(if (zh) "拒绝" else "Reject") },
+                            label = {
+                                InlineIconLabel(
+                                    iconRes = R.drawable.ic_close_24,
+                                    label = if (zh) "拒绝" else "Reject",
+                                    maxLines = 1,
+                                )
+                            },
                         )
                         Button(
                             modifier = Modifier.weight(1f), enabled = !busy,
                             onClick = { pending = entry to true },
-                            label = { Text(if (zh) "记住" else "Keep") },
+                            label = {
+                                InlineIconLabel(
+                                    iconRes = R.drawable.ic_check_24,
+                                    label = if (zh) "记住" else "Keep",
+                                    maxLines = 1,
+                                )
+                            },
                         )
                     }
                 }

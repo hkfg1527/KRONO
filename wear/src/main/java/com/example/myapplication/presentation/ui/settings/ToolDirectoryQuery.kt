@@ -1,15 +1,15 @@
 package com.example.myapplication.presentation.ui.settings
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.FilledTonalButton
-import androidx.wear.compose.material3.Text
+import com.example.myapplication.R
 import com.example.myapplication.agent.ToolPermissionRule
 
 internal enum class DirectoryApproval(val zh: String, val en: String) {
@@ -78,7 +78,7 @@ internal fun ToolDirectoryControls(
         )
         if (rules) {
             val mode = query.overrides
-            ChoicePill(if (isZh) mode.zh else mode.en) {
+            ChoicePill(R.drawable.ic_m3_filter_24, if (isZh) mode.zh else mode.en) {
                 update(query.copy(overrides = SavedRules.entries[(mode.ordinal + 1) % SavedRules.entries.size]))
             }
         } else {
@@ -88,11 +88,11 @@ internal fun ToolDirectoryControls(
                 CapabilitySource.CUSTOM -> if (isZh) "自写" else "Custom"
                 CapabilitySource.MCP -> "MCP"
             }
-            ChoicePill(source) {
+            ChoicePill(R.drawable.ic_m3_filter_24, source) {
                 update(query.copy(source = CapabilitySource.entries.getOrNull((query.source?.ordinal ?: -1) + 1)))
             }
             val mode = query.approval
-            ChoicePill(if (isZh) mode.zh else mode.en) {
+            ChoicePill(R.drawable.ic_m3_shield_24, if (isZh) mode.zh else mode.en) {
                 update(query.copy(approval = DirectoryApproval.entries[(mode.ordinal + 1) % DirectoryApproval.entries.size]))
             }
         }
@@ -100,10 +100,10 @@ internal fun ToolDirectoryControls(
 }
 
 @Composable
-private fun ChoicePill(label: String, onClick: () -> Unit) {
+private fun ChoicePill(@DrawableRes iconRes: Int, label: String, onClick: () -> Unit) {
     FilledTonalButton(
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         onClick = onClick,
-        label = { Text("$label  ›", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
+        label = { InlineIconLabel(iconRes = iconRes, label = "$label  ›") },
     )
 }

@@ -501,7 +501,41 @@ internal fun RemindersPage(onBack: () -> Unit) {
                         base
                     }
                 }
-                ReminderNoteCard(text = text, isWarning = summaryCounts.unavailable)
+                val totalCount = if (summaryCounts.unavailable) {
+                    0
+                } else {
+                    summaryCounts.scheduled +
+                        summaryCounts.fired +
+                        summaryCounts.totalMissed +
+                        summaryCounts.pendingReconciliation
+                }
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    contentPadding = SettingsLayout.RowContentPadding,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CardHeaderRow(
+                            iconRes = if (summaryCounts.unavailable) R.drawable.ic_m3_warning_24 else R.drawable.ic_m3_alarm_24,
+                            title = text,
+                            iconTint = if (summaryCounts.unavailable) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            titleColor = if (summaryCounts.unavailable) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            iconSize = 18.dp,
+                            maxLines = 4,
+                        )
+                        if (!summaryCounts.unavailable && totalCount > 0) {
+                            ProportionalBreakdownBar(
+                                segments = listOf(
+                                    BarSegment(summaryCounts.scheduled, MaterialTheme.colorScheme.primary),
+                                    BarSegment(summaryCounts.fired, MaterialTheme.colorScheme.secondary),
+                                    BarSegment(summaryCounts.totalMissed, MaterialTheme.colorScheme.error),
+                                    BarSegment(summaryCounts.pendingReconciliation, MaterialTheme.colorScheme.tertiary),
+                                ),
+                            )
+                        }
+                    }
+                }
             }
         }
         if (listState?.isEmpty == false && !loadFailed) {
@@ -511,8 +545,9 @@ internal fun RemindersPage(onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { showFilters = !showFilters },
                     label = {
-                        Text(
-                            if (showFilters) {
+                        InlineIconLabel(
+                            iconRes = R.drawable.ic_drawer_search,
+                            label = if (showFilters) {
                                 if (isZh) "查看结果 · $count" else "Results · $count"
                             } else if (isZh) "搜索与筛选 · $count" else "Find & filter · $count",
                         )
@@ -531,14 +566,24 @@ internal fun RemindersPage(onBack: () -> Unit) {
                     FilledTonalButton(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = { filter = ReminderFilter.entries[(filter.ordinal + 1) % ReminderFilter.entries.size] },
-                        label = { Text(if (isZh) "状态 · ${filter.zh}" else "Status · ${filter.en}") },
+                        label = {
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_m3_filter_24,
+                                label = if (isZh) "状态 · ${filter.zh}" else "Status · ${filter.en}",
+                            )
+                        },
                     )
                 }
                 item(key = "order") {
                     FilledTonalButton(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = { order = ReminderOrder.entries[(order.ordinal + 1) % ReminderOrder.entries.size] },
-                        label = { Text(if (isZh) "组内排序 · ${order.zh}" else "Sort group · ${order.en}") },
+                        label = {
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_m3_sort_24,
+                                label = if (isZh) "组内排序 · ${order.zh}" else "Sort group · ${order.en}",
+                            )
+                        },
                     )
                 }
             }
@@ -551,7 +596,12 @@ internal fun RemindersPage(onBack: () -> Unit) {
                             filter = ReminderFilter.ALL
                             order = ReminderOrder.DEFAULT
                         },
-                        label = { Text(if (isZh) "清除筛选与排序" else "Reset view") },
+                        label = {
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_close_24,
+                                label = if (isZh) "清除筛选与排序" else "Reset view",
+                            )
+                        },
                     )
                 }
             }
@@ -665,12 +715,11 @@ internal fun RemindersPage(onBack: () -> Unit) {
                 enabled = controlsEnabled,
                 onClick = { scope.launch { reload() } },
                 label = {
-                    Text(
-                        text = stringResource(
+                    InlineIconLabel(
+                        iconRes = R.drawable.ic_m3_refresh_24,
+                        label = stringResource(
                             if (refreshing) R.string.reminders_action_refreshing else R.string.reminders_action_refresh,
                         ),
-                        modifier = Modifier.fillMaxWidth(),
-                        textAlign = TextAlign.Center,
                     )
                 },
             )
@@ -722,10 +771,13 @@ private fun ReminderReadinessCard(
         contentPadding = SettingsLayout.RowContentPadding,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = stringResource(R.string.reminders_warn_title),
+            CardHeaderRow(
+                iconRes = R.drawable.ic_m3_warning_24,
+                title = stringResource(R.string.reminders_warn_title),
+                iconTint = MaterialTheme.colorScheme.error,
+                titleColor = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.error,
+                iconSize = 18.dp,
             )
             state.readinessIssues.forEach { issue ->
                 Text(
@@ -746,10 +798,13 @@ private fun ReminderReadinessCard(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { onOpenAction(action) },
                     label = {
-                        Text(
-                            text = stringResource(readinessActionLabelRes(action)),
-                            modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Center,
+                        InlineIconLabel(
+                            iconRes = if (action == ReminderReadinessAction.REQUEST_EXACT_ALARM) {
+                                R.drawable.ic_m3_alarm_24
+                            } else {
+                                R.drawable.ic_drawer_settings
+                            },
+                            label = stringResource(readinessActionLabelRes(action)),
                         )
                     },
                 )
@@ -771,16 +826,36 @@ private fun ReminderEntryCard(
     onSnooze: (() -> Unit)?,
     onEdit: (() -> Unit)? = null,
 ) {
+    val statusIcon = when {
+        item.status == ReminderStatus.SCHEDULED && item.paused -> R.drawable.ic_m3_pause_24
+        item.status == ReminderStatus.MISSED ||
+            item.status == ReminderStatus.MISSED_NO_PERMISSION ||
+            item.deliveryMode == ReminderStore.MODE_NOTIFICATION_DENIED -> R.drawable.ic_m3_warning_24
+        item.status == ReminderStatus.SCHEDULED && item.repeat != ReminderRepeat.ONCE -> R.drawable.ic_m3_repeat_24
+        item.status == ReminderStatus.CANCELLED -> R.drawable.ic_close_24
+        else -> R.drawable.ic_m3_alarm_24
+    }
+    val statusTint = when {
+        item.status == ReminderStatus.MISSED ||
+            item.status == ReminderStatus.MISSED_NO_PERMISSION ||
+            item.deliveryMode == ReminderStore.MODE_NOTIFICATION_DENIED -> MaterialTheme.colorScheme.error
+        item.status == ReminderStatus.SCHEDULED && item.paused -> MaterialTheme.colorScheme.tertiary
+        item.status == ReminderStatus.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.primary
+    }
     // FilledTonalButton defaults to surfaceContainer; use surfaceContainerLow on the card so the button stays visible.
     TitleCard(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         contentPadding = SettingsLayout.RowContentPadding,
         title = {
-            Text(
-                text = item.title,
+            CardHeaderRow(
+                iconRes = statusIcon,
+                title = item.title,
+                iconTint = statusTint,
+                titleColor = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
+                iconSize = 18.dp,
             )
         },
         subtitle = {
@@ -831,10 +906,9 @@ private fun ReminderEntryCard(
                         enabled = controlsEnabled && !busy,
                         onClick = onPause,
                         label = {
-                            Text(
-                                text = reminderPauseActionLabel(isZh),
-                                modifier = Modifier.fillMaxWidth(),
-                                textAlign = TextAlign.Center,
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_m3_pause_24,
+                                label = reminderPauseActionLabel(isZh),
                             )
                         },
                     )
@@ -845,10 +919,9 @@ private fun ReminderEntryCard(
                         enabled = controlsEnabled && !busy,
                         onClick = onResume,
                         label = {
-                            Text(
-                                text = reminderResumeActionLabel(isZh),
-                                modifier = Modifier.fillMaxWidth(),
-                                textAlign = TextAlign.Center,
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_m3_play_24,
+                                label = reminderResumeActionLabel(isZh),
                             )
                         },
                     )
@@ -859,10 +932,9 @@ private fun ReminderEntryCard(
                         enabled = controlsEnabled && !busy,
                         onClick = onCycleRepeat,
                         label = {
-                            Text(
-                                text = reminderRepeatActionLabel(item.repeat, isZh),
-                                modifier = Modifier.fillMaxWidth(),
-                                textAlign = TextAlign.Center,
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_m3_repeat_24,
+                                label = reminderRepeatActionLabel(item.repeat, isZh),
                             )
                         },
                     )
@@ -873,12 +945,11 @@ private fun ReminderEntryCard(
                         enabled = controlsEnabled && !busy,
                         onClick = onEdit,
                         label = {
-                            Text(
-                                if (item.canSnooze) {
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_edit_24,
+                                label = if (item.canSnooze) {
                                     if (isZh) "自定稍后时间" else "Custom snooze"
                                 } else if (isZh) "编辑与延期" else "Edit or delay",
-                                modifier = Modifier.fillMaxWidth(),
-                                textAlign = TextAlign.Center,
                             )
                         },
                     )
@@ -889,10 +960,9 @@ private fun ReminderEntryCard(
                         enabled = controlsEnabled && !busy,
                         onClick = onCancel,
                         label = {
-                            Text(
-                                text = stringResource(R.string.reminders_action_cancel),
-                                modifier = Modifier.fillMaxWidth(),
-                                textAlign = TextAlign.Center,
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_close_24,
+                                label = stringResource(R.string.reminders_action_cancel),
                             )
                         },
                     )
@@ -903,10 +973,9 @@ private fun ReminderEntryCard(
                         enabled = controlsEnabled && !busy,
                         onClick = onSnooze,
                         label = {
-                            Text(
-                                text = stringResource(R.string.reminder_snooze_5_minutes),
-                                modifier = Modifier.fillMaxWidth(),
-                                textAlign = TextAlign.Center,
+                            InlineIconLabel(
+                                iconRes = R.drawable.ic_m3_alarm_24,
+                                label = stringResource(R.string.reminder_snooze_5_minutes),
                             )
                         },
                     )
@@ -969,7 +1038,12 @@ private fun ReminderEditor(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = enabled && !stale && edit != null,
                 onClick = { edit?.let(onSave) },
-                label = { Text(if (isZh) "保存" else "Save") },
+                label = {
+                    InlineIconLabel(
+                        iconRes = R.drawable.ic_check_24,
+                        label = if (isZh) "保存" else "Save",
+                    )
+                },
             )
         }
     }

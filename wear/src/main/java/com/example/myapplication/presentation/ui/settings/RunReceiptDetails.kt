@@ -228,6 +228,16 @@ internal fun isChineseLocale(context: Context): Boolean {
     return locale.language.equals("zh", ignoreCase = true)
 }
 
+internal fun compactInvocationStageLabel(stage: ToolOutcomeStage, isZh: Boolean): String = when (stage) {
+    ToolOutcomeStage.REQUESTED -> if (isZh) "已请求" else "Requested"
+    ToolOutcomeStage.OPENED -> if (isZh) "已打开" else "Opened"
+    ToolOutcomeStage.ACCEPTED -> if (isZh) "已受理" else "Accepted"
+    ToolOutcomeStage.SUCCEEDED -> if (isZh) "已完成" else "Succeeded"
+    ToolOutcomeStage.FAILED -> if (isZh) "失败" else "Failed"
+    ToolOutcomeStage.UNSUPPORTED -> if (isZh) "不支持" else "Unsupported"
+    ToolOutcomeStage.UNKNOWN -> if (isZh) "未知" else "Unknown"
+}
+
 internal fun invocationStageLabel(stage: ToolOutcomeStage, isZh: Boolean): String = when (stage) {
     ToolOutcomeStage.REQUESTED -> if (isZh) "已请求 (requested)" else "Requested (requested)"
     ToolOutcomeStage.OPENED -> if (isZh) "已打开 (opened)" else "Opened (opened)"
@@ -312,12 +322,27 @@ internal fun InvocationEvidenceSummaryCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         contentPadding = SettingsLayout.RowContentPadding,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = if (isZh) "调用证据摘要" else "Invocation evidence summary",
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            CardHeaderRow(
+                iconRes = R.drawable.ic_m3_shield_24,
+                title = if (isZh) "调用证据摘要" else "Invocation evidence summary",
+                iconTint = MaterialTheme.colorScheme.primary,
+                titleColor = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
+                iconSize = 18.dp,
             )
+            if (summary.totalCount > 0) {
+                val activeCount = summary.requested + summary.opened + summary.accepted
+                val failedCount = summary.failed + summary.unsupported
+                ProportionalBreakdownBar(
+                    segments = listOf(
+                        BarSegment(summary.verifiedCount, MaterialTheme.colorScheme.primary),
+                        BarSegment(activeCount, MaterialTheme.colorScheme.tertiary),
+                        BarSegment(failedCount, MaterialTheme.colorScheme.error),
+                        BarSegment(summary.unknown, MaterialTheme.colorScheme.outlineVariant),
+                    ),
+                )
+            }
             Text(
                 text = if (isZh) {
                     "总计 ${summary.totalCount} · 已核验 ${summary.verifiedCount} · 未核验 ${summary.unverifiedCount}"
@@ -368,14 +393,24 @@ internal fun InvocationEvidenceCard(
         ToolOutcomeStage.OPENED,
         ToolOutcomeStage.ACCEPTED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val stageIcon = when (row.stage) {
+        ToolOutcomeStage.FAILED,
+        ToolOutcomeStage.UNSUPPORTED,
+        ToolOutcomeStage.UNKNOWN -> R.drawable.ic_m3_warning_24
+        ToolOutcomeStage.SUCCEEDED -> if (row.verified) R.drawable.ic_m3_verified_24 else R.drawable.ic_m3_history_24
+        ToolOutcomeStage.REQUESTED,
+        ToolOutcomeStage.OPENED,
+        ToolOutcomeStage.ACCEPTED -> R.drawable.ic_m3_history_24
+    }
     TitleCard(
         title = {
-            Text(
-                text = stringResource(R.string.run_receipt_item, ordinal, displayName),
+            CardHeaderRow(
+                iconRes = stageIcon,
+                title = stringResource(R.string.run_receipt_item, ordinal, displayName),
+                iconTint = stageColor,
+                titleColor = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                iconSize = 18.dp,
             )
         },
         subtitle = {
@@ -436,14 +471,21 @@ internal fun SavedReceiptCard(row: SavedReceipt, ordinal: Int) {
         ToolOutcomeStage.OPENED,
         ToolOutcomeStage.ACCEPTED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val stageIcon = when (stage) {
+        ToolOutcomeStage.FAILED,
+        ToolOutcomeStage.UNSUPPORTED,
+        ToolOutcomeStage.UNKNOWN -> R.drawable.ic_m3_warning_24
+        else -> R.drawable.ic_m3_history_24
+    }
     TitleCard(
         title = {
-            Text(
-                text = stringResource(R.string.run_receipt_item, ordinal, stringResource(row.labelRes)),
+            CardHeaderRow(
+                iconRes = stageIcon,
+                title = stringResource(R.string.run_receipt_item, ordinal, stringResource(row.labelRes)),
+                iconTint = stageColor,
+                titleColor = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                iconSize = 18.dp,
             )
         },
         subtitle = {

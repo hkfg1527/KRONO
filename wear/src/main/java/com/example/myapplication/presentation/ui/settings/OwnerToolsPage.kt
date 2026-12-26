@@ -1,6 +1,7 @@
 package com.example.myapplication.presentation.ui.settings
 
 import android.net.Uri
+import androidx.annotation.DrawableRes
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -66,11 +67,15 @@ internal enum class OwnerToolEntry {
     MODELS,
 }
 
-private enum class OwnerPage(val text: Int, val kind: ExtensionKind? = null) {
-    Python(R.string.settings_owner_import_python, ExtensionKind.PYTHON),
-    Cli(R.string.settings_owner_import_cli, ExtensionKind.CLI),
-    Terminal(R.string.settings_owner_pty),
-    Models(R.string.settings_owner_model_review),
+private enum class OwnerPage(
+    val text: Int,
+    @DrawableRes val iconRes: Int,
+    val kind: ExtensionKind? = null,
+) {
+    Python(R.string.settings_owner_import_python, R.drawable.ic_m3_code_24, ExtensionKind.PYTHON),
+    Cli(R.string.settings_owner_import_cli, R.drawable.ic_m3_terminal_24, ExtensionKind.CLI),
+    Terminal(R.string.settings_owner_pty, R.drawable.ic_drawer_bolt),
+    Models(R.string.settings_owner_model_review, R.drawable.ic_m3_compare_24),
 }
 
 @Composable
@@ -131,13 +136,21 @@ internal fun OwnerToolsPage(
         menuPages.chunked(2).forEach { pair ->
             item(key = pair.first().name) {
                 if (pair.size == 2 && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.15f) {
-                    DetailActionPair(
-                        stringResource(pair[0].text), stringResource(pair[1].text),
-                        { selected = pair[0] }, { selected = pair[1] },
+                    BentoActionPair(
+                        leftIconRes = pair[0].iconRes,
+                        leftLabel = stringResource(pair[0].text),
+                        rightIconRes = pair[1].iconRes,
+                        rightLabel = stringResource(pair[1].text),
+                        onLeft = { selected = pair[0] },
+                        onRight = { selected = pair[1] },
                     )
                 } else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     pair.forEach { page ->
-                        OwnerTonalButton(text = stringResource(page.text), onClick = { selected = page })
+                        OwnerTonalButton(
+                            text = stringResource(page.text),
+                            iconRes = page.iconRes,
+                            onClick = { selected = page },
+                        )
                     }
                 }
             }
@@ -298,6 +311,7 @@ private fun OwnerActionPage(
                     item(key = "confirm-download") {
                         OwnerPrimaryButton(
                             text = stringResource(R.string.settings_owner_confirm_download),
+                            iconRes = R.drawable.ic_m3_download_24,
                             enabled = !busy,
                             onClick = { approve(OwnerAction.Download(pinned)) },
                         )
@@ -306,6 +320,7 @@ private fun OwnerActionPage(
                 item(key = "pick") {
                     OwnerTonalButton(
                         text = stringResource(R.string.settings_owner_choose_zip),
+                        iconRes = R.drawable.ic_drawer_folder_open,
                         secondaryText = if (selectedArchive != null) {
                             stringResource(R.string.settings_owner_selected)
                         } else {
@@ -318,6 +333,7 @@ private fun OwnerActionPage(
                 item(key = "confirm-import") {
                     OwnerPrimaryButton(
                         text = stringResource(R.string.settings_owner_confirm_import),
+                        iconRes = R.drawable.ic_m3_archive_24,
                         enabled = !busy && trusted == true && selectedArchive != null,
                         onClick = {
                             selectedArchive?.let { uri ->
@@ -333,6 +349,7 @@ private fun OwnerActionPage(
                 item(key = "confirm-terminal") {
                     OwnerPrimaryButton(
                         text = stringResource(R.string.settings_owner_confirm_pty),
+                        iconRes = R.drawable.ic_drawer_bolt,
                         enabled = !busy && !terminalBusy && terminalForeground,
                         onClick = { approve(OwnerAction.TerminalDiagnostic) },
                     )
@@ -343,6 +360,7 @@ private fun OwnerActionPage(
                 item(key = "terminal-interactive-start") {
                     OwnerPrimaryButton(
                         text = stringResource(R.string.settings_owner_terminal_start),
+                        iconRes = R.drawable.ic_m3_play_24,
                         enabled = !busy && !terminalBusy && terminalAvailable && terminalForeground,
                         onClick = {
                             if (!terminalBusy && terminalAvailable &&
@@ -388,6 +406,7 @@ private fun OwnerActionPage(
                         item(key = "pty-${action.name}") {
                             OwnerTonalButton(
                                 text = stringResource(label),
+                                iconRes = R.drawable.ic_m3_terminal_24,
                                 enabled = terminalForeground,
                                 onClick = { submitTerminalInput(action) },
                             )
@@ -416,6 +435,7 @@ private fun OwnerActionPage(
                     item(key = "terminal-send") {
                         OwnerPrimaryButton(
                             text = stringResource(R.string.settings_owner_terminal_send),
+                            iconRes = R.drawable.ic_m3_terminal_24,
                             enabled = terminalForeground && terminalDraft.isNotBlank(),
                             onClick = { submitTerminalInput(parseLocalTerminalInput(terminalDraft)) },
                         )
@@ -428,12 +448,14 @@ private fun OwnerActionPage(
                     item(key = "terminal-stop") {
                         OwnerTonalButton(
                             text = stringResource(R.string.settings_owner_terminal_stop),
+                            iconRes = R.drawable.ic_m3_stop_24,
                             onClick = { stopTerminal() },
                         )
                     }
                     item(key = "terminal-exit") {
                         OwnerTonalButton(
                             text = stringResource(R.string.settings_owner_terminal_exit),
+                            iconRes = R.drawable.ic_close_24,
                             onClick = { stopTerminal(); onBack() },
                         )
                     }
@@ -534,6 +556,7 @@ private fun OwnerActionPage(
                     item(key = "rounds") {
                         OwnerTonalButton(
                             text = stringResource(R.string.settings_owner_review_rounds),
+                            iconRes = R.drawable.ic_m3_repeat_24,
                             secondaryText = rounds.toString(),
                             enabled = !busy && outcome != OwnerOutcome.ModelAccepted,
                             onClick = { rounds = rounds % 3 + 1 },
@@ -550,6 +573,7 @@ private fun OwnerActionPage(
                             if (synthesize) {
                                 OwnerPrimaryButton(
                                     text = stringResource(R.string.settings_owner_review_synthesis),
+                                    iconRes = R.drawable.ic_m3_compare_24,
                                     secondaryText = subtitle,
                                     enabled = isEnabled,
                                     onClick = { synthesize = !synthesize },
@@ -557,6 +581,7 @@ private fun OwnerActionPage(
                             } else {
                                 OwnerTonalButton(
                                     text = stringResource(R.string.settings_owner_review_synthesis),
+                                    iconRes = R.drawable.ic_m3_compare_24,
                                     secondaryText = subtitle,
                                     enabled = isEnabled,
                                     onClick = { synthesize = !synthesize },
@@ -578,6 +603,7 @@ private fun OwnerActionPage(
                     item(key = "confirm-models") {
                         OwnerPrimaryButton(
                             text = stringResource(R.string.settings_owner_confirm_models),
+                            iconRes = R.drawable.ic_m3_compare_24,
                             enabled = !busy && outcome != OwnerOutcome.ModelAccepted &&
                                 selectedProfiles.size == 2 && prompt.isNotBlank() && maxCalls >= required,
                             onClick = {
@@ -698,17 +724,34 @@ private fun outcomeText(status: OwnerOutcome): Int = when (status) {
 }
 
 @Composable
-private fun OwnerInfoCard(text: String, isError: Boolean = false) {
+private fun OwnerInfoCard(
+    text: String,
+    isError: Boolean = false,
+    @DrawableRes iconRes: Int? = if (isError) R.drawable.ic_m3_warning_24 else R.drawable.ic_m3_info_24,
+) {
+    val contentColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         contentPadding = SettingsLayout.RowContentPadding,
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (iconRes != null) {
+            CardHeaderRow(
+                iconRes = iconRes,
+                title = text,
+                iconTint = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                titleColor = contentColor,
+                style = MaterialTheme.typography.bodySmall,
+                iconSize = 16.dp,
+                maxLines = Int.MAX_VALUE,
+            )
+        } else {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = contentColor,
+            )
+        }
     }
 }
 
@@ -718,19 +761,25 @@ private fun OwnerPrimaryButton(
     onClick: () -> Unit,
     enabled: Boolean = true,
     secondaryText: String? = null,
+    @DrawableRes iconRes: Int? = null,
 ) {
+    val labelContent: @Composable () -> Unit = {
+        if (iconRes != null) {
+            InlineIconLabel(iconRes = iconRes, label = text)
+        } else {
+            Text(
+                text = text,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
     if (secondaryText != null) {
         Button(
             onClick = onClick,
             enabled = enabled,
             modifier = Modifier.fillMaxWidth(),
-            label = {
-                Text(
-                    text = text,
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = TextAlign.Center,
-                )
-            },
+            label = { labelContent() },
             secondaryLabel = {
                 Text(
                     text = secondaryText,
@@ -744,13 +793,7 @@ private fun OwnerPrimaryButton(
             onClick = onClick,
             enabled = enabled,
             modifier = Modifier.fillMaxWidth(),
-            label = {
-                Text(
-                    text = text,
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = TextAlign.Center,
-                )
-            },
+            label = { labelContent() },
         )
     }
 }
@@ -761,19 +804,25 @@ private fun OwnerTonalButton(
     onClick: () -> Unit,
     enabled: Boolean = true,
     secondaryText: String? = null,
+    @DrawableRes iconRes: Int? = null,
 ) {
+    val labelContent: @Composable () -> Unit = {
+        if (iconRes != null) {
+            InlineIconLabel(iconRes = iconRes, label = text)
+        } else {
+            Text(
+                text = text,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
     if (secondaryText != null) {
         FilledTonalButton(
             onClick = onClick,
             enabled = enabled,
             modifier = Modifier.fillMaxWidth(),
-            label = {
-                Text(
-                    text = text,
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = TextAlign.Center,
-                )
-            },
+            label = { labelContent() },
             secondaryLabel = {
                 Text(
                     text = secondaryText,
@@ -787,13 +836,7 @@ private fun OwnerTonalButton(
             onClick = onClick,
             enabled = enabled,
             modifier = Modifier.fillMaxWidth(),
-            label = {
-                Text(
-                    text = text,
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = TextAlign.Center,
-                )
-            },
+            label = { labelContent() },
         )
     }
 }
