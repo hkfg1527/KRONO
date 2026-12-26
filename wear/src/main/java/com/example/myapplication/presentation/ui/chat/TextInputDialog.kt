@@ -65,8 +65,8 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -84,12 +84,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.FilledTonalButton
+import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.LocalContentColor
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.OutlinedButton
+import androidx.wear.compose.material3.ScreenScaffold
+import androidx.wear.compose.material3.ScrollIndicator
 import androidx.wear.compose.material3.Text
 import com.example.myapplication.R
 import com.example.myapplication.presentation.isShortcutRequest
@@ -233,6 +239,7 @@ internal fun TextInputDialog(
     // M3E 卡片语言：官方 colorScheme（含运行时强调色）与 shape 档只在这个主题里成立
     WearMaterialTheme {
         val cardColor = MaterialTheme.colorScheme.surfaceContainer
+        val scrimColor = MaterialTheme.colorScheme.background
         TextInputModalHost(
             visible = visible || isClosing,
             modifier = modifier
@@ -240,9 +247,9 @@ internal fun TextInputDialog(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    // 遮罩与边框/位移/圆角全部推迟到绘制/图层阶段读取 Animatable，杜绝形变期逐帧重组输入法树
+                    // 遮罩与位移/圆角全部推迟到绘制/图层阶段读取 Animatable，杜绝形变期逐帧重组输入法树
                     .drawBehind {
-                        drawRect(Wear.Palette.Bg.copy(alpha = currentMorph().scrimAlpha))
+                        drawRect(scrimColor.copy(alpha = currentMorph().scrimAlpha))
                     }
                     // 外层承接口感遮罩，内容整体抬到输入法上沿之上；
                     // 卡片自身的官方边距已烘焙进下面的固定尺寸，这里不再叠一层 padding
@@ -281,32 +288,23 @@ internal fun TextInputDialog(
                         translationY = morph.translationY * density.density
                     }
                 ) {
-                    // 卡面：随尺寸进度淡出过渡到左翼 AltSurface 圆面，消除退出终点跳变
+                    // 卡面：随尺寸进度淡出过渡到左翼容器色调圆面，消除退出终点跳变
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .drawBehind {
-                                val morph = currentMorph()
                                 val surfaceAlpha = (sizeProgress.value / 0.18f).coerceIn(0f, 1f)
                                 drawRect(cardColor.copy(alpha = surfaceAlpha))
-                                val cornerPx = MultimodalDialogShape.cardCornerRadiusDp(sizeProgress.value).toPx() /
-                                    minOf(morph.scaleX, morph.scaleY).coerceAtLeast(0.01f)
-                                drawRoundRect(
-                                    color = Wear.Palette.Border.copy(alpha = morph.borderAlpha),
-                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerPx, cornerPx),
-                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
-                                )
                             }
                     ) {
-                        // 翼残影层：形变起点就是左翼圆（SurfaceAlt 底 + 反缩放键盘字形），
+                        // 翼残影层：形变起点就是左翼圆（surfaceContainerHigh 底 + 反缩放键盘字形），
                         // 键盘图标用 iconCounterScale 抵消容器缩小，退场时保持 15×11dp 顺滑归位
                         Box(
                             modifier = Modifier
                                 .matchParentSize()
                                 .graphicsLayer { alpha = currentMorph().wingGlyphAlpha }
                                 .clip(CircleShape)
-                                .background(Wear.Palette.SurfaceAlt)
-                                .border(1.dp, Wear.Palette.Border, CircleShape),
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                             contentAlignment = Alignment.Center
                         ) {
                             Box(
@@ -316,7 +314,7 @@ internal fun TextInputDialog(
                                     scaleY = WingContainerTransformMath.iconCounterScale(morph.scaleY)
                                 }
                             ) {
-                                MinimalistKeyboardIcon(tint = Wear.Palette.TextSecondary)
+                                MinimalistKeyboardIcon(tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
 
@@ -362,6 +360,11 @@ internal fun TextInputDialog(
                                 val inputInteraction = remember { MutableInteractionSource() }
                                 val focused by inputInteraction.collectIsFocusedAsState()
                                 val inputShape = RoundedCornerShape(MultimodalDialogShape.InputCornerRadiusDp)
+                                val focusBorderModifier = if (focused) {
+                                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, inputShape)
+                                } else {
+                                    Modifier
+                                }
                                 BasicTextField(
                                     interactionSource = inputInteraction,
                                     decorationBox = { inner ->
@@ -400,11 +403,7 @@ internal fun TextInputDialog(
                                         )
                                         .clip(inputShape)
                                         .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                        .border(
-                                            1.dp,
-                                            if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                            inputShape
-                                        )
+                                        .then(focusBorderModifier)
                                 )
 
                                 if (visionEnabled) {
@@ -786,12 +785,7 @@ internal fun AttachedImageThumbnailStrip(
                         .fillMaxSize()
                         // 缩略图圆角只从 MultimodalDialogShape 取（官方 CornerSmall 8dp），不再手写第二份 8.dp
                         .clip(RoundedCornerShape(MultimodalDialogShape.ThumbnailCornerRadiusDp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .border(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant,
-                            RoundedCornerShape(MultimodalDialogShape.ThumbnailCornerRadiusDp)
-                        ),
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                     contentAlignment = Alignment.Center
                 ) {
                     if (bitmap != null) {
@@ -820,24 +814,12 @@ internal fun AttachedImageThumbnailStrip(
                         .clickable { onRemoveImage(index) },
                     contentAlignment = Alignment.Center
                 ) {
-                    val xColor = dangerContentColor()
-                    Canvas(modifier = Modifier.size(8.dp)) {
-                        val stroke = 1.4.dp.toPx()
-                        drawLine(
-                            color = xColor,
-                            start = Offset(0f, 0f),
-                            end = Offset(size.width, size.height),
-                            strokeWidth = stroke,
-                            cap = StrokeCap.Round
-                        )
-                        drawLine(
-                            color = xColor,
-                            start = Offset(size.width, 0f),
-                            end = Offset(0f, size.height),
-                            strokeWidth = stroke,
-                            cap = StrokeCap.Round
-                        )
-                    }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_close_24),
+                        contentDescription = null,
+                        tint = dangerContentColor(),
+                        modifier = Modifier.size(10.dp)
+                    )
                 }
             }
         }
@@ -845,7 +827,7 @@ internal fun AttachedImageThumbnailStrip(
 }
 
 /**
- * 应用内图片附件选择浮层：提供「系统相册（安全降级）/ 手机推图 / 本地样例图」三条可用路径。
+ * 应用内图片附件选择浮层：全屏官方 Wear M3 列表页，提供「系统相册（安全降级）/ 手机推图 / 本地样例图」三条可用路径。
  */
 @Composable
 internal fun ImageAttachmentPickerSheet(
@@ -860,114 +842,128 @@ internal fun ImageAttachmentPickerSheet(
     if (!visible) return
     BackHandler(enabled = true) { onDismiss() }
 
-    val scrimInteraction = remember { MutableInteractionSource() }
-    val cardInteraction = remember { MutableInteractionSource() }
     val hasPhonePush = !phonePushedImageDataUrl.isNullOrBlank()
+    val listState = rememberTransformingLazyColumnState()
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .zIndex(40f)
-            .background(Wear.Palette.Bg.copy(alpha = 0.88f))
-            .clickable(
-                interactionSource = scrimInteraction,
-                indication = null,
-                onClick = onDismiss
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth(0.84f)
-                .clip(RoundedCornerShape(18.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
-                .clickable(
-                    interactionSource = cardInteraction,
-                    indication = null,
-                    onClick = {}
-                )
-                .padding(horizontal = 10.dp, vertical = 8.dp)
-                .verticalScroll(rememberScrollState())
-                .testTag(MultimodalInputTestTags.PICKER_SHEET),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+    WearMaterialTheme {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .zIndex(40f)
+                .background(MaterialTheme.colorScheme.background)
         ) {
-            Text(
-                text = stringResource(R.string.wearchat_attachment_picker_title),
-                style = Wear.TextCaption.copy(
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.SemiBold
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            val sheetButtonPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-
-            FilledTonalButton(
-                onClick = onPickFromGallery,
-                contentPadding = sheetButtonPadding,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(34.dp)
-                    .testTag(MultimodalInputTestTags.PICKER_OPTION_GALLERY)
-            ) {
-                Text(
-                    text = stringResource(R.string.wearchat_attachment_option_gallery),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            FilledTonalButton(
-                onClick = { onAttachPhonePushImage(phonePushedImageDataUrl.orEmpty()) },
-                // 可选/未就绪的差异由文案表达（"手机推图" vs "手机推图已就绪"），不再靠容器上色区分
-                contentPadding = sheetButtonPadding,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(34.dp)
-                    .testTag(MultimodalInputTestTags.PICKER_OPTION_PHONE_PUSH)
-            ) {
-                Text(
-                    text = stringResource(
-                        if (hasPhonePush) {
-                            R.string.wearchat_attachment_option_phone_push_ready
-                        } else {
-                            R.string.wearchat_attachment_option_phone_push
-                        }
+            ModalPointerBlockerScrim()
+            ScreenScaffold(
+                scrollState = listState,
+                timeText = null,
+                scrollIndicator = { ScrollIndicator(listState) },
+            ) { _ ->
+                TransformingLazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(
+                        horizontal = Wear.Space.Lg,
+                        vertical = Wear.Space.Lg,
                     ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+                    verticalArrangement = Arrangement.spacedBy(Wear.Space.Xs),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag(MultimodalInputTestTags.PICKER_SHEET),
+                ) {
+                    item(key = "header") {
+                        ListHeader(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = stringResource(R.string.wearchat_attachment_picker_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
 
-            FilledTonalButton(
-                onClick = { onAttachSampleImage(BuiltinSampleImages.samplePngDataUrl()) },
-                contentPadding = sheetButtonPadding,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(34.dp)
-                    .testTag(MultimodalInputTestTags.PICKER_OPTION_SAMPLE)
-            ) {
-                Text(
-                    text = stringResource(R.string.wearchat_attachment_option_sample),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+                    item(key = "gallery") {
+                        FilledTonalButton(
+                            onClick = onPickFromGallery,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag(MultimodalInputTestTags.PICKER_OPTION_GALLERY),
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.wearchat_attachment_option_gallery),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        )
+                    }
 
-            OutlinedButton(
-                onClick = onDismiss,
-                contentPadding = sheetButtonPadding,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(30.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.wearchat_dialog_cancel),
-                    maxLines = 1
-                )
+                    item(key = "phone_push") {
+                        FilledTonalButton(
+                            onClick = { onAttachPhonePushImage(phonePushedImageDataUrl.orEmpty()) },
+                            // 可选/未就绪的差异由文案表达（"手机推图" vs "手机推图已就绪"），不再靠容器上色区分
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag(MultimodalInputTestTags.PICKER_OPTION_PHONE_PUSH),
+                            label = {
+                                Text(
+                                    text = stringResource(
+                                        if (hasPhonePush) {
+                                            R.string.wearchat_attachment_option_phone_push_ready
+                                        } else {
+                                            R.string.wearchat_attachment_option_phone_push
+                                        }
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        )
+                    }
+
+                    item(key = "sample") {
+                        FilledTonalButton(
+                            onClick = { onAttachSampleImage(BuiltinSampleImages.samplePngDataUrl()) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag(MultimodalInputTestTags.PICKER_OPTION_SAMPLE),
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.wearchat_attachment_option_sample),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        )
+                    }
+
+                    item(key = "dismiss") {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.wearchat_dialog_cancel),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        )
+                    }
+                }
             }
         }
     }

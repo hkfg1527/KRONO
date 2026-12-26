@@ -12,6 +12,11 @@
 
 ## [未发布]
 
+- 恢复主界面白色语音球到审批滑条的连续弹性形变动画（`OrbApprovalMorphMath`），在滑轨与审批头双处恢复绿（放行）/红（拒绝）圆点指示及拖动联动；补全紧凑 `192dp` 与宽屏双档位的审批信息（工具名、改动说明、命令原文、最坏情况均完整可滚可读），移除生硬 `#32363E` 细灰边。
+- 输入框与选图弹窗（`TextInputDialog`、`ImageAttachmentPickerSheet`）全面迁移至官方 Wear Compose Material 3 组件，移除 `Wear.Palette.Border`、`outlineVariant` 细线、手绘关闭 `Canvas` 与 `34dp` 过扁按钮，选项按钮最小高度统一 `>=48dp`。
+- 设置三级详情页（`M3EDetailPages`）移除冗余嵌套底圆、标签底条与未聚焦硬描边，统一紧凑图标按钮至 `Wear.Size.Touch`；终端设置页（`TerminalSettingsScreen`）交互外壳全面迁移至官方 Wear M3（**保持设置一级、二级页面不变**）。
+- 手表「提醒」管理页新增重复规则（单次/每天/工作日/每周）切换与暂停/恢复操作，状态摘要真实展示重复与已暂停计数。
+
 - 模型与会话抽屉品牌标识优先按模型名识别（不再被中转代理域名覆盖），并展示包内 10 张官方品牌矢量图（为深色图标补浅色圆底以保证 OLED 对比度，未知模型回退单色首字）。
 - 个人与计划清单工具（`personal`/`plan`）新增 `search`（支持 `include_done`）、`merge_duplicates`（规范化文本去重合并并保留已完成态与费用金额）与 `summary`（只读计数及最近待办）。
 - 网页控制台任务页新增只读「运行证据」面板（`GET /api/evidence`），汇总当前运行模式、游标与独立核验边界、`ToolOutcomeVerifier` 七阶段计数及脱敏最近调用记录。

@@ -165,22 +165,12 @@ private fun M3EDetailHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .background(
-                        MaterialTheme.colorScheme.surfaceContainerHigh,
-                        CircleShape,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_arrow_back_24),
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+            Icon(
+                painter = painterResource(R.drawable.ic_arrow_back_24),
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(20.dp),
+            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -228,7 +218,7 @@ internal fun M3ESettingsTextField(
     val borderColor = when {
         isError -> MaterialTheme.colorScheme.error
         focused -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.outline
+        else -> null
     }
     Box(
         modifier = modifier
@@ -236,7 +226,13 @@ internal fun M3ESettingsTextField(
             .alpha(if (enabled) 1f else 0.5f)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(1.dp, borderColor, shape),
+            .then(
+                if (borderColor != null) {
+                    Modifier.border(1.5.dp, borderColor, shape)
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         BasicTextField(
             value = value,
@@ -705,44 +701,35 @@ internal fun M3EProviderProfilesPage(
                                     }
                                 }
                                 if (isSelected) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .background(MaterialTheme.colorScheme.primary, CircleShape),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.ic_check_24),
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    }
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_check_24),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
                                 }
                             }
                             if (profile != null) {
                                 val hasKey = profile.apiKey.isNotBlank() || profile.apiKeys.any { it.isNotBlank() }
                                 val hasProxy = profile.proxyUrl.isNotBlank()
                                 val hasHeaders = profile.customHeadersJson.trim().let { it.isNotEmpty() && it != "{}" }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    val chipBg = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    }
-                                    val chipFg = if (isSelected) {
+                                val flags = listOfNotNull(
+                                    if (hasKey) keySetLabel else keyUnsetLabel,
+                                    proxyLabel.takeIf { hasProxy },
+                                    headersLabel.takeIf { hasHeaders },
+                                ).joinToString(" · ")
+                                Text(
+                                    text = flags,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSelected) {
                                         MaterialTheme.colorScheme.onPrimaryContainer
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                    ProfileMetaBadge(if (hasKey) keySetLabel else keyUnsetLabel, chipBg, chipFg)
-                                    if (hasProxy) ProfileMetaBadge(proxyLabel, chipBg, chipFg)
-                                    if (hasHeaders) ProfileMetaBadge(headersLabel, chipBg, chipFg)
-                                }
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -759,7 +746,7 @@ internal fun M3EProviderProfilesPage(
                                             renameDraft = displayName
                                         }
                                     },
-                                    modifier = Modifier.size(40.dp),
+                                    modifier = Modifier.size(Wear.Size.Touch),
                                 ) {
                                     Icon(
                                         painter = painterResource(
@@ -772,7 +759,7 @@ internal fun M3EProviderProfilesPage(
                                 if (!isSelected) {
                                     FilledTonalIconButton(
                                         onClick = { pendingDelete = option.copy(label = displayName) },
-                                        modifier = Modifier.size(40.dp),
+                                        modifier = Modifier.size(Wear.Size.Touch),
                                     ) {
                                         Icon(
                                             painter = painterResource(R.drawable.ic_delete_24),
@@ -951,21 +938,6 @@ internal fun M3EProviderProfilesPage(
     )
 }
 
-@Composable
-private fun ProfileMetaBadge(text: String, backgroundColor: Color, contentColor: Color) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelSmall,
-        color = contentColor,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier
-            .clip(RoundedCornerShape(percent = 50))
-            .background(backgroundColor)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-    )
-}
-
 /**
  * 选项详情页：候选一次列全，当前项莫奈主容器高亮并打勾。
  * 针对 [SettingsKey.ACCENT_PRESET] 自动绘制色板圆点，针对 [SettingsKey.FONT_SCALE] 附带比例徽标。
@@ -1070,31 +1042,17 @@ private fun SettingsDetailHint(text: String, error: Boolean = false) {
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         modifier = Modifier.fillMaxWidth().padding(horizontal = SettingsLayout.RowPadding),
     ) {
-        Row(
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = type.secondary,
+                lineHeight = type.secondaryLineHeight,
+            ),
+            color = if (error) dangerContentColor() else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(width = 3.dp, height = 24.dp)
-                    .background(
-                        if (error) dangerContentColor() else MaterialTheme.colorScheme.primary,
-                        RoundedCornerShape(percent = 50),
-                    ),
-            )
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = type.secondary,
-                    lineHeight = type.secondaryLineHeight,
-                ),
-                color = if (error) dangerContentColor() else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
+        )
     }
 }
 
@@ -2634,7 +2592,7 @@ internal fun M3EMemoryDeleteAction(onClick: () -> Unit) {
     FilledTonalIconButton(
         onClick = onClick,
         modifier = Modifier
-            .size(40.dp)
+            .size(Wear.Size.Touch)
             .testTag(M3E_MEMORY_DELETE_ACTION_TAG),
     ) {
         Icon(
