@@ -134,7 +134,7 @@ class QuickMenuAndInboxTest {
             composeRule.onAllNodes(hasScrollAction()).onFirst().performScrollToNode(matcher)
             composeRule.waitForIdle()
         }
-        repeat(8) {
+        repeat(8) { step ->
             val nodes = composeRule.onAllNodes(matcher).fetchSemanticsNodes()
             if (nodes.isNotEmpty() &&
                 runCatching { composeRule.onAllNodes(matcher).onFirst().assertIsDisplayed() }.isSuccess
@@ -147,10 +147,11 @@ class QuickMenuAndInboxTest {
             } else {
                 composeRule.onRoot()
             }
+            val scrollDown = step < 4
             targetNode.performTouchInput {
                 swipe(
-                    start = androidx.compose.ui.geometry.Offset(centerX, top + height * 0.68f),
-                    end = androidx.compose.ui.geometry.Offset(centerX, top + height * 0.25f),
+                    start = androidx.compose.ui.geometry.Offset(centerX, top + height * if (scrollDown) 0.68f else 0.25f),
+                    end = androidx.compose.ui.geometry.Offset(centerX, top + height * if (scrollDown) 0.25f else 0.68f),
                     durationMillis = 120L,
                 )
             }
@@ -221,8 +222,25 @@ class QuickMenuAndInboxTest {
         composeRule.waitForIdle()
         assertEquals("子页里选中模型必须回调", "gpt-4o", selectedModel)
 
-        // 2) 返回根级 → 会话管理子页（返回键是 Canvas 图形，无障碍名走 contentDescription）
-        composeRule.onNodeWithContentDescription("返回").performClick()
+        // 2) 返回根级：官方 ScreenScaffold edgeButton 随列表滚到底部显现，也可点子页标题返回
+        scrollUntilDisplayed(hasText(currentModelLabel))
+        composeRule.onAllNodes(hasScrollAction()).onFirst().performTouchInput {
+            swipe(
+                start = androidx.compose.ui.geometry.Offset(centerX, top + height * 0.72f),
+                end = androidx.compose.ui.geometry.Offset(centerX, top + height * 0.18f),
+                durationMillis = 120L,
+            )
+        }
+        composeRule.waitForIdle()
+        val backNode = composeRule.onNode(
+            androidx.compose.ui.test.hasContentDescription("返回"),
+        )
+        if (runCatching { backNode.assertIsDisplayed() }.isSuccess) {
+            backNode.performClick()
+        } else {
+            scrollUntilDisplayed(hasText("模型管理"))
+            composeRule.onNodeWithText("模型管理").performClick()
+        }
         composeRule.waitForIdle()
         scrollUntilDisplayed(hasText("会话管理"))
         composeRule.onNodeWithText("会话管理").performClick()

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
@@ -48,10 +49,13 @@ import kotlin.math.abs
 class SessionDrawerLayoutTest {
     @Test
     @Config(sdk = [35], qualifiers = "zh-rCN-w233dp-h233dp-round-mdpi")
-    fun artifactsOpenFromRootAndExposeBackWithoutScrolling() {
+    fun artifactsOpenFromRootAndRevealBackAtEnd() {
         showDrawer(preferences())
         composeRule.onAllNodes(hasScrollAction()).onFirst().performScrollToIndex(4)
         composeRule.onNodeWithText("任务产物").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("任务产物").assertIsDisplayed()
+        composeRule.onAllNodes(hasScrollAction()).onFirst().performScrollToIndex(4)
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("返回").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
@@ -170,23 +174,23 @@ class SessionDrawerLayoutTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "zh-rCN-w192dp-h192dp-mdpi")
-    fun edgeBackHasItsOwnSpaceAndReturnsExactlyOneLevelWithoutScrolling() {
+    fun edgeBackAppearsAtTheEndAndTitleReturnsOneLevelAtTheTop() {
         showDrawer(preferences(), sessions = manySessions)
-        fun edgeBack() = composeRule.onNodeWithContentDescription("返回").assertIsDisplayed()
-        val edge = edgeBack().fetchSemanticsNode().boundsInRoot
-        assertTrue("根页月牙需要完整点击高度", edge.height >= 32f * composeRule.density.density)
+        composeRule.onNodeWithContentDescription("返回").assertIsNotDisplayed()
         for (page in listOf("模型管理", "会话管理")) {
             composeRule.onNodeWithText(page).performClick()
             composeRule.waitForIdle()
-            val back = edgeBack()
-            assertEquals("切页不能使月牙移动", edge, back.fetchSemanticsNode().boundsInRoot)
-            back.performClick()
+            composeRule.onNodeWithText(page).performClick()
             composeRule.waitForIdle()
             assertFalse("子页返回只应退到根页", closed)
             composeRule.onNodeWithText("模型与会话管理").assertIsDisplayed()
-            edgeBack()
         }
-        edgeBack().performClick()
+        composeRule.onAllNodes(hasScrollAction()).onFirst().performScrollToIndex(4)
+        composeRule.waitForIdle()
+        val back = composeRule.onNodeWithContentDescription("返回").assertIsDisplayed()
+        val edge = back.fetchSemanticsNode().boundsInRoot
+        assertTrue("根页月牙需要完整点击高度", edge.height >= 32f * composeRule.density.density)
+        back.performClick()
         composeRule.waitForIdle()
         assertTrue("根页返回才关闭抽屉", closed)
     }

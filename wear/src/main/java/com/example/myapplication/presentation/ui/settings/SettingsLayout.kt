@@ -30,7 +30,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.wear.compose.material3.LocalContentColor
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -143,8 +142,8 @@ fun SettingsScreenScaffold(
     /** 悬浮对话卡片（如 SessionDrawer）可关闭内嵌时钟并使用紧凑内边距，避免裁剪 240dp 子页内容。 */
     showTimeText: Boolean = true,
     showEdgeButton: Boolean = true,
-    /** 抽屉每一层都保留返回键的真实高度，避免换页时按列表末项重新展开。 */
-    pinEdgeButton: Boolean = false,
+    /** Give the last shortcut enough travel to reach the crown focus at screen centre. */
+    centerLastRowHeight: Dp? = null,
     tightCardPadding: Boolean = false,
     /** 行间距：列表页取默认 4dp；详情子页传 [SettingsLayout.DetailRowSpacing] 重排内容区（修复③）。 */
     rowSpacing: Dp = SettingsLayout.RowSpacing,
@@ -152,11 +151,10 @@ fun SettingsScreenScaffold(
 ) {
     val effective = rememberSilkyMotion(motion)
     val screenMetrics = rememberScreenMetrics()
-    val pinned = showEdgeButton && pinEdgeButton
     ScreenScaffold(
         scrollState = state,
         // 官方边键：贴圆下缘的月牙形按钮，列表能往上滚时自己出来
-        edgeButton = { if (showEdgeButton && !pinned) SettingsEdgeBackButton(onBack) },
+        edgeButton = { if (showEdgeButton) SettingsEdgeBackButton(onBack) },
         timeText = if (showTimeText) { { TimeText() } } else null,
         scrollIndicator = { ScrollIndicator(state) },
     ) { contentPadding ->
@@ -164,13 +162,13 @@ fun SettingsScreenScaffold(
         // 首项居中垫高：TransformingLazyColumn 在顶部时会 pinToStart 到 contentPadding.top，
         // 事后用负偏移会被强行拉回；直接在进入时把首项前的顶部安全垫高给足，即可让第 1 张卡
         // 精确落在屏心且保持 canScrollBackward == false（下拉退出判定不受影响）。
-        val effectivePadding = if (pinned) {
-            // 月牙键已经在列表视口之外，末项只需保留普通行距。
+        val effectivePadding = if (centerLastRowHeight != null || !showTimeText && !tightCardPadding) {
+            val endSpace = centerLastRowHeight?.let { (screenMetrics.heightDp.dp - it) / 2 } ?: 0.dp
             PaddingValues(
                 start = contentPadding.calculateStartPadding(layoutDirection),
                 top = if (showTimeText) contentPadding.calculateTopPadding() else 8.dp,
                 end = contentPadding.calculateEndPadding(layoutDirection),
-                bottom = rowSpacing,
+                bottom = maxOf(contentPadding.calculateBottomPadding(), endSpace),
             )
         } else if (tightCardPadding) {
             // 悬浮页（右翼菜单）底部必须留出 16dp 安全距：最后一行贴到 viewport 底边时
@@ -197,32 +195,22 @@ fun SettingsScreenScaffold(
             val clocks = List(count) { rememberEnterState(it, effective) }
             remember(clocks) { clocks }
         }
-        val list: @Composable (Modifier) -> Unit = { viewport ->
-            CompositionLocalProvider(
-                LocalRowEntries provides entries,
-                LocalCrownWeight provides listCrownWeight,
+        CompositionLocalProvider(
+            LocalRowEntries provides entries,
+            LocalCrownWeight provides listCrownWeight,
+        ) {
+            TransformingLazyColumn(
+                state = state,
+                contentPadding = effectivePadding,
+                modifier = if (rotaryTarget) Modifier.silkyRotary(state) else Modifier,
+                userScrollEnabled = userScrollEnabled,
+                verticalArrangement = Arrangement.spacedBy(
+                    rowSpacing,
+                    if (centered) Alignment.CenterVertically else Alignment.Top,
+                ),
             ) {
-                TransformingLazyColumn(
-                    state = state,
-                    contentPadding = effectivePadding,
-                    modifier = if (rotaryTarget) viewport.silkyRotary(state) else viewport,
-                    userScrollEnabled = userScrollEnabled,
-                    verticalArrangement = Arrangement.spacedBy(
-                        rowSpacing,
-                        if (centered) Alignment.CenterVertically else Alignment.Top,
-                    ),
-                ) {
-                    content(effective)
-                }
+                content(effective)
             }
-        }
-        if (pinned) {
-            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                list(Modifier.weight(1f).clipToBounds())
-                SettingsEdgeBackButton(onBack, size = EdgeButtonSize.ExtraSmall)
-            }
-        } else {
-            list(Modifier)
         }
     }
 }

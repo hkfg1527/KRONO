@@ -99,6 +99,7 @@ import androidx.wear.compose.material3.SwitchButton
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TextButton
 import androidx.wear.compose.material3.TitleCard
+import com.example.myapplication.presentation.RotaryBus
 import com.example.myapplication.presentation.ui.brand.BrandId
 import com.example.myapplication.presentation.ui.scroll.SilkyMotion
 import com.example.myapplication.presentation.ui.scroll.SilkyMotions
@@ -220,6 +221,11 @@ fun SessionDrawer(
 
     // 必须在关闭的同一帧撤掉模态遮层，不能等下一帧的 LaunchedEffect 再重建一次根页。
     if (!isOpen) return
+
+    DisposableEffect(Unit) {
+        RotaryBus.acquire("SessionDrawer")
+        onDispose { RotaryBus.release("SessionDrawer") }
+    }
 
     // The chat stays composed for instant swipe-back. Suppress its drawing
     // only after both entrance springs settle and no preview is showing.
@@ -894,50 +900,53 @@ fun SessionDrawer(
                                             item(key = "live_${task.id}") {
                                                 SettingsRowFrame(index = index + 1, motion = motion, playEnter = false) {
                                                     val waiting = task.taskStatus == TaskStatus.WAITING_APPROVAL
-                                                    TitleCard(
-                                                        onClick = {
-                                                            context.vibrateTick()
-                                                            onOpenTask(task.id)
-                                                        },
-                                                        title = {
-                                                            Text(
-                                                                text = task.title,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                            )
-                                                        },
-                                                        subtitle = {
-                                                            Text(
-                                                                text = stringResource(
-                                                                    if (waiting) R.string.ui_live_waiting
-                                                                    else taskPhases[task.id] ?: R.string.ui_live_running
-                                                                ),
-                                                                maxLines = 1,
-                                                            )
-                                                        },
-                                                        colors = CardDefaults.cardColors(
-                                                            containerColor = if (waiting) dangerContainerColor()
-                                                            else MaterialTheme.colorScheme.secondaryContainer,
-                                                        ),
-                                                        contentPadding = SettingsLayout.RowContentPadding,
-                                                        modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
-                                                        content = onStopTask?.let { stop ->
-                                                            {
-                                                                OutlinedButton(
-                                                                    onClick = { stop(task.id) },
-                                                                    colors = dangerButtonColors(),
-                                                                    modifier = Modifier.fillMaxWidth().heightIn(min = Wear.Size.Touch),
-                                                                    label = {
-                                                                        Text(
-                                                                            text = stringResource(R.string.ui_bottom_stop),
-                                                                            textAlign = TextAlign.Center,
-                                                                            modifier = Modifier.fillMaxWidth(),
-                                                                        )
-                                                                    },
+                                                    Column(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                    ) {
+                                                        TitleCard(
+                                                            onClick = {
+                                                                context.vibrateTick()
+                                                                onOpenTask(task.id)
+                                                            },
+                                                            title = {
+                                                                Text(
+                                                                    text = task.title,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
                                                                 )
-                                                            }
-                                                        },
-                                                    )
+                                                            },
+                                                            subtitle = {
+                                                                Text(
+                                                                    text = stringResource(
+                                                                        if (waiting) R.string.ui_live_waiting
+                                                                        else taskPhases[task.id] ?: R.string.ui_live_running
+                                                                    ),
+                                                                    maxLines = 1,
+                                                                )
+                                                            },
+                                                            colors = CardDefaults.cardColors(
+                                                                containerColor = if (waiting) dangerContainerColor()
+                                                                else MaterialTheme.colorScheme.secondaryContainer,
+                                                            ),
+                                                            contentPadding = SettingsLayout.RowContentPadding,
+                                                            modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.RowMinHeight),
+                                                        )
+                                                        if (onStopTask != null) {
+                                                            OutlinedButton(
+                                                                onClick = { onStopTask(task.id) },
+                                                                colors = dangerButtonColors(),
+                                                                modifier = Modifier.fillMaxWidth().heightIn(min = Wear.Size.Touch),
+                                                                label = {
+                                                                    Text(
+                                                                        text = stringResource(R.string.ui_bottom_stop),
+                                                                        textAlign = TextAlign.Center,
+                                                                        modifier = Modifier.fillMaxWidth(),
+                                                                    )
+                                                                },
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -982,38 +991,18 @@ fun SessionDrawer(
                                             }
                                         }
                                         if (preferences != null) item(key = "root_AgentQuick") {
-                                            OutlinedButton(
-                                                modifier = Modifier.fillMaxWidth(0.84f).then(
-                                                    if (density.fontScale <= 1.15f) Modifier.height(48.dp)
-                                                    else Modifier.heightIn(min = 48.dp)
-                                                ),
-                                                onClick = {
-                                                    context.vibrateTick()
-                                                    quickPageOpen = true
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 10.dp),
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                                                ) {
-                                                    DrawerIcon(R.drawable.ic_drawer_bolt)
-                                                    DrawerLabel(R.string.ui_drawer_quick)
-                                                }
-                                            }
+                                            DrawerShortcut(
+                                                R.string.ui_drawer_quick, R.drawable.ic_drawer_bolt, 2, motion,
+                                            ) { quickPageOpen = true }
                                         }
                                         item(key = "owner_artifacts") {
                                             DrawerShortcut(
-                                                R.string.settings_owner_artifacts, R.drawable.ic_drawer_folder_open,
-                                                Modifier.transformedHeight(this, listMotion), SurfaceTransformation(listMotion),
+                                                R.string.settings_owner_artifacts, R.drawable.ic_drawer_folder_open, 3, motion,
                                             ) { artifactsOpen = true }
                                         }
                                         item(key = "root_Settings") {
                                             DrawerShortcut(
-                                                R.string.ui_drawer_settings, R.drawable.ic_drawer_settings,
-                                                Modifier.transformedHeight(this, listMotion), SurfaceTransformation(listMotion),
-                                                onOpenSettings,
+                                                R.string.ui_drawer_settings, R.drawable.ic_drawer_settings, 4, motion, onOpenSettings,
                                             )
                                         }
                                     }
@@ -1077,7 +1066,7 @@ private fun DrawerPageList(
                 SettingsScreenScaffold(
                     state = state,
                     onBack = onBack,
-                    pinEdgeButton = true,
+                    centerLastRowHeight = if (showRoot) Wear.Size.Touch else null,
                     showTimeText = false,
                     rowSpacing = if (compactRoot) SettingsLayout.RowSpacing / 2 else SettingsLayout.RowSpacing,
                     motion = DrawerMotion,
@@ -1344,18 +1333,19 @@ private fun DrawerActionLabel(resource: Int) {
 private fun DrawerShortcut(
     title: Int,
     icon: Int,
-    modifier: Modifier,
-    transformation: SurfaceTransformation,
+    index: Int,
+    motion: SilkyMotion,
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
-    FilledTonalButton(
-        onClick = { context.vibrateTick(); onClick() },
-        modifier = modifier.fillMaxWidth(),
-        transformation = transformation,
-        icon = { DrawerIcon(icon) },
-        label = { DrawerLabel(title) },
-    )
+    SettingsRowFrame(index = index, motion = motion, playEnter = false) {
+        FilledTonalButton(
+            onClick = { context.vibrateTick(); onClick() },
+            modifier = Modifier.fillMaxWidth().heightIn(min = Wear.Size.Touch),
+            icon = { DrawerIcon(icon) },
+            label = { DrawerLabel(title) },
+        )
+    }
 }
 
 @Composable

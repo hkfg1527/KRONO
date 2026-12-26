@@ -106,7 +106,7 @@ internal fun OwnerArtifactsPage(onBack: () -> Unit) {
 
     SettingsScreenScaffold(
         state = rememberTransformingLazyColumnState(), onBack = onBack,
-        pinEdgeButton = true, showTimeText = false,
+        showTimeText = false,
     ) { _ ->
         item { SettingsGroupLabel(stringResource(R.string.settings_owner_artifacts), alignment = androidx.compose.ui.Alignment.Center) }
         notice?.let { message -> item { ArtifactNote(message) } }
