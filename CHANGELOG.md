@@ -12,6 +12,8 @@
 
 ## [未发布]
 
+- 模型与会话抽屉完全展开后暂停绘制被遮挡的聊天列表和背景点阵，右滑预览时恢复。列表保留圆屏缩放，减少滑动时的透明混合。
+
 - 工具调用失败后，若没有后续成功回执，模型的收尾解释会保留，任务记录会显示核验失败。
 
 - 新增统一工具结果核验器（`ToolOutcomeVerifier`）：保守区分 `requested`/`opened`/`accepted`/`succeeded`/`failed`/`unsupported`/`unknown` 并写入只读 `outcome_stage`/`outcome_verified` 字段，绝不将打开界面或未获投递保障的提醒标记为已完成；提供不含正文与参数的计数汇总。

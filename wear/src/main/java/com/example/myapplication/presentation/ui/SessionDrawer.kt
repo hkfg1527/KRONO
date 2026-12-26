@@ -32,7 +32,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -136,7 +138,9 @@ import java.util.Date
 import java.util.Locale
 
 // 切页只驱动一条入场弹簧。复用设置行的收边、表冠曲线，跳过各行自己的延迟淡入。
-private val DrawerMotion = SilkyMotions.M3e.copy(enterMs = 0, enterMaxIndex = 0)
+// Keep the round-screen scale, but avoid offscreen alpha compositing for
+// every moving row above the live chat surface.
+private val DrawerMotion = SilkyMotions.M3e.copy(enterMs = 0, enterMaxIndex = 0, edgeAlphaMin = 1f)
 
 /**
  * 模型与会话管理独立全屏菜单。
@@ -175,6 +179,7 @@ fun SessionDrawer(
     onOpenTask: (String) -> Unit = onSelectSession,
     onStopTask: ((String) -> Unit)? = null,
     taskPhases: Map<String, Int> = emptyMap(),
+    onChatCovered: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -214,6 +219,17 @@ fun SessionDrawer(
 
     // 必须在关闭的同一帧撤掉模态遮层，不能等下一帧的 LaunchedEffect 再重建一次根页。
     if (!isOpen) return
+
+    // The chat stays composed for instant swipe-back. Suppress its drawing
+    // only after both entrance springs settle and no preview is showing.
+    val expanded by remember {
+        derivedStateOf { positionProgress.value == 1f && sizeProgress.value == 1f }
+    }
+    var previewingChat by remember { mutableStateOf(false) }
+    DisposableEffect(expanded, previewingChat, onChatCovered) {
+        onChatCovered(expanded && !previewingChat)
+        onDispose { onChatCovered(false) }
+    }
 
     var menu by remember { mutableStateOf(WingMenuHierarchy.initial()) }
     val page = history?.page
@@ -380,6 +396,7 @@ fun SessionDrawer(
                         ) {
                             DrawerPageList(
                                 rootState = rootState,
+                                onChatPreview = { previewingChat = it },
                                 page = menu.page,
                                 quickPageOpen = quickPageOpen,
                                 onBack = onBack,
@@ -1099,6 +1116,7 @@ fun SessionDrawer(
 @Composable
 private fun DrawerPageList(
     rootState: androidx.wear.compose.foundation.lazy.TransformingLazyColumnState,
+    onChatPreview: (Boolean) -> Unit,
     page: WingMenuPage,
     quickPageOpen: Boolean,
     onBack: () -> Unit,
@@ -1111,7 +1129,13 @@ private fun DrawerPageList(
         onDismissed = onBack,
         backgroundScrimColor = if (atRoot) Color.Transparent else MaterialTheme.colorScheme.background,
     ) { isBackground ->
-        if (isBackground && atRoot) return@SwipeToDismissBox
+        if (isBackground && atRoot) {
+            DisposableEffect(Unit) {
+                onChatPreview(true)
+                onDispose { onChatPreview(false) }
+            }
+            return@SwipeToDismissBox
+        }
         key(page, quickPageOpen) {
             val showRoot = atRoot || isBackground
             val compactRoot = compact && showRoot

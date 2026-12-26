@@ -51,6 +51,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.Modifier
@@ -717,6 +718,10 @@ fun ChatScreen(
     // 曾经算过一个 matrixActive 想只在活动态显示，但那个变量从未被消费 —— 已删除，
     // 免得注释和行为对不上。
 
+    val drawerCoversChat = remember { mutableStateOf(false) }
+    val chatSurface = remember {
+        Modifier.drawWithContent { if (!drawerCoversChat.value) drawContent() }
+    }
     val outerWingSwipes = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     Box(
         modifier = Modifier
@@ -736,6 +741,7 @@ fun ChatScreen(
         // 避免进出审批两次重建点阵网格与缓冲，同时恢复红瀑与拖动转绿反馈。
         if (animationsEnabled) {
             ChatMatrix(
+                modifier = chatSurface,
                 approval = state.agentState.approvalVisualState,
                 thinking = state.isThinkingActive,
                 recording = state.isRecordingVoice,
@@ -768,7 +774,7 @@ fun ChatScreen(
 
         // ================= 2. 文字与卡片一体联动滚动流 (M3 圆屏标准：边缘缩小淡出，不做整块抹除) =================
         ConversationList(
-            modifier = Modifier.pointerInput(Unit) {
+            modifier = chatSurface.pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     touchingList.value = true
@@ -1044,6 +1050,7 @@ fun ChatScreen(
             val rawModels = preferences.cachedRemoteModels
             SessionDrawer(
                 isOpen = true,
+                onChatCovered = { drawerCoversChat.value = it },
                 sessions = state.sessions,
                 activeSessionId = state.activeSessionId,
                 currentModelName = preferences.modelName,
@@ -1086,6 +1093,7 @@ fun ChatScreen(
 /** 将点阵的逐帧读取限制在背景，消息列表无需跟随波纹和主键按压重组。 */
 @Composable
 private fun ChatMatrix(
+    modifier: Modifier,
     approval: ApprovalVisualState,
     thinking: Boolean,
     recording: Boolean,
@@ -1100,7 +1108,7 @@ private fun ChatMatrix(
         label = "thinkingIntensity",
     )
     UnifiedMatrixCanvas(
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize(),
         approvalVisualState = approval,
         thinkingIntensity = intensity,
         isRecordingVoice = recording,
