@@ -39,27 +39,63 @@ import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import com.example.myapplication.R
 import com.example.myapplication.agent.RuntimeDependencies
+import com.example.myapplication.agent.runtime.AgentRuntime
+import com.example.myapplication.agent.runtime.AgentRuntimeSnapshot
 import com.example.myapplication.agent.workspace.OwnerArtifactArchive
 import com.example.myapplication.agent.workspace.OwnerArtifactExport
 import com.example.myapplication.agent.workspace.OwnerArtifactExportStatus
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal interface OwnerArtifactsPageOwner {
+    val state: StateFlow<AgentRuntimeSnapshot?>
+    fun canRetainOwnerArtifact(sessionId: String): Boolean
+    suspend fun retainOwnerArtifact(
+        sessionId: String,
+        name: String,
+        archive: OwnerArtifactArchive,
+    ): OwnerArtifactArchive.Item?
+}
+
+private class RuntimeOwnerArtifactsPageOwner(private val owner: AgentRuntime) : OwnerArtifactsPageOwner {
+    override val state: StateFlow<AgentRuntimeSnapshot?> = owner.state
+
+    override fun canRetainOwnerArtifact(sessionId: String): Boolean =
+        owner.canRetainOwnerArtifact(sessionId)
+
+    override suspend fun retainOwnerArtifact(
+        sessionId: String,
+        name: String,
+        archive: OwnerArtifactArchive,
+    ): OwnerArtifactArchive.Item? = owner.retainOwnerArtifact(sessionId, name, archive)
+}
 
 @Composable
 internal fun OwnerArtifactsPage(onBack: () -> Unit) {
     val context = LocalContext.current
     val dependencies = remember(context) { RuntimeDependencies.from(context) }
-    val archive = dependencies.ownerArtifacts
     val nativeOwner = dependencies.nativeRuntimeOwner()
-    val snapshot = nativeOwner?.state?.collectAsState()?.value
-    val boundSession = remember(nativeOwner) { snapshot?.activeSessionId }
-    val canCapture = snapshot?.activeTask?.isExecuting == true &&
-        boundSession != null && snapshot.activeSessionId == boundSession &&
-        nativeOwner?.canRetainOwnerArtifact(boundSession) == true
+    val pageOwner = remember(nativeOwner) { nativeOwner?.let(::RuntimeOwnerArtifactsPageOwner) }
+    OwnerArtifactsPage(onBack, dependencies.ownerArtifacts, pageOwner)
+}
+
+@Composable
+internal fun OwnerArtifactsPage(
+    onBack: () -> Unit,
+    archive: OwnerArtifactArchive,
+    owner: OwnerArtifactsPageOwner?,
+) {
+    val context = LocalContext.current
+    val snapshot = owner?.state?.collectAsState(initial = null)?.value
+    val boundSession = snapshot?.activeSessionId?.takeIf { sessionId ->
+        snapshot.activeTask.isExecuting && owner?.canRetainOwnerArtifact(sessionId) == true
+    }
+    val canCapture = boundSession != null
     val scope = rememberCoroutineScope()
     var filename by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
@@ -299,14 +335,14 @@ internal fun OwnerArtifactsPage(onBack: () -> Unit) {
             }
             item {
                 Button(modifier = Modifier.fillMaxWidth(), enabled = filename.isNotBlank() && !working, onClick = {
-                    val owner = nativeOwner ?: return@Button
+                    val captureOwner = owner ?: return@Button
                     val id = boundSession ?: return@Button
                     if (working) return@Button
                     val name = filename.trim()
                     working = true
                     scope.launch {
                         try {
-                            notice = if (owner.retainOwnerArtifact(id, name, archive) != null) {
+                            notice = if (captureOwner.retainOwnerArtifact(id, name, archive) != null) {
                                 filename = ""
                                 R.string.settings_owner_artifacts_saved
                             } else R.string.settings_owner_artifacts_unavailable
