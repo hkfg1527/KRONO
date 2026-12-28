@@ -40,6 +40,10 @@ object RotaryBus {
     /** 执行焦点行（TUI 的 Enter）：Activity 层接键，不依赖 Compose 焦点。 */
     val activations: SharedFlow<Unit> = _activations
 
+    /** 仅当页面确实订阅了旧式行激活事件时，Activity 才能代替 Compose 消费确认键。 */
+    val hasActivationConsumer: Boolean
+        get() = _activations.subscriptionCount.value > 0
+
     /**
      * 谁需要接管按键。
      *
@@ -64,8 +68,7 @@ object RotaryBus {
         if (enabled) _events.tryEmit(delta)
     }
 
-    /** 执行当前焦点行（真终端的 Enter 语义）。 */
-    fun emitActivate() {
-        if (enabled) _activations.tryEmit(Unit)
-    }
+    /** 执行当前焦点行（真终端的 Enter 语义）；无订阅者时返回 false，让调用方回退到 Compose。 */
+    fun emitActivate(): Boolean =
+        enabled && hasActivationConsumer && _activations.tryEmit(Unit)
 }

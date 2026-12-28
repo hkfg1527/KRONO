@@ -425,16 +425,17 @@ class MainActivity : ComponentActivity() {
      * 真正执行仍在 AgentDispatcher 的工具循环里，UI 层不直接执行业务动作。
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // 终端页的 Enter 优先：在视图层之前接管，不依赖 Compose 焦点
-        // （Compose 的 onKeyEvent 只在节点持有焦点时生效，滚动/切页/回前台都会丢焦点，
-        //  一丢 ENTER 就漏给系统、被当成"回桌面"——真机反复踩到）
+        // 旧式终端行选择器通过 RotaryBus 消费确认键；M3 控件没有该订阅时必须让 Compose 处理。
         val isActivate = event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER
         if (RotaryBus.enabled && isActivate) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                Log.i("TerminalRotary", "activate via dispatchKeyEvent code=${event.keyCode} enabled=${RotaryBus.enabled}")
-                RotaryBus.emitActivate()
+            if (RotaryBus.hasActivationConsumer) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    Log.i("TerminalRotary", "activate via dispatchKeyEvent code=${event.keyCode} enabled=${RotaryBus.enabled}")
+                    RotaryBus.emitActivate()
+                }
+                return true
             }
-            return true
+            return super.dispatchKeyEvent(event)
         }
         val source = gestureKeySourceOf(event.keyCode) ?: return super.dispatchKeyEvent(event)
         val phase = when (event.action) {
