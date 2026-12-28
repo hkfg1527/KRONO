@@ -77,7 +77,10 @@ class ReadingClippingsStoreTest {
 
         val rawSecretTitle = "Header Authorization: Bearer eyJhbGci.secretToken123 and sk-proj-abcDEF123456789"
         val rawSecretExcerpt = "Use api_key=MY_SUPER_SECRET_999 or \"api_key\": \"json_secret_888\", " +
-            "client_secret=cli_sec_777 and sk-ant-api03-abcdef123456. Keep task-123456 and disk-usage intact."
+            "client_secret=cli_sec_777 and sk-ant-api03-abcdef123456. " +
+            "password=hunter2 passwd=legacy-pass-44 pwd=private-dir-7. " +
+            "password=\"two words here\" passwd: 'legacy token with spaces' pwd=\"private folder name\". " +
+            "Keep task-123456 and disk-usage intact."
         val saved = store.save(
             url = "https://example.com/docs?api_key=url_secret_555&topic=auth",
             title = rawSecretTitle,
@@ -93,6 +96,12 @@ class ReadingClippingsStoreTest {
             "json_secret_888",
             "cli_sec_777",
             "sk-ant-api03-abcdef123456",
+            "hunter2",
+            "legacy-pass-44",
+            "private-dir-7",
+            "two words here",
+            "legacy token with spaces",
+            "private folder name",
             "url_secret_555",
             "sk-1234567890"
         )) {
@@ -101,6 +110,12 @@ class ReadingClippingsStoreTest {
         }
         assertTrue(saved.title.contains("Bearer [REDACTED]"))
         assertTrue(saved.excerpt.contains("api_key=[REDACTED]"))
+        assertTrue(saved.excerpt.contains("password=[REDACTED]"))
+        assertTrue(saved.excerpt.contains("passwd=[REDACTED]"))
+        assertTrue(saved.excerpt.contains("pwd=[REDACTED]"))
+        assertTrue(saved.excerpt.contains("password=\"[REDACTED]\""))
+        assertTrue(saved.excerpt.contains("passwd: '[REDACTED]'"))
+        assertTrue(saved.excerpt.contains("pwd=\"[REDACTED]\""))
         assertTrue(saved.excerpt.contains("task-123456"))
         assertTrue(saved.excerpt.contains("disk-usage"))
         assertTrue(saved.canonicalUrl.contains("api_key=[REDACTED]"))

@@ -164,12 +164,29 @@ class SearchHistoryStoreTest {
     fun scrubsSecretsAndDetectsCorruptedFile() {
         val file = File(temp.root, "secret_hist.store")
         val store = newStore(file)
-        val entry = store.record("debug Bearer tok_abc123 sk-proj-999999999 api_key=hidden_val")!!
+        val entry = store.record(
+            "debug Bearer tok_abc123 sk-proj-999999999 api_key=hidden_val " +
+                "password=hunter2 passwd=legacy-pass-44 pwd=private-dir-7 " +
+                "password=\"two words here\""
+        )!!
         val disk = file.readText(Charsets.UTF_8)
-        assertFalse(disk.contains("tok_abc123"))
-        assertFalse(disk.contains("sk-proj-999999999"))
-        assertFalse(disk.contains("hidden_val"))
+        for (secret in listOf(
+            "tok_abc123",
+            "sk-proj-999999999",
+            "hidden_val",
+            "hunter2",
+            "legacy-pass-44",
+            "private-dir-7",
+            "two words here"
+        )) {
+            assertFalse("Secret leaked to search history model: $secret", entry.query.contains(secret))
+            assertFalse("Secret leaked to search history disk: $secret", disk.contains(secret))
+        }
         assertTrue(entry.query.contains("Bearer [REDACTED]"))
+        assertTrue(entry.query.contains("password=[REDACTED]"))
+        assertTrue(entry.query.contains("passwd=[REDACTED]"))
+        assertTrue(entry.query.contains("pwd=[REDACTED]"))
+        assertTrue(entry.query.contains("password=\"[REDACTED]\""))
 
         file.writeText(disk.replace("debug", "tampr"), Charsets.UTF_8)
         val reopened = newStore(file)

@@ -314,7 +314,7 @@ class ReadingClippingsStore(
         private val BEARER_REGEX = Regex("""(?i)(?<![A-Za-z0-9])(bearer\s+)([^\s"',;&)}\]]+)""")
         private val SK_TOKEN_REGEX = Regex("""(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{6,}(?![A-Za-z0-9_-])""")
         private val SECRET_KV_REGEX = Regex(
-            """(?i)(?<![A-Za-z0-9])(api[_-]?key|access[_-]?token|secret[_-]?key|client[_-]?secret)(["']?\s*[:=]\s*["']?)(\[REDACTED\]|[^\s"',;&)}\]]+)"""
+            """(?i)(?<![A-Za-z0-9])(api[_-]?key|access[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)(["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\[REDACTED\]|[^\s"',;&)}\]]+)"""
         )
 
         /** Redacts obvious API keys, Bearer tokens, and `sk-...` credentials idempotently. */
@@ -325,7 +325,16 @@ class ReadingClippingsStore(
             }
             result = SK_TOKEN_REGEX.replace(result, REDACTED)
             result = SECRET_KV_REGEX.replace(result) { match ->
-                if (match.groupValues[3] == REDACTED) match.value else "${match.groupValues[1]}${match.groupValues[2]}$REDACTED"
+                val value = match.groupValues[3]
+                val quote = value.firstOrNull()?.takeIf { it == '\'' || it == '"' }
+                    ?.takeIf { value.lastOrNull() == it }
+                val unwrappedValue = if (quote == null) value else value.substring(1, value.length - 1)
+                if (unwrappedValue == REDACTED) {
+                    match.value
+                } else {
+                    val replacement = if (quote == null) REDACTED else "$quote$REDACTED$quote"
+                    "${match.groupValues[1]}${match.groupValues[2]}$replacement"
+                }
             }
             return result
         }
