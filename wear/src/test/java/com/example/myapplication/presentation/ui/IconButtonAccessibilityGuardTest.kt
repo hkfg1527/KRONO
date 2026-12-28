@@ -54,13 +54,15 @@ class IconButtonAccessibilityGuardTest {
         // 抽屉的自绘按钮（删除 / 确认）逐个查函数体：
         // 按文件计数会被会话卡、新开对话那些带文字的整行点击混进来，拉平了也没有意义。
         val drawer = cleanCode(DrawerPath)
-        for (name in listOf("DeleteButton", "ConfirmDeleteButton")) {
-            assertTrue(name + " 必须存在", drawer.contains("fun " + name + "("))
-            assertTrue(
-                name + " 必须声明 Role.Button，否则读屏只念出一个没有角色的可点框",
-                bodyOf(drawer, name).contains("role = Role.Button")
-            )
-        }
+        assertTrue("DeleteButton 必须存在", drawer.contains("fun DeleteButton("))
+        assertTrue(
+            "DeleteButton 必须声明 Role.Button，否则读屏只念出一个没有角色的可点框",
+            bodyOf(drawer, "DeleteButton").contains("role = Role.Button")
+        )
+        assertTrue(
+            "删除确认必须使用官方 Wear M3 AlertDialogDefaults.ConfirmButton / DismissButton",
+            drawer.contains("AlertDialogDefaults.ConfirmButton(") && drawer.contains("AlertDialogDefaults.DismissButton(")
+        )
     }
 
     @Test

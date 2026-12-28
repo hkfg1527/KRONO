@@ -9,7 +9,7 @@
 目标是在允许安装 Android 应用的普通安卓手表上完成首次启动、文字对话和设置操作。优先验证 API 30、无 Google Wear 共享库、192dp 圆屏、无 Root 的环境。OPPO 具体机型和固件尚未实测。
 
 1. 在 GitHub [创建 Fork](https://github.com/hkfg1527/KRONO/fork) 时取消只复制默认分支的选项。从 `compat/android-11` 新建工作分支。已有 Fork 也可从上游同步该分支。
-2. **第一项任务** 在 [Android 11 单测目录](wear/src/testAndroid11/java/com/example/myapplication/presentation) 增加 API 30 的 Robolectric 启动测试。启动 [MainActivity](wear/src/main/java/com/example/myapplication/presentation/MainActivity.kt)，从首次引导进入对话页，打开文字输入，确认没有语音服务时仍能输入和返回。无需真实模型密钥。先提交可复现的失败，再修复首个阻塞点。
+2. **第一项任务** 运行现有 [Android 11 Robolectric 测试](wear/src/testAndroid11/java/com/example/myapplication/presentation)：它们覆盖 API 30 首次引导、无系统语音服务时的文字输入与返回，以及圆屏/矩形屏时钟、触觉降级和通知开关。无需真实模型密钥。遇到尚未覆盖的可复现问题时，再补对应回归测试并修复首个阻塞点。
 3. 提交 PR 时选择上游 `hkfg1527/KRONO` 的 **`compat/android-11`** 作为 base。在 Checks 看默认包和兼容包结果。首次贡献可能需维护者批准运行。无需上传安装包、密钥或设备标识。
 4. 有真表时记录型号、固件、API、ABI 和最小复现步骤。分别核对冷启动、软键盘避让、返回手势、通知开关和无系统时钟时的提示。只使用维护者验签的正式包，保留已有数据。
 
@@ -17,10 +17,10 @@
 | --- | --- |
 | [模块配置](wear/build.gradle.kts) 和 [清单](wear/src/main/AndroidManifest.xml) | `-PcompatMinSdk=30` 放宽手表特征与 Wear 共享库要求；默认与兼容包均已移除未使用的 `play-services-wearable`、放开 `microphone` 必需特征并补充 Shizuku `<queries>`。两种构建使用相同应用 ID。 |
 | [清单测试](wear/src/test/java/com/example/myapplication/WatchManifestTest.kt) | 检查合并后的清单，防止依赖重新引入 Wear 必需条件或未使用 GMS 组件。 |
-| [非 Wear OS 冒烟与形态测试](wear/src/testAndroid11/java/com/example/myapplication/presentation) | 覆盖 API 30 圆屏首次引导→文字输入→返回、方/矩形屏平直时钟与进设置页，以及触觉 primitive 不可用降级。 |
-| [通知判断](wear/src/main/java/com/example/myapplication/presentation/ui/settings/BackgroundTaskNotifications.kt) | 已有 API 30 测试。后台任务设置仍在单独开发，本分支暂未接入该设置。 |
+| [非 Wear OS 冒烟与形态测试](wear/src/testAndroid11/java/com/example/myapplication/presentation) | API 30 测试覆盖圆屏首次引导→文字输入→返回、方/矩形屏时钟与进设置页，以及触觉 primitive 不可用降级。 |
+| [通知开关](wear/src/main/java/com/example/myapplication/presentation/ui/settings/BackgroundTaskPermission.kt) | API 30 测试覆盖系统通知开关与不可用时的提示；设置项已接入后台任务设置。 |
 
-在独立克隆中使用下文的 Gradle Wrapper，兼容包参数为 `:wear:testDebugUnitTest :wear:compileReleaseKotlin -PcompatMinSdk=30 --console=plain`。去掉属性再验证默认包。若使用 Robolectric 离线依赖目录，需要同时准备 API 30 和 35。CI 不持有发布证书。
+默认单测命令见下文。API 30 测试使用 `:wear:testDebugUnitTest -PcompatMinSdk=30 --console=plain`；检查 API 30 Release Kotlin 编译时另运行 `:wear:compileReleaseKotlin -PcompatMinSdk=30 --console=plain`。CI 在临时签名配置仍有效时执行这项 Release 编译。若本地还要复现 CI 的 Release APK 签名检查，需准备完整的 `keystore.properties` 和存在的 keystore。去掉属性再验证默认包。若使用 Robolectric 离线依赖目录，需要准备测试使用的 API 30、34 和 35 依赖。CI 不保存或使用维护者发布证书；它先验证缺少配置时 Release 被拒绝，再生成临时 CI 证书签名并核对 APK，兼容分支的 Release 编译也在该临时证书作用域内执行。
 
 ## 从哪里读源码
 
@@ -46,7 +46,7 @@
 
 先完成指定用例，再跑相关守卫和全量测试。HTML 报告在 `wear/build/reports/tests/testDebugUnitTest/index.html`，XML 在 `wear/build/test-results/testDebugUnitTest/`。按类筛选后报告可能只含选中的用例。Android CI 运行单元测试，真机兼容性和正式签名要另外验证。
 
-**签名注意事项**　缺少正式签名配置时，Release 变体会使用 Debug 证书。构建成功只能说明能产出 APK。验证官方安装包请按 [README](README.md#首次使用) 核对对应发布文件。不要为解决证书冲突删除手表上的数据。
+**签名注意事项**　Release 构建要求完整的 `keystore.properties`（`storeFile`、`storePassword`、`keyAlias`、`keyPassword`）及存在的 keystore；缺少任一项时 Release 任务会失败，不会回落到 Debug 证书。CI 用短期临时证书验证签名路径，不代表官方发布签名。验证官方安装包请按 [README](README.md#首次使用) 核对对应发布文件。不要为解决证书冲突删除手表上的数据。
 
 ## 提交前检查
 

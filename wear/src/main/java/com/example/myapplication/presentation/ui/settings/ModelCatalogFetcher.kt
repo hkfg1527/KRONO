@@ -1,5 +1,7 @@
 package com.example.myapplication.presentation.ui.settings
 
+import com.example.myapplication.agent.ModelConfig
+import com.example.myapplication.agent.ModelConfigBook
 import com.example.myapplication.agent.net.NetworkGate
 import com.example.myapplication.agent.net.NetworkTarget
 import kotlinx.coroutines.CancellationException
@@ -7,8 +9,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import org.json.JSONObject
-import java.net.HttpURLConnection
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.URL
 
 internal data class ModelListResponse(val status: Int, val contentType: String?, val body: String)
@@ -23,7 +25,12 @@ internal fun interface ModelListParser {
 }
 
 internal sealed interface ModelFetchOutcome {
-    data class Success(val modelIds: List<String>, val latencyMs: Long, val attempts: Int) : ModelFetchOutcome
+    data class Success(
+        val modelIds: List<String>,
+        val latencyMs: Long,
+        val attempts: Int,
+        val modelEntries: List<ModelEntry> = emptyList(),
+    ) : ModelFetchOutcome
 
     data class Failure(
         val reason: ModelFetchFailure,
@@ -56,8 +63,14 @@ internal object HttpModelListTransport : ModelListTransport {
                 val status = conn.responseCode
                 val contentType = conn.contentType
                 // 失败响应体也要读：511 登录页 / 劫持页的正文形态是归类依据
-                val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val isSuccess = status in 200..299
+                val stream = if (isSuccess) conn.inputStream else conn.errorStream
+                val maxBytes = if (isSuccess) {
+                    ModelCatalogFetcher.MAX_RESPONSE_BYTES
+                } else {
+                    ModelCatalogFetcher.MAX_ERROR_BYTES
+                }
+                val body = stream?.use { readBoundedUtf8(it, maxBytes) }.orEmpty()
                 ModelListResponse(status, contentType, body)
             } finally {
                 conn.disconnect()
@@ -65,16 +78,70 @@ internal object HttpModelListTransport : ModelListTransport {
         }
 }
 
-internal object JsonModelListParser : ModelListParser {
-    override fun parse(body: String): List<String> {
-        val data = JSONObject(body).optJSONArray("data") ?: return emptyList()
-        val ids = mutableListOf<String>()
-        for (index in 0 until data.length()) {
-            val id = data.optJSONObject(index)?.optString("id")
-            if (!id.isNullOrBlank()) ids.add(id)
-        }
-        return ids
+internal fun readBoundedUtf8(stream: InputStream, maxBytes: Int): String {
+    if (maxBytes <= 0) return ""
+    val buffer = ByteArray(minOf(8192, maxBytes))
+    val out = ByteArrayOutputStream(minOf(4096, maxBytes))
+    var remaining = maxBytes
+    while (remaining > 0) {
+        val read = stream.read(buffer, 0, minOf(buffer.size, remaining))
+        if (read <= 0) break
+        out.write(buffer, 0, read)
+        remaining -= read
     }
+    return String(out.toByteArray(), Charsets.UTF_8)
+}
+
+internal object JsonModelListParser : ModelListParser {
+    override fun parse(body: String): List<String> =
+        RemoteModelCatalogParser.parse(body).take(ModelCatalogFetcher.MAX_MODELS).map { it.id }
+}
+
+/**
+ * 将远端拉取的模型能力元数据合并到 [book]：仅填充用户尚未显式设置的 null 字段，
+ * 绝不覆盖手动填写的能力开关、上下文窗口或思考预算。
+ */
+internal fun mergeFetchedCapabilities(
+    book: ModelConfigBook,
+    fetchedEntries: List<ModelEntry>,
+): ModelConfigBook {
+    // Index once so a large catalog does not copy the entire book per entry.
+    val configs = book.configs.toMutableList()
+    val indices = mutableMapOf<String, Int>()
+    configs.forEachIndexed { index, config -> indices.putIfAbsent(config.id.lowercase(), index) }
+    fetchedEntries.take(ModelCatalogFetcher.MAX_MODELS).forEach { entry ->
+        val caps = entry.capabilities ?: return@forEach
+        val id = entry.id.trim()
+        if (id.isEmpty()) return@forEach
+        val key = id.lowercase()
+        val index = indices[key]
+        val existing = index?.let { configs[it] }
+        val merged = if (existing == null) {
+            ModelConfig(
+                id = id,
+                supportsToolCall = caps.supportsToolCall,
+                supportsVision = caps.supportsVision,
+                supportsThinking = caps.supportsThinking,
+                thinkingBudgetTokens = caps.thinkingBudgetTokens,
+                contextWindowTokens = caps.contextWindowTokens,
+            )
+        } else {
+            existing.copy(
+                supportsToolCall = existing.supportsToolCall ?: caps.supportsToolCall,
+                supportsVision = existing.supportsVision ?: caps.supportsVision,
+                supportsThinking = existing.supportsThinking ?: caps.supportsThinking,
+                thinkingBudgetTokens = existing.thinkingBudgetTokens ?: caps.thinkingBudgetTokens,
+                contextWindowTokens = existing.contextWindowTokens ?: caps.contextWindowTokens,
+            )
+        }
+        if (index == null) {
+            indices[key] = configs.size
+            configs.add(merged)
+        } else {
+            configs[index] = merged
+        }
+    }
+    return ModelConfigBook(configs)
 }
 
 /**
@@ -120,9 +187,23 @@ internal class ModelCatalogFetcher(
                 val failure = ModelFetchClassifier.classifyResponse(response.status, response.contentType, response.body)
                 statusCode = response.status
                 if (failure == null) {
-                    val ids = parseModels.parse(response.body)
+                    val entries = if (parseModels === JsonModelListParser) {
+                        RemoteModelCatalogParser.parse(response.body).take(MAX_MODELS)
+                    } else {
+                        emptyList()
+                    }
+                    val ids = if (parseModels === JsonModelListParser) {
+                        entries.map { it.id }
+                    } else {
+                        parseModels.parse(response.body).take(MAX_MODELS)
+                    }
                     if (ids.isNotEmpty()) {
-                        return ModelFetchOutcome.Success(ids, clock() - startedAt, attempt)
+                        return ModelFetchOutcome.Success(
+                            modelIds = ids,
+                            latencyMs = clock() - startedAt,
+                            attempts = attempt,
+                            modelEntries = entries,
+                        )
                     }
                     // 200 但空清单：端点没给可用模型，和解析失败一样算失败，绝不静默当成功
                     reason = ModelFetchFailure.NON_JSON
@@ -146,6 +227,9 @@ internal class ModelCatalogFetcher(
     companion object {
         const val FETCH_TIMEOUT_MS = 3000L
         const val FETCH_MAX_ATTEMPTS = 2
+        const val MAX_RESPONSE_BYTES = 1024 * 1024
+        const val MAX_ERROR_BYTES = 64 * 1024
+        const val MAX_MODELS = 500
 
         internal fun modelsUrl(baseUrl: String): String {
             val trimmed = baseUrl.trim()

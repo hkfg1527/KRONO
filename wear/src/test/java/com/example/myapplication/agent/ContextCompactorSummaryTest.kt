@@ -204,4 +204,74 @@ class ContextCompactorSummaryTest {
             )
         )
     }
+
+    @Test
+    fun summaryPrompt_isBoundedForLargeCompactionInput() {
+        val history = List(200) { index ->
+            user("message-$index " + "x".repeat(300))
+        }
+
+        val prompt = ContextCompactor.buildSummaryPrompt(history)
+
+        assertTrue(
+            "压缩提示词必须有界，不能把整段历史无上限复制进额外模型调用",
+            prompt.length <= ContextCompactor.MAX_SUMMARY_PROMPT_CHARS
+        )
+        assertTrue("提示词仍应保留开头事实", prompt.contains("message-0"))
+        assertTrue("提示词仍应保留末尾事实", prompt.contains("message-199"))
+    }
+
+    @Test
+    fun compactedSummary_isBoundedBeforeBeingStoredInHistory() {
+        val history = listOf(
+            ChatMessage(role = AgentRole.SYSTEM, content = "SYS"),
+            user("u1"),
+            assistant("a1"),
+            user("u2"),
+            assistant("a2")
+        )
+
+        val compacted = ContextCompactor.applyCompactedSummary(
+            history = history,
+            summaryText = "summary-" + "z".repeat(ContextCompactor.MAX_SUMMARY_CHARS + 200),
+            keepLastTurns = 1
+        )
+        val summary = compacted.first { it.content?.startsWith(ContextCompactor.SUMMARY_PREFIX) == true }
+            .content.orEmpty()
+
+        assertTrue(
+            "落盘摘要必须受界限约束，避免模型输出失控重新膨胀上下文",
+            summary.length <= ContextCompactor.SUMMARY_PREFIX.length + 1 + ContextCompactor.MAX_SUMMARY_CHARS
+        )
+    }
+
+    @Test
+    fun summaryBounds_doNotSplitUtf16SurrogatePairs() {
+        val history = listOf(
+            ChatMessage(role = AgentRole.SYSTEM, content = "SYS"),
+            user("u1"),
+            assistant("a1"),
+            user("u2"),
+            assistant("a2")
+        )
+        val compacted = ContextCompactor.applyCompactedSummary(
+            history = history,
+            summaryText = "x".repeat(ContextCompactor.MAX_SUMMARY_CHARS - 1) + "😀",
+            keepLastTurns = 1
+        )
+        val prompt = ContextCompactor.buildSummaryPrompt(
+            List(200) { user("历史-$it-😀" + "y".repeat(300)) }
+        )
+        val summary = compacted.first { it.content?.startsWith(ContextCompactor.SUMMARY_PREFIX) == true }
+            .content.orEmpty()
+
+        fun hasUnpairedSurrogate(value: String): Boolean = value.indices.any { index ->
+            val ch = value[index]
+            (ch.isHighSurrogate() && (index + 1 >= value.length || !value[index + 1].isLowSurrogate())) ||
+                (ch.isLowSurrogate() && (index == 0 || !value[index - 1].isHighSurrogate()))
+        }
+
+        assertFalse("摘要截断不能产生半个 emoji", hasUnpairedSurrogate(summary))
+        assertFalse("提示词截断不能产生半个 emoji", hasUnpairedSurrogate(prompt))
+    }
 }

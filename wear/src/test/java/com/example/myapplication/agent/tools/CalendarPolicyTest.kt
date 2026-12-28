@@ -77,6 +77,31 @@ class CalendarPolicyTest {
     }
 
     @Test
+    fun allDayEventRespectsDstSpringForwardAndFallBackLocalMidnight() {
+        val ny = ZoneId.of("America/New_York")
+
+        // Spring-forward: 2026-03-08 00:00 EST -> 2026-03-09 00:00 EDT (23 hours)
+        val spring = CalendarPolicy.draftFrom(
+            title = "夏令时开始", beginLocal = "2026-03-08 10:30", durationMinutes = null,
+            endLocal = null, allDay = true, location = null, description = null,
+            reminderMinutes = null, zone = ny,
+        ) as PlanResult.Ok
+        assertEquals(ms("2026-03-08T00:00:00-05:00"), spring.value.beginMs)
+        assertEquals(ms("2026-03-09T00:00:00-04:00"), spring.value.endMs)
+        assertEquals(23L * 60L * 60_000L, spring.value.endMs - spring.value.beginMs)
+
+        // Fall-back: 2026-11-01 00:00 EDT -> 2026-11-02 00:00 EST (25 hours)
+        val fall = CalendarPolicy.draftFrom(
+            title = "夏令时结束", beginLocal = "2026-11-01 10:30", durationMinutes = null,
+            endLocal = null, allDay = true, location = null, description = null,
+            reminderMinutes = null, zone = ny,
+        ) as PlanResult.Ok
+        assertEquals(ms("2026-11-01T00:00:00-04:00"), fall.value.beginMs)
+        assertEquals(ms("2026-11-02T00:00:00-05:00"), fall.value.endMs)
+        assertEquals(25L * 60L * 60_000L, fall.value.endMs - fall.value.beginMs)
+    }
+
+    @Test
     fun invalidDraftsAreRejectedWithOneStableCode() {
         fun fail(
             title: String? = "A",

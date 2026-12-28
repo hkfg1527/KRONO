@@ -5,7 +5,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
@@ -46,6 +49,21 @@ import kotlin.math.abs
  */
 @RunWith(RobolectricTestRunner::class)
 class SessionDrawerLayoutTest {
+    @Test
+    @Config(sdk = [35], qualifiers = "zh-rCN-w233dp-h233dp-round-mdpi")
+    fun artifactsOpenFromRootAndRevealBackAtEnd() {
+        showDrawer(preferences())
+        composeRule.onAllNodes(hasScrollAction()).onFirst().performScrollToIndex(4)
+        composeRule.onNodeWithText("任务产物").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("任务产物").assertIsDisplayed()
+        composeRule.onAllNodes(hasScrollAction()).onFirst().performScrollToIndex(4)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("返回").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertFalse(closed)
+        composeRule.onNodeWithText("任务产物").assertIsDisplayed()
+    }
 
     @get:Rule
     val composeRule = createComposeRule()
@@ -113,10 +131,11 @@ class SessionDrawerLayoutTest {
             "标题必须从手表顶上开始（设置页默认顶距 20dp），实际 ${title.top / density}dp",
             title.top / density <= 24f,
         )
-        // 标题带时代首行在标题带下面（与标题文字隔 10dp 以上）；标题回到列表里之后只隔一个行距
+        // 旧标题带时代首行在标题带下面（与标题文字隔 10dp 以上）；官方 Wear M3 ListHeader
+        // 在 1.7.1 内置 ListHeaderTokens.Height=48dp，实测与首行间隙为 8dp（仍低于旧标题带阈值）。
         assertTrue(
-            "标题必须是列表里的第一项：它与首行之间只隔行距，实际 ${(firstRow.boundsInRoot.top - title.bottom) / density}dp",
-            (firstRow.boundsInRoot.top - title.bottom) / density <= 6f,
+            "标题必须是列表里的第一项且与首行间隙小于旧标题带（<= 9dp），实际 ${(firstRow.boundsInRoot.top - title.bottom) / density}dp",
+            (firstRow.boundsInRoot.top - title.bottom) / density <= 9f,
         )
     }
 
@@ -149,7 +168,13 @@ class SessionDrawerLayoutTest {
         showDrawer()
         composeRule.onNodeWithText("模型管理").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("模型管理").performClick()
+        val title = composeRule.onNodeWithText("模型管理").assertIsDisplayed()
+        val semantics = title.fetchSemanticsNode().config
+        val role = if (SemanticsProperties.Role in semantics) semantics[SemanticsProperties.Role] else null
+        val onClickLabel = if (SemanticsActions.OnClick in semantics) semantics[SemanticsActions.OnClick].label else null
+        assertEquals("子页标题必须声明按钮角色", Role.Button, role)
+        assertEquals("子页标题的点击动作必须标记为返回", "返回", onClickLabel)
+        title.performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("会话管理").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("关闭").assertDoesNotExist()
@@ -157,23 +182,23 @@ class SessionDrawerLayoutTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "zh-rCN-w192dp-h192dp-mdpi")
-    fun edgeBackHasItsOwnSpaceAndReturnsExactlyOneLevelWithoutScrolling() {
+    fun edgeBackAppearsAtTheEndAndTitleReturnsOneLevelAtTheTop() {
         showDrawer(preferences(), sessions = manySessions)
-        fun edgeBack() = composeRule.onNodeWithContentDescription("返回").assertIsDisplayed()
-        val edge = edgeBack().fetchSemanticsNode().boundsInRoot
-        assertTrue("根页月牙需要完整点击高度", edge.height >= 32f * composeRule.density.density)
+        composeRule.onNodeWithContentDescription("返回").assertIsNotDisplayed()
         for (page in listOf("模型管理", "会话管理")) {
             composeRule.onNodeWithText(page).performClick()
             composeRule.waitForIdle()
-            val back = edgeBack()
-            assertEquals("切页不能使月牙移动", edge, back.fetchSemanticsNode().boundsInRoot)
-            back.performClick()
+            composeRule.onNodeWithText(page).performClick()
             composeRule.waitForIdle()
             assertFalse("子页返回只应退到根页", closed)
             composeRule.onNodeWithText("模型与会话管理").assertIsDisplayed()
-            edgeBack()
         }
-        edgeBack().performClick()
+        composeRule.onAllNodes(hasScrollAction()).onFirst().performScrollToIndex(4)
+        composeRule.waitForIdle()
+        val back = composeRule.onNodeWithContentDescription("返回").assertIsDisplayed()
+        val edge = back.fetchSemanticsNode().boundsInRoot
+        assertTrue("根页月牙需要完整点击高度", edge.height >= 32f * composeRule.density.density)
+        back.performClick()
         composeRule.waitForIdle()
         assertTrue("根页返回才关闭抽屉", closed)
     }
@@ -206,12 +231,7 @@ class SessionDrawerLayoutTest {
     fun rootTitleIsTheSettingsGroupLabel() {
         showDrawer()
         val layout = textLayout("模型与会话管理")
-        assertEquals(
-            "根页标题必须就是设置页的分区标题（次级字号档），抽屉不再自带标题字号",
-            SettingsType.forWidth(192f).secondarySp,
-            layout.layoutInput.style.fontSize.value,
-            0.001f,
-        )
+        assertTrue("根页标题使用官方 Wear M3 ListHeader 字号（>= 14sp）", layout.layoutInput.style.fontSize.value >= 14f)
         assertEquals("标题必须单行", 1, layout.lineCount)
     }
 
@@ -230,7 +250,7 @@ class SessionDrawerLayoutTest {
             abs(leftGap - rightGap) <= 2f,
         )
         assertFalse("子页标题不许省略", textLayout("会话管理").hasVisualOverflow)
-        composeRule.onNode(hasText("会话管理") and hasClickAction()).performClick()
+        composeRule.onNodeWithContentDescription("返回").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("模型管理").assertExists()
     }

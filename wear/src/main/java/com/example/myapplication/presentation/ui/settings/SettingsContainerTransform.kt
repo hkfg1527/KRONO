@@ -408,8 +408,8 @@ private fun SinglePillMorphOverlay(
     val badgeLeftPadPx = with(density) { 14.dp.toPx() }
     val badgeRadiusPx = with(density) { 17.dp.toPx() }
     val subtitleGapPx = with(density) { 2.dp.toPx() }
-    val countRightPadPx = with(density) { 26.dp.toPx() }
-    val countCenterOffsetPx = with(density) { 8.dp.toPx() }
+    val countRightPadPx = with(density) { SettingsLayout.RowPadding.toPx() }
+    val rowType = rememberSettingsType()
     val titleVerticalOffsetPx = with(density) { 9.dp.toPx() }
     val visualScale = if (origin.visualScale.isFinite()) {
         origin.visualScale.coerceIn(0.5f, 1.5f)
@@ -579,7 +579,7 @@ private fun SinglePillMorphOverlay(
         if (origin.countText.isNotBlank()) {
             Text(
                 text = origin.countText,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = rowType.secondary),
                 color = origin.badgeTint,
                 maxLines = 1,
                 modifier = Modifier.graphicsLayer {
@@ -591,10 +591,15 @@ private fun SinglePillMorphOverlay(
                     alpha = countAlpha
                     if (countAlpha > 0.01f) {
                         val (center, boxSize) = computeBoxGeometry(rawProgress)
-                        translationX = (center.x + boxSize.width / 2f) - countRightPadPx
-                        translationY = center.y - countCenterOffsetPx
+                        transformOrigin = TransformOrigin(0f, 0f)
+                        scaleX = visualScale
+                        scaleY = visualScale
+                        translationX = center.x + boxSize.width / 2f - (countRightPadPx + size.width) * visualScale
+                        translationY = center.y - size.height * visualScale / 2f
                     }
-                },
+                }.clip(RoundedCornerShape(percent = 50))
+                    .background(origin.badgeBg.copy(alpha = 0.72f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }
 

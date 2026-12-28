@@ -1,21 +1,29 @@
 package com.example.myapplication.agent.remote
 
+import fi.iki.elonen.NanoHTTPD
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
+import java.nio.charset.StandardCharsets
 
 class ConsoleServerTest {
 
     private val token = "0123456789abcdef0123456789abcdef"
 
-    private fun api(actions: (String) -> String = { "done" }): ConsoleApi = ConsoleApi(
+    private fun api(
+        actions: (String) -> String = { "done" },
+        tasks: ConsoleTaskPort? = null,
+    ): ConsoleApi = ConsoleApi(
         settings = object : ConsoleSettingsPort {
             override fun snapshot(): Map<String, Any?> = linkedMapOf<String, Any?>("modelName" to "deepseek-chat")
             override fun write(key: String, value: Any): ConsoleWriteResult = ConsoleWriteResult.OK
@@ -26,6 +34,7 @@ class ConsoleServerTest {
         token = { token },
         serverPort = { -1 },
         uptime = { 0L },
+        tasks = tasks,
     )
 
     /** 固定段内找空闲端口：避开系统临时端口段，避免与测试自身连接的 TIME_WAIT 端口相撞。 */
@@ -231,5 +240,222 @@ class ConsoleServerTest {
         } finally {
             server.stop()
         }
+    }
+
+    @Test
+    fun sseStreamServesChunkedFirstFrameCapsAtFourAndReleasesOnStop() {
+        val port = freePort()
+        val taskPort = object : ConsoleTaskPort {
+            @Volatile var status = "RUNNING"
+            override fun list(): List<ConsoleTaskSummary> = listOf(
+                ConsoleTaskSummary("s1", status, 1, 0, 1L, true)
+            )
+        }
+        val server = ConsoleServer(api(tasks = taskPort), preferredPort = port)
+        val sockets = ArrayList<Socket>()
+        try {
+            server.start()
+            repeat(ConsoleServer.MAX_SSE_CLIENTS) {
+                val socket = Socket().apply {
+                    connect(InetSocketAddress("127.0.0.1", port), 2000)
+                    soTimeout = 3000
+                }
+                sockets += socket
+                socket.getOutputStream().apply {
+                    write(
+                        ("GET /api/tasks/stream HTTP/1.1\r\n" +
+                            "Host: 127.0.0.1:$port\r\n" +
+                            "X-Console-Token: $token\r\n\r\n").toByteArray()
+                    )
+                    flush()
+                }
+                val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
+                val statusLine = reader.readLine().orEmpty()
+                assertTrue("预期 200 OK，实际：$statusLine", statusLine.contains("200"))
+                val headerLines = ArrayList<String>()
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                    headerLines += line.lowercase()
+                }
+                assertTrue("须含 text/event-stream：$headerLines", headerLines.any { it.contains("text/event-stream") })
+                assertTrue("须含 chunked：$headerLines", headerLines.any { it.contains("transfer-encoding") && it.contains("chunked") })
+                assertTrue("须含 X-Accel-Buffering: no：$headerLines", headerLines.any { it.contains("x-accel-buffering: no") })
+                val chunkBuf = StringBuilder()
+                repeat(4) {
+                    val line = reader.readLine() ?: return@repeat
+                    chunkBuf.append(line).append('\n')
+                }
+                val frame = chunkBuf.toString()
+                assertTrue("首帧必须含 event: tasks：$frame", frame.contains("event: tasks"))
+                assertTrue("首帧必须含任务 ID：$frame", frame.contains("\"id\":\"s1\""))
+            }
+
+            val overflow = http("/api/tasks/stream?t=" + token, port)
+            assertEquals("超过 4 路 SSE 必须返回 429", 429, overflow.first)
+            assertTrue(overflow.second.contains("too_many_streams"))
+
+            val stopStart = System.currentTimeMillis()
+            server.stop()
+            val stopElapsed = System.currentTimeMillis() - stopStart
+            assertTrue("stop() 不应被活跃 SSE 流阻塞，耗时 ${stopElapsed}ms", stopElapsed < 2000L)
+            assertEquals(-1, server.port)
+            assertFalse(server.isRunning)
+        } finally {
+            sockets.forEach { runCatching { it.close() } }
+            server.stop()
+        }
+    }
+
+    private class FakeSession(
+        private val httpMethod: NanoHTTPD.Method,
+        private val path: String,
+        private val requestHeaders: MutableMap<String, String>,
+        private val params: Map<String, List<String>> = emptyMap(),
+        private val bodyProvider: () -> InputStream = { throw AssertionError("inputStream must not be accessed") },
+        private val failOnParseBody: Boolean = true,
+        private val clientIp: String = "10.0.0.7",
+    ) : NanoHTTPD.IHTTPSession {
+        override fun execute() = throw AssertionError("execute must not be called")
+        override fun getCookies(): NanoHTTPD.CookieHandler = throw AssertionError("getCookies must not be called")
+        override fun getHeaders(): MutableMap<String, String> = requestHeaders
+        override fun getInputStream(): InputStream = bodyProvider()
+        override fun getMethod(): NanoHTTPD.Method = httpMethod
+        @Deprecated("Deprecated in Java")
+        override fun getParms(): Map<String, String> = params.mapValues { it.value.firstOrNull().orEmpty() }
+        override fun getParameters(): Map<String, List<String>> = params
+        override fun getQueryParameterString(): String = ""
+        override fun getUri(): String = path
+        override fun parseBody(files: MutableMap<String, String>?) {
+            if (failOnParseBody) throw AssertionError("parseBody must not be called")
+        }
+        override fun getRemoteIpAddress(): String = clientIp
+        override fun getRemoteHostName(): String = clientIp
+    }
+
+    @Test
+    fun unauthenticatedDraftImageWithTwoMiBContentLengthReturns401WithoutReadingBody() {
+        val server = ConsoleServer(api(), preferredPort = freePort())
+        val session = FakeSession(
+            httpMethod = NanoHTTPD.Method.POST,
+            path = "/api/chat/draft-image",
+            requestHeaders = mutableMapOf(
+                "content-length" to ConsoleApi.MAX_DRAFT_IMAGE_BODY_BYTES.toString(),
+                "content-type" to "application/json",
+            ),
+        )
+        val response = server.serve(session)
+        assertEquals(401, response.status.requestStatus)
+        val text = response.data.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+        assertTrue("预期 unauthorized，实际：$text", text.contains("unauthorized"))
+    }
+
+    @Test
+    fun unauthenticatedTwoMiBPostHeaderOnlyReturns401ImmediatelyOverSocket() {
+        val port = freePort()
+        val server = ConsoleServer(api(), preferredPort = port)
+        server.start()
+        val bound = server.port
+        try {
+            val statusLine = Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", bound), 2000)
+                socket.soTimeout = 3000
+                socket.getOutputStream().apply {
+                    write(
+                        ("POST /api/chat/draft-image HTTP/1.1\r\n" +
+                            "Host: 127.0.0.1:$bound\r\n" +
+                            "Content-Length: ${ConsoleApi.MAX_DRAFT_IMAGE_BODY_BYTES}\r\n" +
+                            "Content-Type: application/json\r\n\r\n").toByteArray(StandardCharsets.UTF_8)
+                    )
+                    flush()
+                }
+                socket.getInputStream().bufferedReader(StandardCharsets.UTF_8).readLine().orEmpty()
+            }
+            assertTrue("未鉴权 2 MiB 请求必须在读取正文前立即返回 401，实际：$statusLine", statusLine.contains("401"))
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun authorizedDraftImageRejectsOversizedContentLengthWithoutReadingBody() {
+        val server = ConsoleServer(api(), preferredPort = freePort())
+        val session = FakeSession(
+            httpMethod = NanoHTTPD.Method.POST,
+            path = "/api/chat/draft-image",
+            requestHeaders = mutableMapOf(
+                "x-console-token" to token,
+                "content-length" to (ConsoleApi.MAX_DRAFT_IMAGE_BODY_BYTES + 1).toString(),
+                "content-type" to "application/json",
+            ),
+        )
+        val response = server.serve(session)
+        assertEquals(413, response.status.requestStatus)
+        val text = response.data.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+        assertTrue("预期 body_too_large，实际：$text", text.contains("body_too_large"))
+    }
+
+    @Test
+    fun authorizedDraftImageReadsBoundedUtf8StreamWithoutCallingParseBody() {
+        ConsoleChatInbox.clear()
+        try {
+            val payload = """{"images":["data:image/png;base64,AAAA"],"prompt":"你好世界"}"""
+            val bytes = payload.toByteArray(StandardCharsets.UTF_8)
+            val server = ConsoleServer(api(), preferredPort = freePort())
+            val session = FakeSession(
+                httpMethod = NanoHTTPD.Method.POST,
+                path = "/api/chat/draft-image",
+                requestHeaders = mutableMapOf(
+                    "x-console-token" to token,
+                    "content-length" to bytes.size.toString(),
+                    "content-type" to "application/json",
+                ),
+                bodyProvider = { ByteArrayInputStream(bytes) },
+            )
+            val response = server.serve(session)
+            assertEquals(200, response.status.requestStatus)
+            val text = response.data.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            assertTrue("预期 ok:true，实际：$text", text.contains("\"ok\":true"))
+            val packet = ConsoleChatInbox.consumeLatest()
+            assertEquals("你好世界", packet?.prompt)
+        } finally {
+            ConsoleChatInbox.clear()
+        }
+    }
+
+    @Test
+    fun readBoundedBodyHandlesUtf8EmptyTruncatedAndOversizedInputs() {
+        val utf8Bytes = "中文-payload".toByteArray(StandardCharsets.UTF_8)
+        val ok = ConsoleServer.readBoundedBody(
+            ByteArrayInputStream(utf8Bytes),
+            utf8Bytes.size.toLong(),
+            ConsoleApi.MAX_BODY_BYTES,
+        )
+        assertEquals("中文-payload", ok?.body)
+        assertEquals(utf8Bytes.size, ok?.bodyBytes)
+
+        val empty = ConsoleServer.readBoundedBody(
+            ByteArrayInputStream(ByteArray(0)),
+            0L,
+            ConsoleApi.MAX_BODY_BYTES,
+        )
+        assertNull(empty?.body)
+        assertEquals(0, empty?.bodyBytes)
+
+        val truncated = ConsoleServer.readBoundedBody(
+            ByteArrayInputStream(utf8Bytes.copyOf(3)),
+            utf8Bytes.size.toLong(),
+            ConsoleApi.MAX_BODY_BYTES,
+        )
+        assertNull(truncated)
+
+        val oversized = ConsoleServer.readBoundedBody(
+            object : InputStream() {
+                override fun read(): Int = throw AssertionError("oversized body must not be read")
+            },
+            (ConsoleApi.MAX_BODY_BYTES + 1).toLong(),
+            ConsoleApi.MAX_BODY_BYTES,
+        )
+        assertNull(oversized)
     }
 }

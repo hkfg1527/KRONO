@@ -37,6 +37,7 @@ class PlatformCapabilitiesTest {
         compressThreshold = 0.8f,
         toolDeviceStatus = true,
         toolVibrate = true,
+        toolWeather = true,
         toolWebSearch = true,
         asr = true,
         autoSpeak = true,

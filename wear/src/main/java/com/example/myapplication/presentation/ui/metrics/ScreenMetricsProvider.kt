@@ -41,3 +41,6 @@ fun rememberScreenMetrics(): ScreenMetrics {
         ScreenMetrics.of(widthDp = widthDp, heightDp = heightDp, fontScale = fontScale, isRound = isRound)
     }
 }
+
+@Composable
+internal fun currentScreenOrientation(): Int = LocalConfiguration.current.orientation

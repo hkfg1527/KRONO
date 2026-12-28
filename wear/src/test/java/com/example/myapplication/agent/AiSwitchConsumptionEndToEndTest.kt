@@ -83,6 +83,7 @@ class AiSwitchConsumptionEndToEndTest {
         val memory = AgentMemory(MemoryContext(store))
         // 这就是"缺失的写入方"本该调用的落点：仓储与读回路径本身是通的
         memory.longTermNotes = "主人偏好中文回复；常驻城市杭州"
+        memory.shortcutIntents = "自定义快捷"
 
         val header = memory.buildSystemMemoryHeader()
         val sections = listOf("身份段", "能力段", "纪律段", "边界段")

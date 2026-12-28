@@ -1,6 +1,8 @@
 package com.example.myapplication.agent
 
 import com.example.myapplication.agent.contract.SecurityMode
+import com.example.myapplication.agent.tools.CalendarPolicy
+import com.example.myapplication.agent.tools.WearClockPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -112,7 +114,10 @@ class SelfDefinedToolsTest {
         listOf(
             ShellPolicy.TOOL_REMEMBER_FACT,
             SearchToolGate.TOOL_PROVIDER_SEARCH,
-            SubAgentPolicy.TOOL_NAME
+            SubAgentPolicy.TOOL_NAME,
+            CalendarPolicy.TOOL_CREATE_EVENT,
+            WearClockPolicy.TOOL_SET_ALARM,
+            WearClockPolicy.TOOL_START_TIMER
         ).forEach { reserved ->
             assertNotNull(
                 "内置工具名 $reserved 必须受 BuiltInToolNames 保护不得被自写覆盖",

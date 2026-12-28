@@ -1,6 +1,7 @@
 package com.example.myapplication.presentation.ui
 
 import com.example.myapplication.readProjectFile
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -46,12 +47,19 @@ class NonWearUiCompatSourceGuardTest {
     }
 
     @Test
-    fun terminalInputOverlaysApplyImePadding() {
+    fun terminalInputOverlaysUseImeAwareScaffold() {
         val terminal = readProjectFile("src/main/java/com/example/myapplication/presentation/ui/settings/TerminalSettingsScreen.kt")
-        val count = Regex("""\.imePadding\(\)""").findAll(terminal).count()
+        val scaffoldCount = Regex("""SettingsScreenScaffold\s*\(""").findAll(terminal).count()
+        assertEquals(
+            "TerminalSettingsScreen 主页面及 3 个输入覆盖页均须由 SettingsScreenScaffold 托管",
+            4,
+            scaffoldCount
+        )
+
+        val settingsLayout = readProjectFile("src/main/java/com/example/myapplication/presentation/ui/settings/SettingsLayout.kt")
         assertTrue(
-            "TerminalSettingsScreen 的 3 个输入浮层均须接入 imePadding()，实际 $count 处",
-            count >= 3
+            "SettingsScreenScaffold 根容器必须统一应用 imePadding()",
+            settingsLayout.contains("Box(Modifier.fillMaxSize().imePadding())")
         )
     }
 
@@ -70,6 +78,28 @@ class NonWearUiCompatSourceGuardTest {
         assertTrue(
             "SettingsHaptics 必须在调用 Composition 前检查 hasVibrator 与 areAllPrimitivesSupported",
             haptics.contains("hasVibrator()") && haptics.contains("areAllPrimitivesSupported(")
+        )
+    }
+
+    @Test
+    fun api30CanUsePrimitiveCompositionAndKeepsOneShotFallback() {
+        val haptics = readProjectFile("src/main/java/com/example/myapplication/presentation/ui/settings/SettingsHaptics.kt")
+        val primitiveSelection = haptics.substringAfter("val chosenPrimitive =")
+            .substringBefore("if (chosenPrimitive != null)")
+        assertTrue(
+            "API 30 可用系统 primitive 支持查询，且无支持时保留 one-shot fallback",
+            primitiveSelection.contains("Build.VERSION_CODES.R") && haptics.contains("createOneShot(")
+        )
+    }
+
+    @Test
+    fun api30CapabilitySnapshotQueriesPerPrimitiveSupport() {
+        assertTrue(
+            "API 30 能通过 areAllPrimitivesSupported 填充 capability snapshot",
+            readProjectFile("src/main/java/com/example/myapplication/presentation/ui/settings/PlatformCapabilities.kt")
+                .substringAfter("val hasPrimitives =")
+                .substringBefore("val hasMic =")
+                .contains("sdk >= Build.VERSION_CODES.R")
         )
     }
 

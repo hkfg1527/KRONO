@@ -4,12 +4,51 @@ import android.content.Context
 import android.util.Log
 import fi.iki.elonen.NanoHTTPD
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.FilterInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.util.Collections
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * 在途连接跟踪器。
+ *
+ * 先登记再提交，保证任务在提交回调中快速完成时，closed() 不会丢失移除操作。
+ * 该类保持与 NanoHTTPD 无关，便于用 JVM 单测覆盖连接生命周期竞态。
+ */
+internal class ConsoleConnectionTracker<T>(
+    private val submit: (T) -> Boolean,
+    private val close: (T) -> Unit,
+) {
+
+    private val open = Collections.synchronizedList(ArrayList<T>())
+
+    fun exec(value: T): Boolean {
+        open.add(value)
+        if (!submit(value)) {
+            open.remove(value)
+            runCatching { close(value) }
+            return false
+        }
+        return true
+    }
+
+    fun closed(value: T) {
+        open.remove(value)
+    }
+
+    fun size(): Int = synchronized(open) { open.size }
+
+    fun closeAll() {
+        val snapshot = synchronized(open) { open.toList().also { open.clear() } }
+        snapshot.forEach { value -> runCatching { close(value) } }
+    }
+}
 
 /**
  * 局域网控制台 HTTP 服务端。
@@ -33,6 +72,8 @@ class ConsoleServer(
 
     private var active: NanoHTTPD? = null
     private var pool: ThreadPoolExecutor? = null
+    private val activeSse = LinkedHashSet<InputStream>()
+    private var shuttingDown = false
 
     val isRunning: Boolean
         get() = port > 0
@@ -66,17 +107,25 @@ class ConsoleServer(
             runCatching { executor.shutdownNow() }
             return
         }
+        synchronized(activeSse) {
+            shuttingDown = false
+        }
         active = bound
         pool = executor
         port = chosen
     }
 
-    /** 停止服务：关闭监听套接字与线程池，端口释放后可以再次 [start]。 */
+    /** 停止服务：先关闭所有活跃 SSE 流避免阻塞停机，再关闭监听套接字与线程池。 */
     @Synchronized
     override fun stop() {
         val httpd = active
         active = null
         port = -1
+        val streamsToClose = synchronized(activeSse) {
+            shuttingDown = true
+            activeSse.toList().also { activeSse.clear() }
+        }
+        streamsToClose.forEach { stream -> runCatching { stream.close() } }
         // 顺序很重要：先关监听（不再收新请求），再优雅关池子，最后才打断。
         // 旧顺序是"先 shutdownNow 再关监听" —— 已经开始的 handler 会被直接打断，
         // clear-memory 或一次 40 键批量写会停在一半，prefs 里"半套已写、半套没写"。
@@ -99,7 +148,7 @@ class ConsoleServer(
         dispatch(session).toNanoResponse()
     } catch (failure: Throwable) {
         // 500 必须留痕：以前这里零日志，真缺陷在真机上完全没有证据（只有客户端拿到 internal）
-        Log.w(TAG, "serve 失败：" + (session.method?.name ?: "?") + " " + (session.uri ?: "?"), failure)
+        Log.w(TAG, "serve 失败：" + (session.method?.name ?: "?") + " " + safeRequestPath(session.uri), failure)
         errorResponse(500, "internal").toNanoResponse()
     }
 
@@ -133,75 +182,86 @@ class ConsoleServer(
         val declared = headers["content-length"]?.trim()?.toLongOrNull() ?: -1L
         val chunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
         val hasBody = method == "POST" || method == "PUT" || method == "PATCH"
-        if (declared > maxBodyBytes) {
-            tooLarge = true
-        } else if (hasBody && (chunked || declared < 0)) {
+        if (hasBody && (chunked || declared < 0)) {
             // 没有 Content-Length（或用了 chunked）：NanoHTTPD 会先把整段 body 物化成字符串再交给我们，
             // 64K 闸门根本来不及生效 —— 而且这一步发生在 token 校验之前，局域网里任何未鉴权主机
             // 都能让手表把任意大的 body 读进内存。这类请求直接拒掉，不做"先收再判"。
             return errorResponse(411, "length_required")
-        } else if (hasBody) {
-            val files = HashMap<String, String>()
-            val restoreHeaders = forceUtf8Charset(session)
-            try {
-                session.parseBody(files)
-            } catch (e: NanoHTTPD.ResponseException) {
-                if (e.status?.requestStatus != 413) return errorResponse(400, "bad_request")
-                tooLarge = true
-            } catch (_: IOException) {
-                return errorResponse(400, "bad_request")
-            } finally {
-                restoreHeaders()
-            }
-            // NanoHTTPD 的 postData 是**正文文本**（只有 PUT 才落临时文件并给路径，而上游
-            // parseBody 的 saveTmpFile 分支我们不接受）。曾经这里把正文当路径去 File(raw).isFile
-            // 读一遍再 delete —— 于是任何无令牌客户端只要 POST 一个真实路径，就能让服务端
-            // 把该文件读进内存并删除：未鉴权任意文件删除，且发生在鉴权之前。
-            val raw = files["postData"]
-            if (raw != null) {
-                val bytes = raw.toByteArray(StandardCharsets.UTF_8)
-                if (bytes.size > maxBodyBytes) {
-                    tooLarge = true
-                } else {
-                    bodyBytes = bytes.size
-                    body = raw
-                }
-            }
         }
 
         // 对端 IP 只用于失败限流分桶，不写进任何响应
         val client = runCatching { session.remoteIpAddress }.getOrNull().orEmpty()
-        return api.handle(ConsoleRequest(method, uri, query, headers, body, bodyBytes, tooLarge, client))
+        // 鉴权先于正文读取：未鉴权请求即使声明了合法的 2 MiB Content-Length 也不读流、不分配正文缓冲。
+        val preflight = ConsoleRequest(method, uri, query, headers, body = null, bodyBytes = 0, bodyTooLarge = false, client = client)
+        api.authorizeApi(preflight)?.let { return it }
+
+        val normalizedPath = uri.trim().substringBefore('?').trimEnd('/').ifEmpty { "/" }
+        val isApiPath = normalizedPath == "/api" || normalizedPath.startsWith("/api/")
+        if (declared > maxBodyBytes) {
+            tooLarge = true
+        } else if (hasBody && isApiPath && declared > 0L) {
+            val input = session.inputStream ?: return errorResponse(400, "bad_request")
+            val readResult = try {
+                readBoundedBody(input, declared, maxBodyBytes)
+            } catch (_: IOException) {
+                return errorResponse(400, "bad_request")
+            } ?: return errorResponse(400, "bad_request")
+            body = readResult.body
+            bodyBytes = readResult.bodyBytes
+        }
+
+        val response = api.handle(ConsoleRequest(method, uri, query, headers, body, bodyBytes, tooLarge, client))
+        return if (response.isStream) registerSse(response) else response
     }
 
-    /**
-     * NanoHTTPD 按 Content-Type 里的 charset 解 body，缺省 US-ASCII —— 中文会被换成 U+FFFD 再落库，不可逆。
-     * 提交前补 charset=utf-8，解析完立刻还原，避免下游读到的请求头被改动。
-     */
-    private fun forceUtf8Charset(session: NanoHTTPD.IHTTPSession): () -> Unit {
-        val headers = runCatching { session.headers }.getOrNull() ?: return {}
-        val original = headers["content-type"] ?: return {}
-        val patched = ConsoleCharset.withUtf8(original) ?: return {}
-        if (patched == original) return {}
-        val mutable = headers as? MutableMap<String, String> ?: return {}
-        return try {
-            mutable["content-type"] = patched
-            { mutable["content-type"] = original }
-        } catch (_: RuntimeException) {
-            {}
+    private fun registerSse(response: ConsoleResponse): ConsoleResponse {
+        val rawStream = response.stream ?: return errorResponse(500, "internal")
+        val tracked = object : FilterInputStream(rawStream) {
+            private val closed = AtomicBoolean(false)
+            override fun close() {
+                if (!closed.compareAndSet(false, true)) return
+                synchronized(activeSse) { activeSse.remove(this) }
+                try {
+                    super.close()
+                } finally {
+                    response.closeHook?.let { runCatching { it() } }
+                }
+            }
         }
+        val accepted = synchronized(activeSse) {
+            if (shuttingDown || activeSse.size >= MAX_SSE_CLIENTS) {
+                false
+            } else {
+                activeSse.add(tracked)
+                true
+            }
+        }
+        if (!accepted) {
+            runCatching { rawStream.close() }
+            response.closeHook?.let { runCatching { it() } }
+            return errorResponse(429, "too_many_streams")
+        }
+        return ConsoleResponse.stream(response.status, response.contentType, tracked)
     }
 
     private fun errorResponse(status: Int, error: String): ConsoleResponse =
         ConsoleResponse.json(status, ConsoleJson.write(linkedMapOf<String, Any?>("ok" to false, "error" to error)))
 
     private fun ConsoleResponse.toNanoResponse(): NanoHTTPD.Response {
-        val response = NanoHTTPD.newFixedLengthResponse(
-            Statuses.of(status),
-            contentType,
-            ByteArrayInputStream(body),
-            body.size.toLong(),
-        )
+        val streamPayload = stream
+        val response = if (streamPayload != null) {
+            NanoHTTPD.newChunkedResponse(Statuses.of(status), contentType, streamPayload).apply {
+                setGzipEncoding(false)
+                addHeader("X-Accel-Buffering", "no")
+            }
+        } else {
+            NanoHTTPD.newFixedLengthResponse(
+                Statuses.of(status),
+                contentType,
+                ByteArrayInputStream(body),
+                body.size.toLong(),
+            )
+        }
         response.addHeader("Cache-Control", "no-store")
         // 一问一答就关连接：NanoHTTPD 把「一个 keep-alive 连接」当成一个 worker 占着，
         // 而浏览器会保留空闲连接；服务端读超时关掉它、客户端还不知道的那一瞬间发的请求会石沉大海
@@ -211,9 +271,9 @@ class ConsoleServer(
         return response
     }
 
-    /** 请求执行池；可见是为了让单测断言队列上界，而不是把容量当成实现细节。 */
+    /** 请求执行池；corePoolSize 须等于 MAX_WORKERS 并开启空闲回收，否则队列未满时只会保留 1 条工作线程，SSE/并发 POST 会被队头堵死。 */
     fun newRequestPool(): ThreadPoolExecutor = ThreadPoolExecutor(
-        0,
+        MAX_WORKERS,
         MAX_WORKERS,
         30L,
         TimeUnit.SECONDS,
@@ -227,24 +287,22 @@ class ConsoleServer(
     /** 把 NanoHTTPD 的请求执行托管到自有线程池，并跟踪在途连接以便 stop() 一并关闭。 */
     private inner class PooledRunner(private val executor: ThreadPoolExecutor) : NanoHTTPD.AsyncRunner {
 
-        private val open = Collections.synchronizedList(ArrayList<NanoHTTPD.ClientHandler>())
+        private val tracker = ConsoleConnectionTracker<NanoHTTPD.ClientHandler>(
+            submit = { submitRequest(executor, it) },
+            close = { it.close() },
+        )
 
         override fun exec(code: NanoHTTPD.ClientHandler) {
             // 队列满时丢弃这条连接：RejectedExecutionException 逃出 exec 会连带打死整个 accept 循环
-            if (!submitRequest(executor, code)) {
-                runCatching { code.close() }
-                return
-            }
-            open.add(code)
+            tracker.exec(code)
         }
 
         override fun closed(code: NanoHTTPD.ClientHandler) {
-            open.remove(code)
+            tracker.closed(code)
         }
 
         override fun closeAll() {
-            val snapshot = synchronized(open) { open.toList().also { open.clear() } }
-            snapshot.forEach { handler -> runCatching { handler.close() } }
+            tracker.closeAll()
         }
     }
 
@@ -269,10 +327,15 @@ class ConsoleServer(
             200 -> "OK"
             400 -> "Bad Request"
             401 -> "Unauthorized"
+            403 -> "Forbidden"
             404 -> "Not Found"
             405 -> "Method Not Allowed"
+            409 -> "Conflict"
+            411 -> "Length Required"
             413 -> "Payload Too Large"
+            429 -> "Too Many Requests"
             500 -> "Internal Server Error"
+            503 -> "Service Unavailable"
             else -> "Status"
         }
     }
@@ -304,6 +367,33 @@ class ConsoleServer(
         /** 排队上界：32 个在跑 + 64 个排队，再多也只能证明有人在刷，不该进内存。 */
         const val QUEUE_CAPACITY = 64
 
+        /** SSE 实时流最大并发连接数，避免长连接耗尽 worker 线程池。 */
+        const val MAX_SSE_CLIENTS = 4
+
+        private const val BODY_READ_CHUNK_BYTES = 8 * 1024
+
+        internal data class BodyReadResult(val body: String?, val bodyBytes: Int)
+
+        /** 按声明长度直接从流分块读入 UTF-8 正文，避免 NanoHTTPD 落盘/mmap 及解码后再转 byte[] 的双份副本。 */
+        internal fun readBoundedBody(input: InputStream, declaredBytes: Long, maxBodyBytes: Int): BodyReadResult? {
+            if (declaredBytes <= 0L) return BodyReadResult(null, 0)
+            if (declaredBytes > maxBodyBytes.toLong()) return null
+            val target = declaredBytes.toInt()
+            val initial = minOf(target, BODY_READ_CHUNK_BYTES)
+            val out = ByteArrayOutputStream(initial)
+            val chunk = ByteArray(initial)
+            var total = 0
+            while (total < target) {
+                val toRead = minOf(chunk.size, target - total)
+                val read = input.read(chunk, 0, toRead)
+                if (read <= 0) return null
+                total += read
+                if (total > maxBodyBytes) return null
+                out.write(chunk, 0, read)
+            }
+            return BodyReadResult(out.toString(StandardCharsets.UTF_8.name()), total)
+        }
+
         /** 对 /api/chat/draft-image 放开至 2MB，其它路由保持 64KB 闸门。 */
         internal fun maxBodyBytesFor(path: String): Int {
             val normalized = path.trim().substringBefore('?').trimEnd('/').ifEmpty { "/" }
@@ -313,6 +403,10 @@ class ConsoleServer(
                 ConsoleApi.MAX_BODY_BYTES
             }
         }
+
+        /** 仅保留请求路径，避免异常日志意外记录查询参数中的访问码或其他敏感值。 */
+        internal fun safeRequestPath(uri: String?): String =
+            uri?.substringBefore('?')?.takeIf { it.isNotBlank() } ?: "/"
 
         @Volatile
         private var singleton: ConsoleServer? = null

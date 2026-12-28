@@ -6,8 +6,8 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Read-only token: no repository Secrets are required, the release keystore never
-# reaches CI (the release build type falls back to debug signing without it).
+# Read-only token. CI creates a disposable release key solely to verify the
+# release-signing gate. It never uses or publishes the maintainer's release key.
 permissions:
   contents: read
 
@@ -27,6 +27,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -54,15 +59,109 @@ jobs:
           }
           install "platforms;android-37" "platforms;android-37.0" "platforms;android-36"
           install "build-tools;37.0.0" "build-tools;36.0.0"
+          # Keep verification on the same apksigner output format as local releases.
+          install "build-tools;36.0.0"
 
       # git stores gradlew without the executable bit
       - name: Make gradlew executable
         run: chmod +x gradlew
 
+      - name: Console JavaScript tests
+        run: node --test wear/src/test/js/*.test.mjs
+
+      # Contract test. A release package must fail clearly when no signing
+      # credentials are present. This guards against silently shipping a
+      # debug-signed artifact from a clean checkout.
+      - name: Verify release signing is required
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f keystore.properties ]; then
+            echo "Unexpected keystore.properties in clean CI checkout" >&2
+            exit 1
+          fi
+          output="$RUNNER_TEMP/release-signing-missing.log"
+          if ./gradlew :wear:assembleRelease --console=plain >"$output" 2>&1; then
+            cat "$output"
+            echo "Release build unexpectedly succeeded without signing credentials" >&2
+            exit 1
+          fi
+          cat "$output"
+          if ! grep -Fq "Release signing is required for release builds." "$output"; then
+            echo "Release build failed for a reason other than the signing gate" >&2
+            exit 1
+          fi
+
+      # Exercise the accepted path with a short-lived CI-only key, then verify
+      # that the APK signature matches that generated certificate exactly.
+      - name: Verify release APK with temporary CI signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          keystore="$RUNNER_TEMP/krono-ci-release.jks"
+          properties="keystore.properties"
+          store_password='krono-ci-test-only'
+          key_alias='krono-ci-test'
+          trap 'rm -f "$properties" "$keystore"' EXIT
+
+          keytool -genkeypair -noprompt \
+            -keystore "$keystore" \
+            -storepass "$store_password" \
+            -keypass "$store_password" \
+            -alias "$key_alias" \
+            -keyalg RSA -keysize 2048 -validity 2 \
+            -dname 'CN=KRONO CI Temporary Release Key'
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$keystore" "$store_password" "$key_alias" "$store_password" > "$properties"
+
+          ./gradlew :wear:assembleRelease --console=plain
+          apk='wear/build/outputs/apk/release/wear-release.apk'
+          if [ ! -f "$apk" ]; then
+            echo "Release APK was not produced at the expected path" >&2
+            exit 1
+          fi
+
+          android_home="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          apksigner="$android_home/build-tools/36.0.0/apksigner"
+          if [ ! -x "$apksigner" ]; then
+            echo "Could not find apksigner in the installed Android build tools" >&2
+            exit 1
+          fi
+
+          expected="$(keytool -list -v -keystore "$keystore" -storepass "$store_password" -alias "$key_alias" | awk '/^[[:space:]]*SHA256:/ {gsub(/[^0-9A-Fa-f]/,"",$2); print tolower($2); exit}')"
+          actual="$("$apksigner" verify --print-certs "$apk" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {gsub(/[^0-9A-Fa-f]/,"",$2); print tolower($2); exit}')"
+          if [ -z "$expected" ] || [ -z "$actual" ] || [ "$actual" != "$expected" ]; then
+            echo "Release APK signer does not match the temporary CI certificate (expected=${expected:-empty} actual=${actual:-empty})" >&2
+            exit 1
+          fi
+          echo "Release APK signature verified against the temporary CI certificate"
+
+          # Release compilation uses the same disposable signing scope as the
+          # APK check; never run it after the trap removes these credentials.
+          if [[ "${GITHUB_REF:-}" == "refs/heads/compat/android-11" || "${GITHUB_BASE_REF:-}" == "compat/android-11" ]]; then
+            ./gradlew :wear:compileReleaseKotlin -PcompatMinSdk=30 --console=plain
+          fi
+
       # Robolectric 的 android-all 由 Gradle 配置算：本地目录不存在时自动走在线下载（CI 就是这种情况）。
       - name: Unit tests
         run: ./gradlew :wear:testDebugUnitTest --console=plain
 
-      - name: Android 11 compatibility tests and release compilation
+      - name: Android 11 compatibility tests
         if: github.ref == 'refs/heads/compat/android-11' || github.base_ref == 'compat/android-11'
-        run: ./gradlew :wear:testDebugUnitTest :wear:compileReleaseKotlin -PcompatMinSdk=30 --console=plain
+        run: ./gradlew :wear:testDebugUnitTest -PcompatMinSdk=30 --console=plain
+
+  console-bridge-windows:
+    name: Console bridge tests (Windows)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run PowerShell and Python bridge tests
+        env:
+          PYTHON: python.exe
+        run: node --test wear/src/test/js/consoleBridgeProcess.test.mjs

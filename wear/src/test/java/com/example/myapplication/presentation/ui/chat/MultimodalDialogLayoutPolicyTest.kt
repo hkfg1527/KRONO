@@ -1,5 +1,6 @@
 package com.example.myapplication.presentation.ui.chat
 
+import com.example.myapplication.presentation.ui.theme.Wear
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -133,10 +134,9 @@ class MultimodalDialogLayoutPolicyTest {
     }
 
     @Test
-    fun normalCardPaddingMatchesActualSpaceMdSoSecondaryRowIsNeverClipped() {
+    fun normalCardPaddingMatchesActualSpaceSmSoSecondaryRowIsNeverClipped() {
         // 实机 OPPO OWW251（233dp 圆屏）卡片高 = 233 * 0.8 = 186.4dp（常规档）。
-        // 实际外层垂直内边距 = Wear.Space.Md (12dp) * 2 = 24dp，行距 = Wear.Space.Xs (4dp) * 2 = 8dp，
-        // 若策略少算了 8dp 内边距，输入框会多占 8dp，直接把「选图」按钮底边裁掉。
+        // 当前外层用 Wear.Space.Sm；策略必须与两侧内边距、两道行距及操作行高度保持一致。
         val cardHeight233 = 233f * 0.8f
         val spec = MultimodalDialogLayoutPolicy.compute(
             availableCardHeightDp = cardHeight233,
@@ -144,7 +144,8 @@ class MultimodalDialogLayoutPolicyTest {
             hasSecondaryRow = true,
             imeVisible = false,
         )
-        val realNonInputDp = 24f + 8f + spec.actionButtonHeightDp * 2f
+        val realNonInputDp =
+            Wear.Space.Sm.value * 2f + Wear.Space.Xs.value * 2f + spec.actionButtonHeightDp * 2f
         assertTrue(
             "常规档 nonInput(${spec.totalRequiredNonInputDp}dp) 不得低于实际占用(${realNonInputDp}dp)",
             spec.totalRequiredNonInputDp + 0.01f >= realNonInputDp

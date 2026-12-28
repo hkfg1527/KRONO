@@ -90,14 +90,24 @@ class SecurityGuardrailTest {
     fun testNoviceMode_requiresApprovalForAllTools_withCooldownForRisky() {
         // 小白模式 (默认)：所有操作必须审批，中高风险操作必须带 3 秒倒计时锁
         val riskyResult = guardrail.assessTool(
-            toolName = "adjust_matrix_density",
-            argsJson = "{\"spacingDp\": 12}",
+            toolName = "set_system_power_mode",
+            argsJson = "{\"ultraSaving\": true}",
             mode = SecurityMode.NOVICE
         )
         assertFalse(riskyResult.isHardBlocked)
         assertTrue(riskyResult.isHighRisk)
         assertEquals(3, riskyResult.requireCooldownSeconds)
-        assertTrue("必须提供大白话解释", riskyResult.riskSummary.isNotBlank())
+        assertTrue("省电操作说明必须限定为应用偏好", riskyResult.riskSummary.contains("应用省电偏好"))
+
+        val densityResult = guardrail.assessTool(
+            toolName = "adjust_matrix_density",
+            argsJson = "{\"spacingDp\": 12}",
+            mode = SecurityMode.NOVICE
+        )
+        assertFalse(densityResult.isHardBlocked)
+        assertTrue(densityResult.isHighRisk)
+        assertEquals(3, densityResult.requireCooldownSeconds)
+        assertTrue("点阵操作说明必须限定为应用内布局", densityResult.riskSummary.contains("应用内"))
 
         // 哪怕是无害的查电量，小白模式也需要确认，但无 3 秒冷却
         val safeResult = guardrail.assessTool(
@@ -119,22 +129,43 @@ class SecurityGuardrailTest {
         )
         assertFalse("只读搜索直接放行", safeResult.isHighRisk)
 
-        // 涉及系统外观控制的工具触发审批
+        // 涉及系统控制的工具触发审批
         val riskyResult = guardrail.assessTool(
-            toolName = "adjust_matrix_density",
-            argsJson = "{\"spacingDp\": 12}",
+            toolName = "set_system_power_mode",
+            argsJson = "{\"ultraSaving\": true}",
             mode = SecurityMode.STANDARD
         )
-        assertTrue("点阵间距调节需审批", riskyResult.isHighRisk)
-        assertTrue(riskyResult.riskSummary.contains("点阵"))
+        assertTrue("系统省电调节需审批", riskyResult.isHighRisk)
+        assertTrue(riskyResult.riskSummary.contains("应用省电偏好"))
+
+        val densityResult = guardrail.assessTool(
+            toolName = "adjust_matrix_density",
+            argsJson = "{\"spacingDp\": 20}",
+            mode = SecurityMode.STANDARD
+        )
+        assertTrue("应用点阵间距调整需审批", densityResult.isHighRisk)
+        assertTrue(densityResult.riskSummary.contains("应用内的背景点阵间距"))
+    }
+
+    @Test
+    fun removeToolIsClassifiedAsSystemControlInStandardMode() {
+        val result = guardrail.assessTool(
+            toolName = "remove_tool",
+            argsJson = "{}",
+            mode = SecurityMode.STANDARD
+        )
+
+        assertFalse(result.isHardBlocked)
+        assertTrue("删除自定义工具会改变可执行能力，必须进入审批", result.isHighRisk)
+        assertTrue(result.riskSummary.isNotBlank())
     }
 
     @Test
     fun testExpertMode_allowsAllExceptHardBlacklist() {
         // 大佬模式：除硬黑名单外全部放行
         val result = guardrail.assessTool(
-            toolName = "adjust_matrix_density",
-            argsJson = "{\"spacingDp\": 12}",
+            toolName = "set_system_power_mode",
+            argsJson = "{\"ultraSaving\": true}",
             mode = SecurityMode.EXPERT
         )
         assertFalse("大佬模式无需审批", result.isHighRisk)

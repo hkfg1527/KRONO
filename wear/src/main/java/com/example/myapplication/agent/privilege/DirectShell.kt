@@ -3,7 +3,7 @@ package com.example.myapplication.agent.privilege
 import com.example.myapplication.agent.ShellPolicy
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 
 /**
  * 本进程权限的兜底后端：未 root、未安装 Shizuku 时唯一可用的一条路。
@@ -15,7 +15,7 @@ class DirectShell(
     private val exec: (List<String>, Long) -> ShellResult = ProcessExec::exec,
 ) : PrivilegedShell {
 
-    override suspend fun run(command: String, timeoutMs: Long): ShellResult = withContext(Dispatchers.IO) {
+    override suspend fun run(command: String, timeoutMs: Long): ShellResult = runInterruptible(Dispatchers.IO) {
         exec(listOf("sh", "-c", command), timeoutMs)
     }
 

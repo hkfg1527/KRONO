@@ -14,8 +14,12 @@ import kotlinx.coroutines.sync.withLock
 
 data class McpRegisteredTool(
     val localName: String,
-    val remote: McpRemoteTool
-)
+    val remote: McpRemoteTool,
+    val endpointUrl: String = "",
+    val snapshotGeneration: Long = 0L
+) {
+    internal fun disabledBy(names: Set<String>) = localName in names || remote.name in names
+}
 
 data class McpSnapshot(
     val endpoint: McpEndpoint? = null,
@@ -23,7 +27,8 @@ data class McpSnapshot(
     val fetchedAtMs: Long = 0L,
     val serverName: String = "",
     val protocolVersion: String = "",
-    val lastError: String? = null
+    val lastError: String? = null,
+    val generation: Long = 0L
 )
 
 data class McpRefreshReport(
@@ -70,11 +75,14 @@ class McpToolBinding(
      * catch 分支（正是它曾经清空整份清单），没有接缝就一条用例也写不出来。
      */
     private val callToolOverride: (suspend (McpClient, String, McpJson.Obj) -> McpCallResult)? = null,
-    private val maxToolPagesSource: (() -> Int)? = null
+    private val maxToolPagesSource: (() -> Int)? = null,
+    private val disabledToolsSource: () -> Set<String> = { emptySet() }
 ) : Closeable {
 
     @Volatile
     private var snapshotValue = McpSnapshot()
+
+    private val snapshotGeneration = java.util.concurrent.atomic.AtomicLong(0L)
 
     @Volatile
     private var retryAtMs = 0L
@@ -96,26 +104,31 @@ class McpToolBinding(
 
     fun snapshot(): McpSnapshot = snapshotValue
 
+    internal fun isDisabled(localName: String, names: Set<String>): Boolean =
+        localName in names || (names.isNotEmpty() && snapshotValue.tools.any {
+            it.localName == localName && it.disabledBy(names)
+        })
+
     /** 工具清单读取口：只读缓存，需要时丢一次后台刷新，绝不在这里阻塞。 */
-    fun toolDefinitions(reserved: Set<String>): List<ToolDefinition> {
+    fun toolDefinitions(reserved: Set<String>, refreshWhenStale: Boolean = true): List<ToolDefinition> {
         if (!enabledSource()) return emptyList()
-        ensureFresh()
+        if (refreshWhenStale) ensureFresh()
         val snapshot = snapshotValue
+        val currentEndpoint = (McpEndpointPolicy.parse(endpointSource()) as? McpEndpointVerdict.Accept)?.endpoint
+        if (currentEndpoint == null || snapshot.endpoint?.url != currentEndpoint.url) return emptyList()
         if (snapshot.tools.isEmpty()) return emptyList()
         val host = snapshot.endpoint?.authority ?: ""
         return snapshot.tools
             .filter { tool -> tool.localName !in reserved }
+            .filter { tool -> tool.endpointUrl.isEmpty() || tool.endpointUrl == currentEndpoint.url }
             .map { tool -> tool.toDefinition(host) }
     }
 
-    /** 后台刷新：过期 + 开关打开 + 不在失败冷却期 + 没有并发的刷新，四个条件同时满足才发起。 */
+    /** 后台刷新：过期（或端点已切换） + 开关打开 + 不在失败冷却期 + 没有并发的刷新，四个条件同时满足才发起。 */
     fun ensureFresh() {
         if (!enabledSource()) return
         if (!wifiAllowedSource()) return
         if (now() < retryAtMs) return
-        val snapshot = snapshotValue
-        val fresh = snapshot.fetchedAtMs > 0L && now() - snapshot.fetchedAtMs < staleAfterMs
-        if (fresh) return
         val endpoint = when (val verdict = McpEndpointPolicy.parse(endpointSource())) {
             is McpEndpointVerdict.Accept -> verdict.endpoint
             is McpEndpointVerdict.Reject -> {
@@ -123,6 +136,10 @@ class McpToolBinding(
                 return
             }
         }
+        val snapshot = snapshotValue
+        val sameEndpoint = snapshot.endpoint?.url == endpoint.url
+        val fresh = sameEndpoint && snapshot.fetchedAtMs > 0L && now() - snapshot.fetchedAtMs < staleAfterMs
+        if (fresh) return
         scope.launch {
             if (!refreshLock.tryLock()) return@launch
             try {
@@ -175,14 +192,27 @@ class McpToolBinding(
             is McpEndpointVerdict.Accept -> verdict.endpoint
             is McpEndpointVerdict.Reject -> return failure(callId, localName, "mcp_invalid_endpoint", verdict.reason)
         }
-        val known = snapshotValue.tools.firstOrNull { tool -> tool.localName == localName }
-        if (known != null) return execute(callId, localName, argumentsJson, known, endpoint)
+        val snapshot = snapshotValue
+        val known = snapshot.tools.firstOrNull { tool -> tool.localName == localName }
+        if (known != null) {
+            val pinnedEndpoint = known.endpointUrl.ifEmpty { snapshot.endpoint?.url.orEmpty() }
+            if (pinnedEndpoint.isNotEmpty() && pinnedEndpoint != endpoint.url) {
+                return failure(
+                    callId,
+                    localName,
+                    "mcp_endpoint_mismatch",
+                    "MCP 服务端点已变更（工具 schema 来自 $pinnedEndpoint，当前端点为 ${endpoint.url}），请刷新工具清单后再调用"
+                )
+            }
+            return execute(callId, localName, argumentsJson, known, endpoint)
+        }
 
         val report = refresh()
         if (!report.isOk) {
             return failure(callId, localName, "mcp_" + report.errorKind, "MCP 远端工具暂不可用：" + report.error)
         }
-        val discovered = snapshotValue.tools.firstOrNull { tool -> tool.localName == localName }
+        val refreshed = snapshotValue
+        val discovered = refreshed.tools.firstOrNull { tool -> tool.localName == localName }
             ?: return failure(
                 callId,
                 localName,
@@ -201,14 +231,16 @@ class McpToolBinding(
         return try {
             val client = sessionFor(endpoint)
             val info = client.ensureInitialized()
-            val registered = registered(client.listTools())
+            val generation = snapshotGeneration.incrementAndGet()
+            val registered = registered(client.listTools(), endpoint.url, generation)
             snapshotValue = McpSnapshot(
                 endpoint = endpoint,
                 tools = registered,
                 fetchedAtMs = now(),
                 serverName = info.name,
                 protocolVersion = info.protocolVersion,
-                lastError = null
+                lastError = null,
+                generation = generation
             )
             retryAtMs = 0L
             McpRefreshReport(
@@ -226,7 +258,7 @@ class McpToolBinding(
             val kind = (error as? McpTransportException)?.kind ?: "unexpected"
             val detail = error.message ?: error.javaClass.simpleName
             // 远端不可用时清空清单：已经连不上的工具不该继续出现在模型能看到的定义里
-            snapshotValue = snapshotValue.copy(tools = emptyList(), fetchedAtMs = 0L, lastError = detail)
+            snapshotValue = snapshotValue.copy(endpoint = endpoint, tools = emptyList(), fetchedAtMs = 0L, lastError = detail)
             retryAtMs = now() + failureBackoffMs
             dropSession()
             McpRefreshReport("failed", endpoint.url, emptyList(), "", "", kind, detail)
@@ -240,6 +272,14 @@ class McpToolBinding(
         entry: McpRegisteredTool,
         endpoint: McpEndpoint
     ): ToolResult {
+        if (entry.endpointUrl.isNotEmpty() && entry.endpointUrl != endpoint.url) {
+            return failure(
+                callId,
+                localName,
+                "mcp_endpoint_mismatch",
+                "MCP 服务端点已变更（工具 schema 来自 ${entry.endpointUrl}，当前端点为 ${endpoint.url}），请刷新工具清单后再调用"
+            )
+        }
         val arguments = when (val parsed = runCatching { McpJson.parse(argumentsJson) }.getOrNull()) {
             null -> McpJson.Obj(emptyMap())
             is McpJson.Obj -> parsed
@@ -253,6 +293,10 @@ class McpToolBinding(
         val started = now()
         return try {
             val session = sessionFor(endpoint)
+            // 冷启动发现工具后才能核对远端原名。审批、发现期间撤销权限也必须生效。
+            if (entry.disabledBy(disabledToolsSource())) {
+                return failure(callId, localName, "tool_denied", "该 MCP 工具已禁用").copy(isError = true)
+            }
             val outcome = callToolOverride?.invoke(session, entry.remote.name, arguments)
                 ?: session.callTool(entry.remote.name, arguments)
             ToolResult(
@@ -320,14 +364,18 @@ class McpToolBinding(
         )
     }
 
-    private fun registered(remoteTools: List<McpRemoteTool>): List<McpRegisteredTool> {
+    private fun registered(
+        remoteTools: List<McpRemoteTool>,
+        endpointUrl: String,
+        generation: Long
+    ): List<McpRegisteredTool> {
         val taken = linkedSetOf<String>()
         val out = mutableListOf<McpRegisteredTool>()
         for (tool in remoteTools) {
             if (tool.name.isBlank()) continue
             val local = McpToolNaming.localName(tool.name, taken)
             taken.add(local)
-            out.add(McpRegisteredTool(local, tool))
+            out.add(McpRegisteredTool(local, tool, endpointUrl = endpointUrl, snapshotGeneration = generation))
         }
         return out
     }

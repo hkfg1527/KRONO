@@ -30,6 +30,8 @@ internal object ProcessExec {
     }
 
     fun collect(process: Process, timeoutMs: Long): ShellResult {
+        // These commands have no input channel. Deliver EOF before waiting for exit.
+        runCatching { process.outputStream.close() }
         val stdout = StringBuilder()
         val stderr = StringBuilder()
         val outReader = drain(process.inputStream, stdout)

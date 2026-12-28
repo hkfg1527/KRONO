@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +39,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
@@ -52,13 +54,16 @@ import com.example.myapplication.R
 import com.example.myapplication.agent.contract.RiskAssessment
 import com.example.myapplication.agent.contract.RiskLevel
 import com.example.myapplication.presentation.ApprovalTone
+import com.example.myapplication.presentation.ui.ApprovalAllowDotColor
 import com.example.myapplication.presentation.ui.ApprovalBlockHeight
+import com.example.myapplication.presentation.ui.ApprovalRejectDotColor
 import com.example.myapplication.presentation.ui.ApprovalTextRes
 import com.example.myapplication.presentation.ui.metrics.ScreenMetrics
 import com.example.myapplication.presentation.ui.metrics.rememberScreenMetrics
 import com.example.myapplication.presentation.ui.ToolVisualMeta
 import com.example.myapplication.presentation.ui.theme.Wear
 import com.example.myapplication.presentation.ui.theme.WearTypography
+import androidx.wear.compose.material3.MaterialTheme
 import kotlin.math.sqrt
 import kotlinx.coroutines.delay
 
@@ -503,20 +508,22 @@ internal fun ApprovalFloatingLayer(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(
-                                    top = ApprovalBandMetrics.HEADER_TOP_PAD_DP.dp,
-                                    bottom = if (layoutPlan.showsRiskBars) ApprovalTextBlockGap else Wear.Space.Xs
+                                    top = if (layoutPlan.showsRiskBars) ApprovalBandMetrics.HEADER_TOP_PAD_DP.dp else 4.dp,
+                                    bottom = if (layoutPlan.showsRiskBars) ApprovalTextBlockGap else 2.dp
                                 ),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(
-                                if (layoutPlan.showsRiskBars) Wear.Space.Sm else 3.dp
+                                if (layoutPlan.showsRiskBars) Wear.Space.Sm else 1.dp
                             )
                         ) {
-                            BasicText(
-                                text = stringResource(ApprovalTextRes.headlineResOf(level)),
-                                style = Wear.TextTitle.copy(color = accent),
-                                maxLines = 1
-                            )
+                            val unlitBarColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                            val legendTextStyle = WearTypography.bodyExtraSmall.copy(color = Wear.Palette.TextSecondary)
                             if (layoutPlan.showsRiskBars) {
+                                BasicText(
+                                    text = stringResource(ApprovalTextRes.headlineResOf(level)),
+                                    style = Wear.TextTitle.copy(color = accent),
+                                    maxLines = 1
+                                )
                                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                     repeat(3) { index ->
                                         Box(
@@ -525,24 +532,35 @@ internal fun ApprovalFloatingLayer(
                                                 .clip(RoundedCornerShape(Wear.Space.Xs))
                                                 .background(
                                                     if (index < riskBarsLit(level)) accent
-                                                    else Wear.Palette.Border.copy(alpha = 0.45f)
+                                                    else unlitBarColor
                                                 )
                                         )
                                     }
                                 }
+                                ApprovalLegendDotPair(textStyle = legendTextStyle)
                             } else {
-                                // 紧凑档（192dp）在原 42dp 头高内嵌 3 段微晶风险刻度点，不挤占命令行高度
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    repeat(3) { index ->
-                                        Box(
-                                            modifier = Modifier
-                                                .size(18.dp, 3.dp)
-                                                .clip(RoundedCornerShape(Wear.Radius.Pill))
-                                                .background(
-                                                    if (index < riskBarsLit(level)) accent
-                                                    else Wear.Palette.Border.copy(alpha = 0.45f)
-                                                )
-                                        )
+                                // 紧凑档（192dp）：标题与 3 段微晶风险刻度同行，绿/红图例紧贴其下，头高 <= 39dp 保住内容带可读高度
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    BasicText(
+                                        text = stringResource(ApprovalTextRes.headlineResOf(level)),
+                                        style = Wear.TextTitle.copy(color = accent),
+                                        maxLines = 1
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        repeat(3) { index ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp, 3.dp)
+                                                    .clip(RoundedCornerShape(Wear.Radius.Pill))
+                                                    .background(
+                                                        if (index < riskBarsLit(level)) accent
+                                                        else unlitBarColor
+                                                    )
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -642,15 +660,14 @@ internal fun ApprovalFloatingLayer(
                         verticalArrangement = Arrangement.spacedBy(ApprovalTextBlockGap),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        val blockThreeLabelRes = if (commandText.isNotBlank()) {
-                            R.string.wearchat_approval_label_command
-                        } else {
-                            R.string.wearchat_approval_label_change
-                        }
-                        val blockThreeText = if (commandText.isNotBlank()) commandText else whatItDoes
-
                         if (commandInSlot) {
-                            // 紧凑档有独立命令槽时：最坏情况优先置顶（scroll=0，不被顶缘遮罩压暗），调用工具紧随其后可滚查看
+                            // 紧凑档有独立命令槽时：最坏情况优先置顶（scroll=0，不被顶缘遮罩压暗），
+                            // 改动说明、调用工具与绿红语义图例紧随其后，保证全部审批信息均完整可滚可读。
+                            FloatingApprovalText(slot = 1, visible = visible) {
+                                ApprovalLegendDotPair(
+                                    textStyle = WearTypography.bodyExtraSmall.copy(color = Wear.Palette.TextSecondary),
+                                )
+                            }
                             if (worstCase.isNotBlank()) {
                                 FloatingApprovalText(slot = 2, visible = visible) {
                                     BasicText(
@@ -664,7 +681,20 @@ internal fun ApprovalFloatingLayer(
                                     )
                                 }
                             }
-                            FloatingApprovalText(slot = 3, visible = visible) {
+                            if (whatItDoes.isNotBlank()) {
+                                FloatingApprovalText(slot = 3, visible = visible) {
+                                    BasicText(
+                                        text = approvalParagraph(
+                                            stringResource(R.string.wearchat_approval_label_change),
+                                            whatItDoes,
+                                            centeredBody,
+                                            Wear.TextCaption
+                                        ),
+                                        style = centeredBody
+                                    )
+                                }
+                            }
+                            FloatingApprovalText(slot = 4, visible = visible) {
                                 BasicText(
                                     text = approvalParagraph(
                                         stringResource(R.string.wearchat_approval_label_call),
@@ -687,12 +717,25 @@ internal fun ApprovalFloatingLayer(
                                     style = centeredBody
                                 )
                             }
-                            if (blockThreeText.isNotBlank()) {
+                            if (commandText.isNotBlank()) {
                                 FloatingApprovalText(slot = 2, visible = visible) {
                                     BasicText(
                                         text = approvalParagraph(
-                                            stringResource(blockThreeLabelRes),
-                                            blockThreeText,
+                                            stringResource(R.string.wearchat_approval_label_command),
+                                            commandText,
+                                            commandStyle,
+                                            Wear.TextCaption
+                                        ),
+                                        style = commandStyle
+                                    )
+                                }
+                            }
+                            if (whatItDoes.isNotBlank()) {
+                                FloatingApprovalText(slot = 3, visible = visible) {
+                                    BasicText(
+                                        text = approvalParagraph(
+                                            stringResource(R.string.wearchat_approval_label_change),
+                                            whatItDoes,
                                             centeredBody,
                                             Wear.TextCaption
                                         ),
@@ -701,7 +744,7 @@ internal fun ApprovalFloatingLayer(
                                 }
                             }
                             if (worstCase.isNotBlank()) {
-                                FloatingApprovalText(slot = 3, visible = visible) {
+                                FloatingApprovalText(slot = 4, visible = visible) {
                                     BasicText(
                                         text = approvalParagraph(
                                             stringResource(R.string.wearchat_approval_label_worst_case),
@@ -719,6 +762,56 @@ internal fun ApprovalFloatingLayer(
             }
         }
     }
+    }
+}
+
+/**
+ * 审批头部绿/红圆点语义图例：始终配文字标签（放行 / 点击拒绝），不单靠颜色传递含义。
+ */
+@Composable
+private fun ApprovalLegendDotPair(
+    textStyle: TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.testTag("approval-legend-row"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(ApprovalAllowDotColor)
+                    .testTag("approval-legend-dot-allow")
+            )
+            BasicText(
+                text = stringResource(R.string.ui_approval_allow),
+                style = textStyle,
+                maxLines = 1
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(ApprovalRejectDotColor)
+                    .testTag("approval-legend-dot-reject")
+            )
+            BasicText(
+                text = stringResource(R.string.ui_approval_reject_tap),
+                style = textStyle,
+                maxLines = 1
+            )
+        }
     }
 }
 

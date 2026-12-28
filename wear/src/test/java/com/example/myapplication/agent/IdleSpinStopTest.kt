@@ -89,7 +89,10 @@ class IdleSpinStopTest {
             dispatcher.contains("idleSpinStopAfter = preferences.subagentIdleSpinLimit")
         )
         val runner = readProjectFile("src/main/java/com/example/myapplication/agent/SubAgentRunner.kt")
-        assertTrue("子代理内部必须用它构造检测器", runner.contains("IdleSpinDetector(idleSpinStopAfter)"))
+        assertTrue(
+            "子代理内部必须用夹取后的 idleSpinStopAfter 构造检测器",
+            runner.contains("IdleSpinDetector(effectiveIdleSpinLimit)"),
+        )
     }
 
     @Test

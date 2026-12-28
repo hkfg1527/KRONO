@@ -26,3 +26,6 @@
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }
+
+# JNI uses stable names for the opt-in local PTY backend.
+-keep class com.example.myapplication.agent.terminal.NativePty { native <methods>; }

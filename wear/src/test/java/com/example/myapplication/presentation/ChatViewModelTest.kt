@@ -802,7 +802,61 @@ class ChatViewModelTest {
         assertEquals(false, vm.uiState.value.isSessionDrawerOpen)
     }
 
+    @Test
+    fun openEditorCannotSendItsOriginalTextOrImageIntoAnotherSession() = runTest {
+        val gateway = FakeAgentGateway()
+        val vm = viewModel(gateway)
+        val original = vm.uiState.value.activeSessionId
+        vm.openTextInput()
+        vm.changeDraft("original draft")
+        vm.addDraftImage("synthetic-image")
+        vm.createNewSession()
+        advanceUntilIdle()
+        val other = vm.uiState.value.activeSessionId
+        assertTrue(original != other)
+        assertEquals(original, vm.uiState.value.draftSessionId)
+        assertTrue(vm.uiState.value.draft.isOpen)
+        vm.submitDraft()
+        advanceUntilIdle()
+        assertTrue(gateway.sentPrompts.isEmpty())
+        assertEquals(listOf("synthetic-image"), vm.uiState.value.draft.attachedImages)
+        vm.cancelTextInput()
+        vm.openTextInput()
+        vm.addPickedDraftImage(original, "late-synthetic-image")
+        assertEquals("", vm.uiState.value.draft.text)
+        assertTrue(vm.uiState.value.draft.attachedImages.isEmpty())
+        vm.cancelTextInput()
+        vm.switchToSession(original)
+        advanceUntilIdle()
+        vm.openTextInput()
+        assertEquals("original draft", vm.uiState.value.draft.text)
+        assertEquals(listOf("synthetic-image"), vm.uiState.value.draft.attachedImages)
+        vm.submitDraft()
+        advanceUntilIdle()
+        assertEquals(listOf("original draft"), gateway.sentPrompts)
+    }
+
     // ============ 4. 草稿、语音与提示 ============
+
+    @Test
+    fun slashOpensShortcutsLocallyAndKeepsAttachments() = runTest {
+        val gateway = FakeAgentGateway()
+        val vm = viewModel(gateway)
+        vm.openTextInput()
+        vm.addDraftImage("synthetic-image")
+        vm.changeDraft("/")
+        vm.submitDraft()
+        advanceUntilIdle()
+        assertTrue(gateway.sentPrompts.isEmpty())
+        assertTrue(vm.uiState.value.isSessionDrawerOpen)
+        assertTrue(vm.uiState.value.openAgentShortcuts)
+        vm.startShortcutDraft("目标：")
+        assertEquals("目标：", vm.uiState.value.draft.text)
+        assertEquals(listOf("synthetic-image"), vm.uiState.value.draft.attachedImages)
+        assertTrue(vm.uiState.value.draft.isOpen)
+        assertTrue(gateway.sentPrompts.isEmpty())
+    }
+
 
     @Test
     fun `打一半字收起弹窗再打开，草稿仍在（IME 收起不丢字）`() = runTest {

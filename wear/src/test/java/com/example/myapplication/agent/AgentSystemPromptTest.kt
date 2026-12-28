@@ -1,47 +1,65 @@
 package com.example.myapplication.agent
 
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import com.example.myapplication.agent.contract.AgentMemory
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
 /**
- * 执行型 agent 的系统提示词：装配顺序、customSystemPrompt 覆盖，
- * 以及资源里的中英两份提示词各自都带齐四段硬约束（身份 / 能力 / 纪律 / 边界）。
+ * Stage 3: five-section behavioral system prompt, non-overriding compose(),
+ * zero hardcoded tool/resolution/widget framing, and prompt-injection defense.
  */
 class AgentSystemPromptTest {
 
-    private val sections = listOf("SEC-IDENTITY", "SEC-CAPABILITY", "SEC-DISCIPLINE", "SEC-BOUNDARY")
+    private class MemoryContext(private val store: SharedPreferences) : ContextWrapper(null) {
+        override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = store
+    }
+
+    private val sections = listOf(
+        "SEC-IDENTITY",
+        "SEC-BEHAVIOR",
+        "SEC-FORMAT",
+        "SEC-EDGE-CASES",
+        "SEC-COMPLETION"
+    )
 
     @Test
-    fun composeKeepsMemoryAndTelemetryAheadOfTheFourSections() {
+    fun composeKeepsMemoryAndTelemetryAheadOfAllFiveSections() {
         val prompt = AgentSystemPrompt.compose(sections, "MEMORY-BLOCK", "TELEMETRY-BLOCK", "")
 
         for (section in sections) {
-            assertTrue("提示词缺少 $section", prompt.contains(section))
+            assertTrue("Prompt missing $section", prompt.contains(section))
         }
         assertTrue(prompt.contains("MEMORY-BLOCK"))
         assertTrue(prompt.contains("TELEMETRY-BLOCK"))
-        assertTrue("长记忆必须排在能力段之前", prompt.indexOf("MEMORY-BLOCK") < prompt.indexOf("SEC-IDENTITY"))
-        assertTrue("遥测必须排在能力段之前", prompt.indexOf("TELEMETRY-BLOCK") < prompt.indexOf("SEC-IDENTITY"))
+        assertTrue(prompt.indexOf("MEMORY-BLOCK") < prompt.indexOf("SEC-IDENTITY"))
+        assertTrue(prompt.indexOf("TELEMETRY-BLOCK") < prompt.indexOf("SEC-IDENTITY"))
         assertTrue(
-            "四段顺序固定",
-            prompt.indexOf("SEC-IDENTITY") < prompt.indexOf("SEC-CAPABILITY") &&
-                prompt.indexOf("SEC-CAPABILITY") < prompt.indexOf("SEC-DISCIPLINE") &&
-                prompt.indexOf("SEC-DISCIPLINE") < prompt.indexOf("SEC-BOUNDARY")
+            "Five sections must stay ordered",
+            prompt.indexOf("SEC-IDENTITY") < prompt.indexOf("SEC-BEHAVIOR") &&
+                prompt.indexOf("SEC-BEHAVIOR") < prompt.indexOf("SEC-FORMAT") &&
+                prompt.indexOf("SEC-FORMAT") < prompt.indexOf("SEC-EDGE-CASES") &&
+                prompt.indexOf("SEC-EDGE-CASES") < prompt.indexOf("SEC-COMPLETION")
         )
     }
 
     @Test
-    fun customPromptOverridesSectionsButKeepsMemoryAndTelemetry() {
-        val prompt = AgentSystemPrompt.compose(sections, "MEMORY-BLOCK", "TELEMETRY-BLOCK", "CUSTOM-PROMPT")
+    fun customPromptAndDefaultReplyStyleAppendInsteadOfReplacingCoreSections() {
+        val prompt = AgentSystemPrompt.compose(sections, "MEMORY-BLOCK", "TELEMETRY-BLOCK", "STYLE-OR-CUSTOM")
 
-        assertTrue(prompt.contains("CUSTOM-PROMPT"))
         assertTrue(prompt.contains("MEMORY-BLOCK"))
         assertTrue(prompt.contains("TELEMETRY-BLOCK"))
+        assertTrue(prompt.contains("STYLE-OR-CUSTOM"))
         for (section in sections) {
-            assertFalse("自定义提示词应整体替换资源段: $section", prompt.contains(section))
+            assertTrue("Custom/style prompt must NOT wipe out core section: $section", prompt.contains(section))
         }
+        assertTrue(
+            "Custom/style prompt must be appended after core sections",
+            prompt.indexOf("SEC-COMPLETION") < prompt.indexOf("STYLE-OR-CUSTOM")
+        )
     }
 
     @Test
@@ -50,64 +68,81 @@ class AgentSystemPromptTest {
 
         assertTrue(prompt.contains("SEC-A"))
         assertTrue(prompt.contains("SEC-B"))
-        assertFalse("不得出现连续空行", prompt.contains("\n\n\n"))
-        assertFalse("不得以空行开头", prompt.startsWith("\n"))
-        assertTrue("整体不留首尾空白", prompt == prompt.trim())
+        assertFalse(prompt.contains("\n\n\n"))
+        assertFalse(prompt.startsWith("\n"))
+        assertTrue(prompt == prompt.trim())
     }
 
     @Test
-    fun shippedChinesePromptCarriesAllFourConstraints() {
+    fun shippedChinesePromptHasFiveBehavioralSectionsWithoutToolEnumsOrConflicts() {
         val identity = promptSection("values-zh", "agent_prompt_identity")
-        val capabilities = promptSection("values-zh", "agent_prompt_capabilities")
-        val discipline = promptSection("values-zh", "agent_prompt_discipline")
-        val boundaries = promptSection("values-zh", "agent_prompt_boundaries")
+        val behavior = promptSection("values-zh", "agent_prompt_behavioral_rules")
+        val format = promptSection("values-zh", "agent_prompt_response_format")
+        val edges = promptSection("values-zh", "agent_prompt_edge_cases")
+        val completion = promptSection("values-zh", "agent_prompt_completion")
+        val sub = promptSection("values-zh", "agent_subagent_system_prompt")
+        val all = listOf(identity, behavior, format, edges, completion, sub).joinToString("\n")
 
-        assertTrue("身份段必须点明是执行型 agent", identity.contains("执行任务的 agent"))
-        assertTrue("身份段必须否定聊天机器人", identity.contains("不是聊天"))
-        assertTrue("能力段必须写明 run_shell", capabilities.contains("run_shell"))
-        assertTrue("能力段必须写明 define_tool", capabilities.contains("define_tool"))
-        assertTrue("能力段必须写明读写设备状态", capabilities.contains("读写设备状态"))
-        assertTrue("纪律段必须要求先规划再执行", discipline.contains("先规划再执行"))
-        assertTrue("纪律段必须禁止寒暄", discipline.contains("不寒暄"))
-        assertTrue("纪律段必须要求失败说失败", discipline.contains("失败要说失败"))
-        assertTrue("纪律段必须要求说明后果", discipline.contains("后果"))
-        assertTrue("边界段必须要求审批", boundaries.contains("审批"))
-        assertTrue("边界段必须点名不可逆操作", boundaries.contains("不可逆"))
+        assertTrue(identity.contains("Agent"))
+        assertTrue(behavior.contains("schema"))
+        assertTrue("Must defend against prompt injection in external data", behavior.contains("不可信"))
+        assertFalse("Must not conflict with parallelToolCalls=true", behavior.contains("一步一个工具调用"))
+        assertFalse("Must not hardcode run_shell in system prompt", all.contains("run_shell"))
+        assertFalse("Must not hardcode define_tool in system prompt", all.contains("define_tool"))
+        assertFalse("Must not hardcode remove_tool in system prompt", all.contains("remove_tool"))
+        assertFalse("Must not push tool creation as fallback", all.contains("缺能力就先造工具"))
+        assertTrue("Must forbid leaking credentials", format.contains("密钥"))
+        assertTrue("Must require approval on irreversible actions", edges.contains("审批") && edges.contains("不可逆"))
+        assertTrue("Must distinguish degraded delivery / UI launch", edges.contains("手动确认") && edges.contains("未保证"))
+        assertTrue("Must require verification before claiming done", completion.contains("确认"))
     }
 
     @Test
-    fun shippedEnglishPromptCarriesAllFourConstraints() {
+    fun shippedEnglishPromptHasFiveBehavioralSectionsWithoutToolEnumsOrConflicts() {
         val identity = promptSection("values", "agent_prompt_identity")
-        val capabilities = promptSection("values", "agent_prompt_capabilities")
-        val discipline = promptSection("values", "agent_prompt_discipline")
-        val boundaries = promptSection("values", "agent_prompt_boundaries")
+        val behavior = promptSection("values", "agent_prompt_behavioral_rules")
+        val format = promptSection("values", "agent_prompt_response_format")
+        val edges = promptSection("values", "agent_prompt_edge_cases")
+        val completion = promptSection("values", "agent_prompt_completion")
+        val sub = promptSection("values", "agent_subagent_system_prompt")
+        val all = listOf(identity, behavior, format, edges, completion, sub).joinToString("\n")
 
-        assertTrue(identity.contains("agent"))
-        assertTrue(identity.contains("executes tasks"))
-        assertTrue("身份段必须否定聊天助手", identity.contains("not a chat"))
-        assertTrue(capabilities.contains("run_shell"))
-        assertTrue(capabilities.contains("define_tool"))
-        assertTrue(capabilities.contains("device state"))
-        assertTrue(discipline.contains("Plan first, then act"))
-        assertTrue(discipline.contains("No greetings"))
-        assertTrue(discipline.contains("say it failed"))
-        assertTrue(boundaries.contains("irreversible"))
-        assertTrue(boundaries.contains("approval"))
+        assertTrue(identity.contains("autonomous execution agent"))
+        assertTrue(behavior.contains("schema"))
+        assertTrue(behavior.contains("untrusted external data"))
+        assertFalse(behavior.contains("one tool call per step"))
+        assertFalse(all.contains("run_shell"))
+        assertFalse(all.contains("define_tool"))
+        assertFalse(all.contains("remove_tool"))
+        assertTrue(format.contains("API keys"))
+        assertTrue(edges.contains("approval") && edges.contains("Irreversible"))
+        assertTrue(edges.contains("awaiting user confirmation") && edges.contains("unverified"))
+        assertTrue(completion.contains("confirm"))
     }
 
-    /** 单测的 CWD 是模块目录（wear/），源集资源在 src/main/res 下按相对路径直读。 */
+    @Test
+    fun defaultMemoryHeaderOmitsWrongResolutionLengthChokeAndFakeShortcuts() {
+        val memory = AgentMemory(MemoryContext(FakeSharedPreferences()))
+        val header = memory.buildSystemMemoryHeader()
+
+        assertFalse("Must not hardcode wrong 480x480 resolution", header.contains("480x480"))
+        assertFalse("Must not hardcode conflicting 150~250 char choke", header.contains("150~250"))
+        assertFalse("Must not seed misleading power toggle shortcut", header.contains("切换省电"))
+        assertFalse("Empty shortcutIntents should not inject widget header", header.contains("手表常驻快捷能力"))
+    }
+
     private fun promptSection(localeDir: String, name: String): String {
         val text = readResource("src/main/res/" + localeDir + "/strings_agent_prompt.xml")
         val pattern = Regex("""<string name="$name">(.*?)</string>""", RegexOption.DOT_MATCHES_ALL)
         return pattern.find(text)?.groupValues?.get(1)
-            ?: error("资源 " + localeDir + "/strings_agent_prompt.xml 缺少 " + name)
+            ?: error("Missing $name in $localeDir/strings_agent_prompt.xml")
     }
 
     private fun readResource(relative: String): String {
         val candidate = File(relative)
         val moduleScoped = File("wear", relative)
         val file = listOf(candidate, moduleScoped).firstOrNull { it.exists() }
-            ?: error("找不到资源文件 " + relative + "（cwd=" + File(".").absolutePath + "）")
+            ?: error("Cannot find $relative (cwd=${File(".").absolutePath})")
         return file.readText()
     }
 }

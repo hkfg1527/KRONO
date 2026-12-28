@@ -115,6 +115,46 @@ class ConsoleV2EndpointsTest {
     // 1. ConsoleFields 新增可写字段往返与边界校验
 
     @Test
+    fun concurrentTaskLimitIsWritableAndBoundedAcrossConsoleReopen() {
+        val store = FakeSharedPreferences()
+        val api = buildApi(store)
+        val valid = api.handle(request("POST", "/api/settings", """{"maxConcurrentTasks":3}"""))
+        assertEquals(200, valid.status)
+        assertEquals(3, AgentPreferences(store).maxConcurrentTasks)
+        for (value in listOf(0, 4)) {
+            val result = api.handle(request("POST", "/api/settings", """{"maxConcurrentTasks":$value}"""))
+            assertEquals(400, result.status)
+        }
+        val settings = jsonObject(buildApi(store).handle(request("GET", "/api/state")))["settings"] as Map<*, *>
+        assertEquals(3, settings["maxConcurrentTasks"])
+    }
+
+    @Test
+    fun subModelLimitsPersistAcrossConsoleReopenAndRejectOutOfRangeWrites() {
+        val store = FakeSharedPreferences()
+        val api = buildApi(store)
+        val saved = api.handle(request("POST", "/api/settings", """{"modelCallBudget":32,"modelRepeatLimit":1,"modelRunTimeoutSeconds":600}"""))
+        assertEquals(200, saved.status)
+        val prefs = AgentPreferences(store)
+        assertEquals(32, prefs.modelCallBudget)
+        assertEquals(1, prefs.modelRepeatLimit)
+        assertEquals(600, prefs.modelRunTimeoutSeconds)
+        for (invalid in listOf(
+            """{"modelCallBudget":0}""", """{"modelCallBudget":33}""",
+            """{"modelRepeatLimit":0}""", """{"modelRepeatLimit":6}""",
+            """{"modelRunTimeoutSeconds":29}""", """{"modelRunTimeoutSeconds":601}"""
+        )) {
+            val result = api.handle(request("POST", "/api/settings", invalid))
+            assertEquals(invalid, 400, result.status)
+            assertEquals("bad_value", jsonObject(result)["error"])
+        }
+        val settings = jsonObject(buildApi(store).handle(request("GET", "/api/state")))["settings"] as Map<*, *>
+        assertEquals(32, settings["modelCallBudget"])
+        assertEquals(1, settings["modelRepeatLimit"])
+        assertEquals(600, settings["modelRunTimeoutSeconds"])
+    }
+
+    @Test
     fun newWritableFieldsRoundTripThroughConsoleApiAndStorage() {
         val store = FakeSharedPreferences()
         val api = buildApi(store)
@@ -370,8 +410,8 @@ class ConsoleV2EndpointsTest {
         val memCtx = MemoryContext(memStore)
         val memory = AgentMemory(memCtx)
         memory.addEntry("记住我喜欢简洁输出")
-        memory.longTermNotes = "旧笔记"
-        assertEquals(1, memory.listEntries().size)
+        memStore.edit().putString("long_term_notes", "旧笔记").apply()
+        assertEquals(listOf("记住我喜欢简洁输出", "旧笔记"), memory.listEntries().map { it.content })
 
         ConsoleBridge.clearMemory(memCtx, prefs)
 
@@ -380,6 +420,23 @@ class ConsoleV2EndpointsTest {
         assertEquals("清空记忆绝不能抹掉 modelName", "custom-model", prefs.modelName)
         assertTrue("AgentMemory 结构化条目必须清空", AgentMemory(memCtx).listEntries().isEmpty())
         assertEquals("AgentMemory 长笔记必须清空", "", AgentMemory(memCtx).longTermNotes)
+    }
+
+    @Test
+    fun editRespectsTheConfiguredLengthAndRejectsDuplicatesWithoutReportingAMissingId() {
+        val memory = AgentMemory(MemoryContext(FakeSharedPreferences()))
+        val prefs = AgentPreferences(FakeSharedPreferences()).apply { memoryMaxFactLength = 40 }
+        val api = buildApi(memory = AgentMemoryConsolePort(memory, prefs))
+        val saved = memory.addEntry("manual")!!
+        memory.rememberFact("tool", AgentPreferences.MAX_MEMORY_FACTS)
+        fun edit(id: String, value: String) = api.handle(request("POST", "/api/memory",
+            ConsoleJson.write(mapOf("id" to id, "content" to value))))
+        assertEquals(400, edit(saved.id, "x".repeat(41)).status)
+        assertEquals(400, edit(saved.id, "TOOL!").status)
+        assertEquals(404, edit("missing", "short").status)
+        assertEquals(listOf("manual", "tool"), memory.facts())
+        assertEquals(200, edit(saved.id, "x".repeat(40)).status)
+        assertEquals(listOf("x".repeat(40), "tool"), memory.facts())
     }
 
     @Test

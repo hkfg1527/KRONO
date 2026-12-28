@@ -10,6 +10,7 @@
   var LS_DRAFTS = 'wa_console_drafts';
   var SAVE_DEBOUNCE_MS = 300;
   var TOAST_MS = 1800;
+  var TASK_REFRESH_MS = 15000;
   var CUSTOM_MODEL = '__custom__';
   var MODEL_FALLBACK = ['deepseek-chat', 'deepseek-reasoner'];
   var MAX_TOKEN_STEPS = [512, 1024, 2048, 4096, 8192];
@@ -17,8 +18,8 @@
   var SERVER_KEYS = [
     'baseUrl', 'apiKey', 'modelName', 'temperature', 'maxOutputTokens', 'customSystemPrompt',
     'securityMode', 'maxContextTurns', 'asrProvider', 'baiduApiKey', 'baiduSecretKey', 'asrEnabled',
-    'toolDeviceStatusEnabled', 'toolVibrateEnabled', 'toolMatrixDensityEnabled',
-    'toolWebSearchEnabled', 'toolClockEnabled', 'toolCalendarEnabled', 'isMcpEnabled', 'mcpEndpoint', 'providerProfiles',
+    'toolDeviceStatusEnabled', 'toolVibrateEnabled', 'toolMatrixDensityEnabled', 'toolPowerModeEnabled',
+    'toolWeatherEnabled', 'toolWebSearchEnabled', 'toolClockEnabled', 'toolCalendarEnabled', 'isMcpEnabled', 'mcpEndpoint', 'providerProfiles',
     'matrixSpacingDp', 'streamMode', 'animationsEnabled', 'subAgentEnabled',
     'compactMode', 'providerManagedSearchEnabled', 'autoSpeakReplies',
     'asrLiveTranscript', 'defaultThinkingEnabled', 'memoryEnabled', 'autoCompressContext',
@@ -30,6 +31,7 @@
     'ttsSpeechRate', 'ttsVolume', 'ttsQueueMode', 'rotaryGain', 'hapticAmplitude', 'hapticStrength',
     'fontScale', 'accentPreset', 'modelConfigsJson', 'contextWindowTokens',
     'keepLastTurns', 'compactStrategy', 'summaryModel', 'maxAgentSteps',
+    'modelCallBudget', 'modelRepeatLimit', 'modelRunTimeoutSeconds', 'maxConcurrentTasks',
     'toolRulesJson', 'mcpHeadersJson', 'mcpDisabledToolsJson', 'customHeaders', 'proxyUrl', 'promptPresetsJson',
     'activePromptPresetId', 'subagentMaxDepth', 'subagentIdleSpinLimit', 'imageDetail', 'parallelToolCalls',
     'autoExpandThought', 'foldThought', 'followReply', 'bottomBarAutoHideMs', 'clockFormat', 'sessionRetentionDays',
@@ -41,8 +43,11 @@
   var SKIN_WATCH_MAX = 420;
   var SKIN_PHONE_MAX = 900;
   var KNOWN_TOOLS = [
-    'get_device_status', 'vibrate_device', 'adjust_matrix_density',
-    'web_search', 'provider_web_search', 'set_alarm', 'start_timer',
+    'device', 'personal', 'plan', 'reminder', 'monitor', 'root_diagnose', 'time_calc', 'next_alarm', 'calendar_view',
+    'memory_search', 'memory_update', 'memory_forget', 'web_fetch',
+    'fs.read', 'fs.write', 'fs.edit', 'fs.grep', 'fs.glob', 'fs_copy', 'fs_append', 'fs_compare', 'fs_inspect',
+    'get_device_status', 'vibrate_device', 'adjust_matrix_density', 'set_system_power_mode',
+    'query_time_weather', 'web_search', 'provider_web_search', 'set_alarm', 'start_timer',
     'create_calendar_event', 'remember_fact', 'run_shell', 'define_tool', 'list_tools',
     'remove_tool', 'run_subagent'
   ];
@@ -59,6 +64,7 @@
     iface: '<svg viewBox="0 0 24 24" ' + SVG + ' aria-hidden="true"><rect x="3.6" y="3.6" width="7" height="7" rx="2"/><rect x="13.4" y="3.6" width="7" height="7" rx="2"/><rect x="3.6" y="13.4" width="7" height="7" rx="2"/><rect x="13.4" y="13.4" width="7" height="7" rx="2"/></svg>',
     device: '<svg viewBox="0 0 24 24" ' + SVG + ' aria-hidden="true"><rect x="7" y="6.4" width="10" height="11.2" rx="3"/><path d="M9.4 6.2 9.9 3.2h4.2l.5 3"/><path d="M9.4 17.8 9.9 20.8h4.2l.5-3"/><path d="M10.8 12h2.4"/></svg>',
     provider: '<svg viewBox="0 0 24 24" ' + SVG + ' aria-hidden="true"><rect x="3.6" y="4.2" width="16.8" height="5.6" rx="2"/><rect x="3.6" y="14.2" width="16.8" height="5.6" rx="2"/><path d="M7.1 7h.01"/><path d="M7.1 17h.01"/></svg>',
+    tasks: '<svg viewBox="0 0 24 24" ' + SVG + ' aria-hidden="true"><rect x="5" y="4.5" width="14" height="16" rx="3"/><path d="M9 4.5V3.6h6v.9M8.5 10h7M8.5 14h7M8.5 17h4"/></svg>',
     role: '<svg viewBox="0 0 24 24" ' + SVG + ' aria-hidden="true"><circle cx="12" cy="8.4" r="3.6"/><path d="M4.9 20a7.3 7.3 0 0 1 14.2 0"/></svg>',
     x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>',
     empty: '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="21" cy="21" r="9.5"/><path d="M28.2 28.2 38 38"/><path d="M15.5 21h11" opacity=".55"/><path d="M21 15.5v11" opacity=".55"/></svg>',
@@ -81,6 +87,9 @@
 
   var dom = {};
   var registry = [];
+  var disposePage = null;
+  var resumeTaskSync = null;
+  var taskAutoRefresh = true;
   var dirty = {};
   var dirtyTimer = 0;
   var saving = false;
@@ -103,7 +112,7 @@
   }
 
   function applyAccentPreset() {
-    var preset = (state.settings && state.settings.accentPreset) || drafts.accentPreset || 'MONET';
+    var preset = (state.settings && state.settings.accentPreset) || drafts.accentPreset || 'MONO';
     document.documentElement.setAttribute('data-accent', String(preset));
   }
 
@@ -188,6 +197,7 @@
   function errorText(err) {
     if (!err) return '未知错误';
     if (err.kind === 'unauthorized') return '访问码无效或缺失（401）';
+    if (err.kind === 'forbidden') return '请求来源被拒绝（403）';
     if (err.kind === 'throttled') return '尝试次数过多（429）';
     if (err.kind === 'network') return err.message || '网络不可用';
     if (err.kind === 'parse') return '服务端响应不是合法 JSON';
@@ -195,7 +205,50 @@
       var e = err.data.error;
       if (e === 'bad_type') return '字段「' + (FIELD_LABEL[err.data.field] || err.data.field) + '」类型不符（bad_type）';
       if (e === 'unauthorized') return '访问码无效或缺失（401）';
+      if (e === 'forbidden_origin') return '请求来源被拒绝（403）';
       if (e === 'too_many_attempts') return '尝试次数过多（429）';
+      if (e === 'idempotency_conflict') return '请求 ID 与已有内容冲突（409）';
+      if (e === 'idempotency_in_progress') return '相同请求正在处理中，请稍候（409）';
+      if (e === 'approval_mismatch') return '审批请求已变更，请刷新后重试（409）';
+      if (e === 'approval_not_found') return '当前没有待审批请求（409）';
+      if (e === 'approval_not_rememberable') return '该操作不允许记住放行（409）';
+      if (e === 'task_rejected') return '当前无法启动任务（可能有任务正在运行或状态不可写）';
+      if (e === 'session_not_found') return '未找到对应会话（404）';
+      if (e === 'runtime_unavailable') return '手表运行时暂不可用（503）';
+      if (e === 'evidence_unavailable') return '运行证据服务暂不可用（503）';
+      if (e === 'reminders_unavailable') return '手表提醒服务暂不可用（503）';
+      if (e === 'reconciliation_required') return '存在未确认的提醒对账回执，请先检查后再操作（409）';
+      if (e === 'invalid_title') return '提醒标题须为 1 至 120 字';
+      if (e === 'invalid_zone') return '时区无效';
+      if (e === 'invalid_repeat') return '重复规则无效，仅支持 once / daily / weekdays / weekly';
+      if (e === 'past_due_time') return '提醒时间必须晚于当前时刻';
+      if (e === 'reminder_limit') return '待触发提醒已达上限，请先清理（409）';
+      if (e === 'invalid_state') return '当前提醒状态不允许该操作（409）';
+      if (e === 'invalid_snooze') return '稍后时间须在 1 至 1440 分钟之间';
+      if (e === 'storage_unavailable') return '存储暂不可用（503）';
+      if (e === 'lists_unavailable') return '清单存储服务暂不可用（503）';
+      if (e === 'list_limit') return '清单已满 100 条，请先清理旧记录（409）';
+      if (e === 'list_mismatch') return '条目不属于指定清单（409）';
+      if (e === 'unsupported') return '当前服务不支持该操作（409）';
+      if (e === 'review_unavailable') return '多模型评审暂不可用（503）';
+      if (e === 'scripts_unavailable' || e === 'workspace_unavailable') return '工作区脚本服务暂不可用（503）';
+      if (e === 'busy') return '当前会话正忙，请稍后重试（409）';
+      if (e === 'refused') return '评审配置已变更或不符合当前活跃档案，请刷新后重试（409）';
+      if (e === 'digest_mismatch') return '脚本摘要与登记记录不一致，已拒绝执行（409）';
+      if (e === 'path_outside_workspace') return '脚本路径超出 workspace/scripts/ 范围（409）';
+      if (e === 'registry_limit_reached') return '已登记脚本数量已达上限（409）';
+      if (e === 'registry_corrupted') return '脚本注册表损坏（409）';
+      if (e === 'script_missing') return '脚本文件不存在（404）';
+      if (e === 'invalid_id') return '脚本 ID 须匹配 ^[a-z][a-z0-9_-]{1,39}$';
+      if (e === 'invalid_path') return '脚本路径无效，须位于 scripts/ 目录内';
+      if (e === 'invalid_timeout') return '脚本超时须在 500 至 30000 ms 之间';
+      if (e === 'invalid_description') return '脚本描述无效或超过长度上限';
+      if (e === 'invalid_schema') return '脚本参数模式无效';
+      if (e === 'unknown_arg') return '存在未在参数模式中声明的参数';
+      if (e === 'missing_arg') return '缺少必填脚本参数';
+      if (e === 'invalid_arg_type' || e === 'invalid_arg_value' || e === 'arg_too_long' || e === 'arg_out_of_range') return '脚本参数类型或范围无效';
+      if (e === 'launch_failed') return '脚本进程启动失败（503）';
+      if (e === 'not_found') return '未找到对应记录（404）';
       return '服务端返回错误：' + String(e);
     }
     return err.message || '请求失败';
@@ -210,9 +263,14 @@
       headers['Content-Type'] = 'application/json; charset=utf-8';
       body = JSON.stringify(opts.json);
     }
-    var controller = typeof AbortController === 'function' ? new AbortController() : null;
-    var timer = controller ? setTimeout(function () { controller.abort(); }, opts.timeout || 9000) : 0;
+    var controller = opts.controller || (typeof AbortController === 'function' ? new AbortController() : null);
+    var timedOut = false;
+    var timer = controller ? setTimeout(function () {
+      timedOut = true;
+      controller.abort();
+    }, opts.timeout || 9000) : 0;
     var res;
+    var raw = '';
     try {
       res = await fetch(path, {
         method: opts.method || 'GET',
@@ -222,18 +280,24 @@
         credentials: 'same-origin',
         signal: controller ? controller.signal : undefined
       });
+      try {
+        raw = await res.text();
+      } catch (e2) {
+        if (timedOut || (e2 && e2.name === 'AbortError') || (controller && controller.signal && controller.signal.aborted)) {
+          throw e2;
+        }
+        raw = '';
+      }
     } catch (e) {
+      throw ApiError('network', (timedOut || (e && e.name === 'AbortError')) ? '请求超时，服务无响应' : '无法连接控制台服务');
+    } finally {
       clearTimeout(timer);
-      throw ApiError('network', e && e.name === 'AbortError' ? '请求超时，服务无响应' : '无法连接控制台服务');
     }
-    clearTimeout(timer);
-
-    var raw = '';
-    try { raw = await res.text(); } catch (e2) { raw = ''; }
     var data = null;
     if (raw) { try { data = JSON.parse(raw); } catch (e3) { data = null; } }
 
     if (res.status === 401) throw ApiError('unauthorized', '访问码无效或缺失', { status: 401, data: data });
+    if (res.status === 403) throw ApiError('forbidden', '请求来源被拒绝', { status: 403, data: data });
     if (res.status === 429) throw ApiError('throttled', '尝试次数过多，请稍后重试', { status: 429, data: data });
     if (!res.ok) {
       if (data && data.error) throw ApiError('api', String(data.error), { status: res.status, data: data });
@@ -1423,6 +1487,1187 @@
     return el;
   }
 
+  /* ---------------- 专用面板：提醒管理 (/api/reminders) ---------------- */
+  function renderReminderManagerRow(row) {
+    var el = rowShell(row, 'row--block');
+    var readinessBox = h('div', { class: 'banner reminder-readiness', role: 'status' });
+    var agendaSearch = h('input', {
+      type: 'search', class: 'input input--sm agenda-search', placeholder: '搜索提醒标题',
+      'aria-label': '搜索提醒标题', autocomplete: 'off', maxlength: '120', oninput: paintItems
+    });
+    var agendaFilter = h('select', { class: 'input input--sm agenda-filter', 'aria-label': '筛选日程', onchange: paintItems }, [
+      h('option', { value: '', text: '全部提醒' }),
+      h('option', { value: 'today', text: '今天待触发（本地）' }),
+      h('option', { value: 'risk', text: '待触发 · 未保障' }),
+      h('option', { value: 'paused', text: '已暂停' }),
+      h('option', { value: 'missed', text: '已错过（历史）' })
+    ]);
+    var agendaCount = h('span', { class: 'badge agenda-count', role: 'status' });
+    function isPaused(item) {
+      return item.paused === true || item.status === 'paused' || item.delivery_mode === 'paused';
+    }
+    var historyToggle = h('input', { class: 'reminder-history-toggle', type: 'checkbox' });
+    var historyLabel = h('label', { class: 'reminder-history-label' }, [
+      historyToggle,
+      h('span', { text: ' 显示历史记录' })
+    ]);
+    var reloadBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm reminder-refresh-btn', text: '刷新列表' });
+
+    var titleInp = h('input', {
+      class: 'input input--sm reminder-title-input', type: 'text', maxlength: '120',
+      placeholder: '提醒内容（1–120 字）', 'aria-label': '提醒内容'
+    });
+    var minsInp = h('input', {
+      class: 'input input--sm reminder-minutes-input', type: 'number', min: '1', step: '1', value: '15',
+      placeholder: '几分钟后', 'aria-label': '几分钟后'
+    });
+    var dtInp = h('input', {
+      class: 'input input--sm reminder-datetime-input', type: 'datetime-local',
+      'aria-label': '指定时间（可选）'
+    });
+    var repeatSel = h('select', {
+      class: 'input input--sm reminder-repeat-select', 'aria-label': '重复规则'
+    }, [
+      h('option', { value: 'once', text: '单次 (once)' }),
+      h('option', { value: 'daily', text: '每天 (daily)' }),
+      h('option', { value: 'weekdays', text: '工作日 (weekdays)' }),
+      h('option', { value: 'weekly', text: '每周 (weekly)' })
+    ]);
+    repeatSel.value = 'once';
+    var addBtn = h('button', { type: 'button', class: 'btn btn--filled btn--sm reminder-add-btn', text: '添加提醒' });
+
+    var listBox = h('div', { class: 'list reminder-list' });
+    var statusEl = h('div', { class: 'action-result reminder-status', role: 'status' });
+    var items = [];
+    var readiness = null;
+    var reconciliationCount = null;
+    var includeHistory = false;
+    var loadedOnce = false;
+
+    function detectZone() {
+      try {
+        if (typeof Intl === 'object' && Intl.DateTimeFormat) {
+          return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+        }
+      } catch (e) { /* 忽略环境不支持 */ }
+      return '';
+    }
+
+    function statusLabel(raw) {
+      if (raw === 'scheduled') return '待触发';
+      if (raw === 'paused') return '已暂停';
+      if (raw === 'fired') return '已触发';
+      if (raw === 'cancelled') return '已取消';
+      if (raw === 'missed') return '已错过';
+      if (raw === 'missed_no_permission') return '缺权限未送达';
+      return String(raw || 'unknown');
+    }
+
+    function repeatLabel(raw) {
+      var v = String(raw || 'once').toLowerCase();
+      if (v === 'daily') return '每天';
+      if (v === 'weekdays') return '工作日';
+      if (v === 'weekly') return '每周';
+      return '单次';
+    }
+
+    function deliveryTone(mode, guaranteed) {
+      if (guaranteed === true && mode === 'exact') return 'ok';
+      if (mode === 'notification_permission_denied' || mode === 'unscheduled') return 'bad';
+      return 'warn';
+    }
+
+    function paintReadiness() {
+      readinessBox.textContent = '';
+      if (!readiness) {
+        readinessBox.className = 'banner reminder-readiness';
+        readinessBox.appendChild(h('div', { class: 'banner-body' }, [
+          h('b', { text: '提醒就绪状态' }),
+          h('span', { text: '尚未获取设备通知与闹钟权限状态。' })
+        ]));
+        return;
+      }
+      var notifOk = readiness.notificationsReady === true && readiness.postNotificationsGranted !== false;
+      var exactOk = readiness.exactAlarmAllowed === true;
+      var reconNum = typeof reconciliationCount === 'number' ? reconciliationCount : null;
+      var degraded = !notifOk || !exactOk || (reconNum !== null && reconNum > 0);
+      readinessBox.className = 'banner reminder-readiness' + (degraded ? ' banner--warn' : '');
+      var notifText = notifOk ? '通知已就绪' : '通知未授权 / 未就绪';
+      var chanText = '渠道重要性：' + String(readiness.channelImportance || (readiness.channelExists ? 'unknown' : 'missing'));
+      var exactText = exactOk ? '精确闹钟：已允许' : '精确闹钟：非精确 / 受限';
+      var reconText = reconNum === null ? '待对账回执：不可用' : ('待对账回执：' + String(reconNum));
+      readinessBox.appendChild(h('div', { class: 'banner-body' }, [
+        h('b', { text: notifText }),
+        h('span', { text: chanText + ' · ' + exactText + ' · ' + reconText })
+      ]));
+    }
+
+    var agendaRevision = 0;
+    async function fetchReminders() {
+      var revision = ++agendaRevision;
+      statusEl.dataset.tone = 'running';
+      statusEl.textContent = '正在加载提醒…';
+      try {
+        var path = includeHistory ? '/api/reminders?includeHistory=true' : '/api/reminders';
+        var res = await api(path);
+        if (revision !== agendaRevision) return;
+        items = Array.isArray(res.items) ? res.items : [];
+        readiness = res.readiness && typeof res.readiness === 'object' ? res.readiness : null;
+        if (typeof res.reconciliationCount === 'number') reconciliationCount = res.reconciliationCount;
+        else if (typeof res.reconciliation_count === 'number') reconciliationCount = res.reconciliation_count;
+        else reconciliationCount = null;
+        paintReadiness();
+        paintItems();
+        statusEl.dataset.tone = 'ok';
+        statusEl.textContent = '共 ' + items.length + ' 条提醒';
+      } catch (err) {
+        if (revision !== agendaRevision) return;
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '加载失败：' + errorText(err);
+      }
+    }
+
+    async function addReminder() {
+      var title = titleInp.value.trim();
+      if (!title || title.length > 120) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '提醒内容须为 1 至 120 字';
+        return;
+      }
+      var dueAtMs = 0;
+      var rawDt = dtInp.value.trim();
+      if (rawDt) {
+        var parsedDt = new Date(rawDt).getTime();
+        if (!isFinite(parsedDt) || parsedDt <= Date.now()) {
+          statusEl.dataset.tone = 'bad';
+          statusEl.textContent = '指定时间必须是未来的有效日期时间';
+          return;
+        }
+        dueAtMs = Math.round(parsedDt);
+      } else {
+        var mins = Number(minsInp.value.trim());
+        if (!isFinite(mins) || mins < 1) {
+          statusEl.dataset.tone = 'bad';
+          statusEl.textContent = '请输入至少 1 分钟的正数延时';
+          return;
+        }
+        dueAtMs = Date.now() + Math.round(mins * 60000);
+      }
+      var body = { title: title, dueAtMs: dueAtMs, repeat: repeatSel.value || 'once' };
+      var zoneId = detectZone();
+      if (zoneId) body.zoneId = zoneId;
+      addBtn.disabled = true;
+      try {
+        await api('/api/reminders', { method: 'POST', json: body });
+        titleInp.value = '';
+        dtInp.value = '';
+        repeatSel.value = 'once';
+        showToast('已创建提醒');
+        await fetchReminders();
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      } finally {
+        addBtn.disabled = false;
+      }
+    }
+
+    async function pauseReminder(id) {
+      try {
+        await api('/api/reminders/pause', { method: 'POST', json: { id: id } });
+        showToast('已暂停提醒');
+        await fetchReminders();
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      }
+    }
+
+    async function resumeReminder(id) {
+      try {
+        await api('/api/reminders/resume', { method: 'POST', json: { id: id } });
+        showToast('已恢复提醒');
+        await fetchReminders();
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      }
+    }
+
+    async function cancelReminder(id) {
+      try {
+        await api('/api/reminders/cancel', { method: 'POST', json: { id: id } });
+        showToast('已取消提醒');
+        await fetchReminders();
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      }
+    }
+
+    async function snoozeReminder(id, minutes) {
+      var mins = Number(minutes);
+      if (!isFinite(mins) || Math.floor(mins) !== mins || mins < 1 || mins > 1440) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '稍后分钟数须为 1 至 1440 的整数';
+        return;
+      }
+      try {
+        await api('/api/reminders/snooze', { method: 'POST', json: { id: id, delayMs: mins * 60000 } });
+        showToast('已延后 ' + mins + ' 分钟');
+        await fetchReminders();
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      }
+    }
+
+    function paintItems() {
+      listBox.textContent = '';
+      var needle = agendaSearch.value.trim().toLowerCase();
+      var today = new Date().toDateString();
+      var visible = items.filter(function (item) {
+        if (!item || String(item.title || '').toLowerCase().indexOf(needle) < 0) return false;
+        var active = item.status === 'scheduled' && !isPaused(item);
+        switch (agendaFilter.value) {
+          case 'today': return active && new Date(Number(item.due_at_ms)).toDateString() === today;
+          case 'risk': return active && item.delivery_guaranteed !== true;
+          case 'paused': return isPaused(item);
+          case 'missed': return item.status === 'missed';
+          default: return true;
+        }
+      });
+      agendaCount.textContent = visible.length + ' / ' + items.length;
+      if (!visible.length) {
+        var empty = agendaFilter.value === 'missed' && !includeHistory ? '请勾选显示历史记录以查看错过的提醒。'
+          : (needle || agendaFilter.value ? '没有匹配的提醒。' : (includeHistory ? '暂无提醒记录。' : '暂无待触发提醒。'));
+        listBox.appendChild(h('p', { class: 'list-empty', text: empty }));
+        return;
+      }
+      visible.forEach(function (item) {
+        var id = String(item.id || '');
+        var rawStatus = String(item.status || 'unknown');
+        var mode = String(item.delivery_mode || 'unscheduled');
+        var paused = isPaused(item);
+        var repeat = String(item.repeat || 'once').toLowerCase();
+        var guaranteed = item.delivery_guaranteed === true;
+        var dueText = item.due_local ? String(item.due_local) : (item.due_at_ms ? String(item.due_at_ms) : '—');
+        var zoneText = String(item.zone_id || item.zone || '');
+        var actions = h('div', { class: 'banner-actions' });
+
+        if (rawStatus === 'scheduled' || rawStatus === 'paused') {
+          if (paused) {
+            var resumeBtn = h('button', { type: 'button', class: 'btn btn--tonal btn--sm reminder-resume-btn', text: '恢复' });
+            resumeBtn.addEventListener('click', function () { resumeReminder(id); });
+            actions.appendChild(resumeBtn);
+          } else {
+            var pauseBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm reminder-pause-btn', text: '暂停' });
+            pauseBtn.addEventListener('click', function () { pauseReminder(id); });
+            actions.appendChild(pauseBtn);
+          }
+          var cancelBtn = h('button', { type: 'button', class: 'btn btn--danger btn--sm reminder-cancel-btn', text: '取消' });
+          cancelBtn.addEventListener('click', function () { cancelReminder(id); });
+          actions.appendChild(cancelBtn);
+        } else if (rawStatus === 'fired' || rawStatus === 'missed') {
+          var snooze5 = h('button', { type: 'button', class: 'btn btn--tonal btn--sm reminder-snooze-5', text: '稍后 5 分钟' });
+          var snooze15 = h('button', { type: 'button', class: 'btn btn--tonal btn--sm reminder-snooze-15', text: '稍后 15 分钟' });
+          var customInp = h('input', {
+            class: 'input input--sm reminder-snooze-custom-input', type: 'number', min: '1', max: '1440', step: '1', value: '10',
+            'aria-label': '自定义稍后分钟数（1–1440）'
+          });
+          var customBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm reminder-snooze-custom-btn', text: '稍后' });
+          snooze5.addEventListener('click', function () { snoozeReminder(id, 5); });
+          snooze15.addEventListener('click', function () { snoozeReminder(id, 15); });
+          customBtn.addEventListener('click', function () { snoozeReminder(id, customInp.value.trim()); });
+          actions.appendChild(snooze5);
+          actions.appendChild(snooze15);
+          actions.appendChild(customInp);
+          actions.appendChild(customBtn);
+        }
+
+        actions.appendChild(h('button', {
+          type: 'button', class: 'btn btn--tonal btn--sm reminder-reuse', text: '复用为新提醒',
+          onclick: function () {
+            if (addBtn.disabled) return;
+            if ((titleInp.value || dtInp.value || (minsInp.value && minsInp.value !== '15') || repeatSel.value !== 'once') && !window.confirm('替换当前未提交的提醒草稿？')) return;
+            titleInp.value = String(item.title || '');
+            repeatSel.value = ['daily', 'weekdays', 'weekly'].indexOf(repeat) >= 0 ? repeat : 'once';
+            dtInp.value = '';
+            minsInp.value = '';
+            statusEl.dataset.tone = 'ok';
+            statusEl.textContent = '已复制提醒内容与重复规则，请重新指定时间后添加。';
+            if (typeof minsInp.focus === 'function') minsInp.focus();
+          }
+        }));
+        var badgeNodes = [
+          h('span', { class: 'badge reminder-status-badge', text: paused ? '已暂停' : statusLabel(rawStatus) }),
+          h('span', {
+            class: 'badge reminder-repeat-badge',
+            dataset: { repeat: repeat },
+            text: repeatLabel(repeat)
+          })
+        ];
+        if (paused) {
+          badgeNodes.push(h('span', { class: 'badge reminder-paused-badge', dataset: { tone: 'warn' }, text: '已暂停' }));
+        }
+        badgeNodes.push(
+          h('span', {
+            class: 'badge reminder-mode-badge',
+            dataset: { tone: deliveryTone(mode, guaranteed) },
+            text: mode
+          }),
+          h('span', {
+            class: 'badge reminder-guaranteed-badge',
+            text: guaranteed ? '精确保障' : '非精确/未保障'
+          })
+        );
+        var badges = h('div', { class: 'banner-actions reminder-badges' }, badgeNodes);
+
+        listBox.appendChild(h('div', { class: 'memory-item reminder-item' }, [
+          h('div', { class: 'memory-meta' }, [
+            h('b', { class: 'reminder-title', text: String(item.title || '') }),
+            actions
+          ]),
+          badges,
+          h('div', { class: 'row-hint reminder-meta', text: '时间：' + dueText + (zoneText ? ' · ' + zoneText : '') + (item.revision ? ' · rev ' + String(item.revision) : '') })
+        ]));
+      });
+    }
+
+    historyToggle.addEventListener('change', function () {
+      includeHistory = !!historyToggle.checked;
+      fetchReminders();
+    });
+    addBtn.addEventListener('click', addReminder);
+    reloadBtn.addEventListener('click', fetchReminders);
+
+    el.appendChild(h('div', { class: 'row-control' }, [
+      readinessBox,
+      h('div', { class: 'field' }, [historyLabel, reloadBtn]),
+      h('div', { class: 'field' }, [titleInp, minsInp, dtInp, repeatSel, addBtn]),
+      h('div', { class: 'banner-actions agenda-controls' }, [agendaSearch, agendaFilter, agendaCount]),
+      listBox,
+      statusEl
+    ]));
+
+    paintReadiness();
+    paintItems();
+    registry.push({
+      sync: function () {
+        if (state.ready && !loadedOnce) {
+          loadedOnce = true;
+          fetchReminders();
+        }
+      }
+    });
+    return el;
+  }
+
+  /* ---------------- 专用面板：清单与计划 (/api/lists) ---------------- */
+  function renderListsManagerRow(row) {
+    var el = rowShell(row, 'row--block');
+    var personalBtn = h('button', { type: 'button', class: 'btn btn--filled btn--sm lists-store-personal', text: '个人清单' });
+    var planBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm lists-store-plan', text: '计划清单' });
+    var bucketSel = h('select', { class: 'input input--sm lists-bucket-select', 'aria-label': '清单分类' }, [
+      h('option', { value: '', text: '全部分类' }),
+      h('option', { value: 'todo', text: '待办 (todo)' }),
+      h('option', { value: 'shopping', text: '购物 (shopping)' }),
+      h('option', { value: 'notes', text: '笔记 (notes)' }),
+      h('option', { value: 'expenses', text: '记账 (expenses)' })
+    ]);
+    var summaryBox = h('div', { class: 'banner lists-summary', role: 'status' });
+    var searchInp = h('input', {
+      class: 'input input--sm lists-search-input', type: 'text', maxlength: '120',
+      placeholder: '搜索内容…', 'aria-label': '搜索清单'
+    });
+    var doneToggle = h('input', { class: 'lists-include-done-toggle', type: 'checkbox' });
+    doneToggle.checked = true;
+    var doneLabel = h('label', { class: 'lists-include-done-label' }, [
+      doneToggle,
+      h('span', { text: ' 显示已完成' })
+    ]);
+    var searchBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm lists-search-btn', text: '搜索' });
+    var reloadBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm lists-refresh-btn', text: '刷新' });
+    var mergeBtn = h('button', { type: 'button', class: 'btn btn--tonal btn--sm lists-merge-btn', text: '合并重复项' });
+
+    var addInp = h('input', {
+      class: 'input input--sm lists-add-input', type: 'text', maxlength: '240',
+      placeholder: '新增条目（1–240 字）', 'aria-label': '新增清单条目'
+    });
+    var amountInp = h('input', {
+      class: 'input input--sm lists-amount-input', type: 'text',
+      placeholder: '金额（如 12.50）', 'aria-label': '记账金额'
+    });
+    var addBtn = h('button', { type: 'button', class: 'btn btn--filled btn--sm lists-add-btn', text: '添加' });
+
+    var reportBtn = h('button', {
+      type: 'button', class: 'btn btn--tonal btn--sm expenses-report-btn', text: '分析匹配支出', onclick: expenseReport
+    });
+    var report = h('div', { class: 'expenses-report', role: 'status' });
+    var listRevision = 0;
+    var listBox = h('div', { class: 'list lists-items' });
+    var prevBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm lists-prev-btn', text: '上一页' });
+    var nextBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm lists-next-btn', text: '下一页' });
+    var pagerBox = h('div', { class: 'banner-actions lists-pager' }, [prevBtn, nextBtn]);
+    var statusEl = h('div', { class: 'action-result lists-status', role: 'status' });
+
+    var currentStore = 'personal';
+    var currentList = '';
+    var includeDone = true;
+    var queryText = '';
+    var offset = 0;
+    var summary = { total_count: 0, open_count: 0, done_count: 0, duplicate_group_count: 0 };
+    var items = [];
+    var matchedCount = 0;
+    var loadedOnce = false;
+
+    function paintStoreControls() {
+      var isPersonal = currentStore === 'personal';
+      personalBtn.className = 'btn btn--sm lists-store-personal ' + (isPersonal ? 'btn--filled' : 'btn--outlined');
+      planBtn.className = 'btn btn--sm lists-store-plan ' + (!isPersonal ? 'btn--filled' : 'btn--outlined');
+      bucketSel.disabled = !isPersonal;
+      bucketSel.hidden = !isPersonal;
+      var showAmount = isPersonal && currentList === 'expenses';
+      amountInp.disabled = !showAmount;
+      amountInp.hidden = !showAmount;
+      reportBtn.hidden = !showAmount;
+    }
+
+    function paintSummary() {
+      summaryBox.textContent = '';
+      var total = Number(summary.total_count || 0);
+      var open = Number(summary.open_count || 0);
+      var done = Number(summary.done_count || 0);
+      var dups = Number(summary.duplicate_group_count || 0);
+      summaryBox.className = 'banner lists-summary' + (dups > 0 ? ' banner--warn' : '');
+      summaryBox.appendChild(h('div', { class: 'banner-body' }, [
+        h('b', { text: currentStore === 'plan' ? '计划清单汇总' : ('个人清单汇总' + (currentList ? ' · ' + currentList : '')) }),
+        h('span', { text: '总计 ' + String(total) + ' · 未完成 ' + String(open) + ' · 已完成 ' + String(done) + ' · 重复组 ' + String(dups) })
+      ]));
+    }
+
+    function paintPager() {
+      pagerBox.hidden = matchedCount <= 10 && offset === 0;
+      prevBtn.disabled = offset <= 0;
+      nextBtn.disabled = offset + 10 >= matchedCount;
+    }
+
+    function paintItems() {
+      listBox.textContent = '';
+      if (!items.length) {
+        listBox.appendChild(h('p', { class: 'list-empty', text: '暂无清单条目。' }));
+        paintPager();
+        return;
+      }
+      items.forEach(function (item) {
+        var id = String(item.id || '');
+        var done = item.done === true;
+        var bucket = String(item.list || (currentStore === 'plan' ? 'plan' : 'todo'));
+        var actions = h('div', { class: 'banner-actions' });
+        var toggleBtn = h('button', {
+          type: 'button',
+          class: 'btn btn--sm ' + (done ? 'btn--outlined lists-reopen-btn' : 'btn--tonal lists-complete-btn'),
+          text: done ? '重开' : '完成'
+        });
+        toggleBtn.addEventListener('click', function () {
+          mutateList(done ? 'reopen' : 'complete', { id: id }, done ? '已重开条目' : '已完成条目');
+        });
+        var removeBtn = h('button', { type: 'button', class: 'btn btn--danger btn--sm lists-remove-btn', text: '删除' });
+        removeBtn.addEventListener('click', function () {
+          mutateList('remove', { id: id }, '已删除条目');
+        });
+        actions.appendChild(toggleBtn);
+        actions.appendChild(removeBtn);
+
+        var badges = [
+          h('span', { class: 'badge lists-item-bucket', text: bucket }),
+          h('span', { class: 'badge lists-item-status', text: done ? '已完成' : '待办' })
+        ];
+        if (item.amount !== undefined && item.amount !== null && String(item.amount) !== '') {
+          badges.push(h('span', { class: 'badge lists-item-amount', text: '¥' + String(item.amount) }));
+        }
+
+        listBox.appendChild(h('div', { class: 'memory-item lists-item' }, [
+          h('div', { class: 'memory-meta' }, [
+            h('b', { class: 'lists-item-text', text: String(item.text || '') }),
+            actions
+          ]),
+          h('div', { class: 'banner-actions lists-item-badges' }, badges)
+        ]));
+      });
+      paintPager();
+    }
+
+    function listUrl(start) {
+      var params = ['store=' + encodeURIComponent(currentStore), 'include_done=' + (includeDone ? 'true' : 'false')];
+      if (currentStore === 'personal' && currentList) params.push('list=' + encodeURIComponent(currentList));
+      if (queryText) params.push('query=' + encodeURIComponent(queryText));
+      if (start > 0) params.push('offset=' + String(start));
+      return '/api/lists?' + params.join('&');
+    }
+
+    // Read only on demand. PocketLists limits one store to 100 entries and a page to 10.
+    async function expenseReport() {
+      if (reportBtn.disabled || currentStore !== 'personal' || currentList !== 'expenses') return;
+      var revision = listRevision;
+      reportBtn.disabled = true;
+      report.textContent = '正在核对各页支出…';
+      var seen = new Set(), count = null, sum = 0, peak = 0;
+      var months = new Map();
+      try {
+        do {
+          var page = await api(listUrl(seen.size));
+          if (revision !== listRevision || !report.isConnected) return;
+          if (count === null) count = page.matched_count;
+          if (!Number.isInteger(count) || count > 100 || count < 0 || count !== page.matched_count ||
+              !Array.isArray(page.items) || page.items.length !== Math.min(10, count - seen.size)) {
+            throw new Error('分页数量变化，请刷新重试');
+          }
+          page.items.forEach(function (item) {
+            if (!item.id || seen.has(item.id) || item.list !== 'expenses' || !/^\d{1,8}(\.\d{1,2})?$/.test(item.amount)) {
+              throw new Error('记录重复或金额无效，请刷新重试');
+            }
+            seen.add(item.id);
+            var cents = Math.round(Number(item.amount) * 100);
+            sum += cents;
+            peak = Math.max(peak, cents);
+            var date = new Date(Number(item.created_ms));
+            var month = item.created_ms && isFinite(date.getTime())
+              ? date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') : '时间未知';
+            months.set(month, (months.get(month) || 0) + cents);
+          });
+        } while (seen.size < count);
+        report.textContent = '';
+        if (!count) { report.textContent = '无匹配支出。'; return; }
+        function money(cents) { return '¥' + (cents / 100).toFixed(2); }
+        report.appendChild(h('div', { class: 'insight-metrics' }, [
+          ['总支出', money(sum)], ['笔数', count], ['平均每笔', money(Math.round(sum / count))], ['最大单笔', money(peak)]
+        ].map(function (pair) {
+          return h('div', { class: 'insight-total' }, [h('span', { text: pair[0] }), h('strong', { text: pair[1] })]);
+        })));
+        report.appendChild(h('div', { class: 'row-hint', text: '按本地记账月份 · 当前筛选的全部匹配项' }));
+        Array.from(months.keys()).sort().reverse().forEach(function (month) {
+          report.appendChild(h('div', { class: 'expense-month' }, [
+            h('span', { text: month }),
+            h('meter', { min: 0, max: sum || 1, value: months.get(month), 'aria-label': month + ' 支出占比' }),
+            h('strong', { text: money(months.get(month)) })
+          ]));
+        });
+      } catch (err) {
+        if (revision === listRevision) report.textContent = '统计中止 · ' + errorText(err);
+      } finally {
+        if (revision === listRevision) reportBtn.disabled = false;
+      }
+    }
+
+    async function fetchLists() {
+      var revision = ++listRevision;
+      reportBtn.disabled = false;
+      report.textContent = '';
+      listBox.textContent = '';
+      summaryBox.textContent = '';
+      pagerBox.hidden = true;
+      statusEl.dataset.tone = 'running';
+      statusEl.textContent = '正在加载清单…';
+      try {
+        var res = await api(listUrl(offset));
+        if (revision !== listRevision) return;
+        if (offset && Number.isInteger(res.matched_count) && offset >= res.matched_count) {
+          offset = Math.max(0, Math.floor((res.matched_count - 1) / 10) * 10);
+          return fetchLists();
+        }
+        summary = res.summary && typeof res.summary === 'object'
+          ? res.summary
+          : { total_count: 0, open_count: 0, done_count: 0, duplicate_group_count: 0 };
+        items = Array.isArray(res.items) ? res.items : [];
+        matchedCount = typeof res.matched_count === 'number' ? res.matched_count : items.length;
+        paintSummary();
+        paintItems();
+        statusEl.dataset.tone = 'ok';
+        statusEl.textContent = '匹配 ' + String(matchedCount) + ' 条';
+      } catch (err) {
+        if (revision !== listRevision) return;
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '加载失败：' + errorText(err);
+      }
+    }
+
+    async function mutateList(action, extra, okMsg) {
+      var body = { store: currentStore, action: action };
+      if (currentStore === 'personal' && currentList) body.list = currentList;
+      if (extra) {
+        for (var k in extra) {
+          if (Object.prototype.hasOwnProperty.call(extra, k)) body[k] = extra[k];
+        }
+      }
+      try {
+        var res = await api('/api/lists', { method: 'POST', json: body });
+        if (action === 'merge_duplicates') {
+          var merged = Number(res.merged_count || 0);
+          showToast('已合并 ' + String(merged) + ' 条重复项');
+        } else {
+          showToast(okMsg);
+        }
+        await fetchLists();
+        return true;
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+        return false;
+      }
+    }
+
+    async function addItem() {
+      var text = addInp.value.trim();
+      if (!text || text.length > 240) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '条目内容须为 1 至 240 字';
+        return;
+      }
+      var extra = { text: text };
+      if (currentStore === 'personal' && currentList === 'expenses') {
+        var amt = amountInp.value.trim();
+        if (!/^[0-9]{1,8}(\.[0-9]{1,2})?$/.test(amt) || !(Number(amt) > 0)) {
+          statusEl.dataset.tone = 'bad';
+          statusEl.textContent = '请输入正数金额，最多两位小数';
+          return;
+        }
+        extra.amount = amt;
+      }
+      addBtn.disabled = true;
+      try {
+        var ok = await mutateList('add', extra, '已添加条目');
+        if (ok) {
+          addInp.value = '';
+          amountInp.value = '';
+        }
+      } finally {
+        addBtn.disabled = false;
+      }
+    }
+
+    personalBtn.addEventListener('click', function () {
+      if (currentStore === 'personal') return;
+      currentStore = 'personal';
+      offset = 0;
+      paintStoreControls();
+      fetchLists();
+    });
+    planBtn.addEventListener('click', function () {
+      if (currentStore === 'plan') return;
+      currentStore = 'plan';
+      currentList = '';
+      bucketSel.value = '';
+      offset = 0;
+      paintStoreControls();
+      fetchLists();
+    });
+    bucketSel.addEventListener('change', function () {
+      currentList = bucketSel.value || '';
+      offset = 0;
+      paintStoreControls();
+      fetchLists();
+    });
+    doneToggle.addEventListener('change', function () {
+      includeDone = !!doneToggle.checked;
+      offset = 0;
+      fetchLists();
+    });
+    searchBtn.addEventListener('click', function () {
+      queryText = searchInp.value.trim();
+      offset = 0;
+      fetchLists();
+    });
+    reloadBtn.addEventListener('click', fetchLists);
+    mergeBtn.addEventListener('click', function () {
+      mutateList('merge_duplicates', null, '已合并重复项');
+    });
+    addBtn.addEventListener('click', addItem);
+    prevBtn.addEventListener('click', function () {
+      offset = Math.max(0, offset - 10);
+      fetchLists();
+    });
+    nextBtn.addEventListener('click', function () {
+      if (offset + 10 < matchedCount) {
+        offset += 10;
+        fetchLists();
+      }
+    });
+
+    el.appendChild(h('div', { class: 'row-control' }, [
+      h('div', { class: 'banner-actions' }, [personalBtn, planBtn, bucketSel, reportBtn]),
+      summaryBox,
+      h('div', { class: 'field' }, [searchInp, doneLabel, searchBtn, reloadBtn, mergeBtn]),
+      report,
+      h('div', { class: 'field' }, [addInp, amountInp, addBtn]),
+      listBox,
+      pagerBox,
+      statusEl
+    ]));
+
+    paintStoreControls();
+    paintSummary();
+    paintItems();
+    registry.push({
+      sync: function () {
+        if (state.ready && !loadedOnce) {
+          loadedOnce = true;
+          fetchLists();
+        }
+      }
+    });
+    return el;
+  }
+
+  /* ---------------- 专用面板：多模型交叉评审 (/api/review) ---------------- */
+  function renderModelReviewManagerRow(row) {
+    var el = rowShell(row, 'row--block');
+    var infoEl = h('div', { class: 'row-hint review-info', text: '正在读取可用 HTTPS 供应商档案…' });
+    var firstSel = h('select', { class: 'input input--sm review-first-select', 'aria-label': '评审模型 A' });
+    var secondSel = h('select', { class: 'input input--sm review-second-select', 'aria-label': '评审模型 B' });
+    var synthToggle = h('input', { class: 'review-synth-toggle', type: 'checkbox' });
+    var synthLabelText = h('span', { text: ' 启用主模型综合（仅使用当前活跃档案）' });
+    var synthLabel = h('label', { class: 'review-synth-label' }, [synthToggle, synthLabelText]);
+    var roundsSel = h('select', { class: 'input input--sm review-rounds-select', 'aria-label': '评审轮数' }, [
+      h('option', { value: '1', text: '1 轮' }),
+      h('option', { value: '2', text: '2 轮' }),
+      h('option', { value: '3', text: '3 轮' })
+    ]);
+    roundsSel.value = '1';
+    var promptInp = h('textarea', {
+      class: 'textarea review-prompt-input', rows: '3', maxlength: '2000',
+      placeholder: '输入待交叉评审的任务或问题（1–2000 字）', 'aria-label': '评审提示词'
+    });
+    var budgetEl = h('div', { class: 'row-hint review-budget', text: '' });
+    var refreshBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm review-refresh-btn', text: '刷新档案' });
+    var startBtn = h('button', { type: 'button', class: 'btn btn--filled btn--sm review-start-btn', text: '开始评审' });
+    var statusEl = h('div', { class: 'action-result review-status', role: 'status' });
+    var reportsBox = h('div', { class: 'list review-reports' });
+
+    var reviewState = {
+      available: false,
+      sessionId: null,
+      sessionTitle: '',
+      profiles: [],
+      activeProfileId: null,
+      callBudget: 0,
+      requestRetries: 0,
+      reports: []
+    };
+    var loadedOnce = false;
+
+    function computeMaxCalls() {
+      var rounds = Math.min(3, Math.max(1, Number(roundsSel.value) || 1));
+      var useSynth = !!synthToggle.checked && !!reviewState.activeProfileId;
+      var minCalls = rounds * 2 + (useSynth ? 1 : 0);
+      var retries = Math.max(0, Number(reviewState.requestRetries) || 0);
+      var budget = Math.max(0, Number(reviewState.callBudget) || 0);
+      return {
+        rounds: rounds,
+        useSynth: useSynth,
+        minCalls: minCalls,
+        retries: retries,
+        budget: budget,
+        maxCalls: Math.min(budget, minCalls * (retries + 1))
+      };
+    }
+
+    function paintBudget() {
+      var c = computeMaxCalls();
+      budgetEl.textContent = '请求预算：最少 ' + String(c.minCalls) + ' 次 · 本次上限 ' + String(c.maxCalls) + ' / ' + String(c.budget) + ' 次 · 重试 ' + String(c.retries) + ' 次';
+    }
+
+    function fillSelect(sel, profiles, preferredId) {
+      var prev = sel.value;
+      sel.textContent = '';
+      if (!profiles.length) {
+        sel.appendChild(h('option', { value: '', text: '无可用 HTTPS 档案' }));
+        sel.value = '';
+        return;
+      }
+      profiles.forEach(function (p) {
+        var label = String(p.name || p.id || '') + ' · ' + String(p.model || '') + (p.host ? ' (' + String(p.host) + ')' : '');
+        sel.appendChild(h('option', { value: String(p.id || ''), text: label }));
+      });
+      var hasPrev = profiles.some(function (p) { return p.id === prev; });
+      if (hasPrev) sel.value = prev;
+      else if (preferredId && profiles.some(function (p) { return p.id === preferredId; })) sel.value = preferredId;
+      else sel.value = String(profiles[0].id || '');
+    }
+
+    function paintReports() {
+      reportsBox.textContent = '';
+      var list = Array.isArray(reviewState.reports) ? reviewState.reports : [];
+      if (!list.length) {
+        reportsBox.appendChild(h('p', { class: 'list-empty', text: '暂无评审报告。' }));
+        return;
+      }
+      list.forEach(function (rep) {
+        var title = rep && rep.supplier ? ('来源：' + String(rep.supplier)) : '最近一次评审报告';
+        reportsBox.appendChild(h('div', { class: 'memory-item review-report-item' }, [
+          h('div', { class: 'memory-meta' }, [h('b', { text: title })]),
+          h('pre', { class: 'review-report-text', text: String((rep && rep.text) || '') })
+        ]));
+      });
+    }
+
+    function paintState() {
+      var profiles = Array.isArray(reviewState.profiles) ? reviewState.profiles : [];
+      var active = profiles.find(function (p) { return p.id === reviewState.activeProfileId; }) || null;
+      if (!reviewState.available) {
+        infoEl.textContent = '当前运行时不可用或未就绪，暂时无法启动多模型评审。';
+      } else {
+        infoEl.textContent = '当前会话：' + String(reviewState.sessionTitle || reviewState.sessionId || '—') + ' · 可用档案：' + String(profiles.length) + ' 套（仅展示主机与模型，不含密钥）';
+      }
+      fillSelect(firstSel, profiles, profiles[0] && profiles[0].id);
+      fillSelect(secondSel, profiles, (profiles[1] && profiles[1].id) || (profiles[0] && profiles[0].id));
+      synthToggle.disabled = !active;
+      if (!active) synthToggle.checked = false;
+      synthLabelText.textContent = active
+        ? (' 启用主模型综合（' + String(active.name || active.id) + '）')
+        : ' 启用主模型综合（当前活跃档案不可用或未钉扎）';
+      startBtn.disabled = !reviewState.available || profiles.length < 2;
+      paintBudget();
+      paintReports();
+    }
+
+    async function fetchReview() {
+      statusEl.dataset.tone = 'running';
+      statusEl.textContent = '正在加载评审状态…';
+      try {
+        var res = await api('/api/review');
+        reviewState = {
+          available: res.available === true,
+          sessionId: res.sessionId || null,
+          sessionTitle: res.sessionTitle || '',
+          profiles: Array.isArray(res.profiles) ? res.profiles : [],
+          activeProfileId: res.activeProfileId || null,
+          callBudget: typeof res.callBudget === 'number' ? res.callBudget : 0,
+          requestRetries: typeof res.requestRetries === 'number' ? res.requestRetries : 0,
+          reports: Array.isArray(res.reports) ? res.reports : []
+        };
+        paintState();
+        statusEl.dataset.tone = reviewState.available ? 'ok' : 'warn';
+        statusEl.textContent = reviewState.available ? '评审状态已同步' : '评审服务暂不可用';
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '加载失败：' + errorText(err);
+      }
+    }
+
+    async function startReview() {
+      if (!reviewState.available || !reviewState.sessionId) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '当前会话或运行时不可用';
+        return;
+      }
+      var firstId = String(firstSel.value || '').trim();
+      var secondId = String(secondSel.value || '').trim();
+      if (!firstId || !secondId || firstId === secondId) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '请选择两套不同的评审档案';
+        return;
+      }
+      var prompt = promptInp.value;
+      if (!prompt.trim() || prompt.length > 2000) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '评审提示词须为 1 至 2000 字';
+        return;
+      }
+      var c = computeMaxCalls();
+      if (c.budget < c.minCalls || c.maxCalls < c.minCalls) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '子模型请求额度不足（至少需要 ' + String(c.minCalls) + ' 次）';
+        return;
+      }
+      var payload = {
+        sessionId: reviewState.sessionId,
+        prompt: prompt,
+        firstProfileId: firstId,
+        secondProfileId: secondId,
+        rounds: c.rounds,
+        maxCalls: c.maxCalls,
+        retries: c.retries,
+        chinese: true
+      };
+      if (c.useSynth && reviewState.activeProfileId) {
+        payload.synthesizerProfileId = reviewState.activeProfileId;
+      }
+      startBtn.disabled = true;
+      statusEl.dataset.tone = 'running';
+      statusEl.textContent = '正在提交评审任务…';
+      try {
+        await api('/api/review/start', { method: 'POST', json: payload });
+        showToast('已启动多模型评审');
+        statusEl.dataset.tone = 'ok';
+        statusEl.textContent = '已提交评审任务';
+        await fetchReview();
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      } finally {
+        startBtn.disabled = !reviewState.available || reviewState.profiles.length < 2;
+      }
+    }
+
+    synthToggle.addEventListener('change', paintBudget);
+    roundsSel.addEventListener('change', paintBudget);
+    refreshBtn.addEventListener('click', fetchReview);
+    startBtn.addEventListener('click', startReview);
+
+    el.appendChild(h('div', { class: 'row-control' }, [
+      infoEl,
+      h('div', { class: 'field' }, [firstSel, secondSel, roundsSel]),
+      synthLabel,
+      promptInp,
+      budgetEl,
+      h('div', { class: 'banner-actions' }, [startBtn, refreshBtn]),
+      statusEl,
+      reportsBox
+    ]));
+
+    paintState();
+    registry.push({
+      sync: function () {
+        if (state.ready && !loadedOnce) {
+          loadedOnce = true;
+          fetchReview();
+        }
+      }
+    });
+    return el;
+  }
+
+  /* ---------------- 专用面板：工作区脚本管理 (/api/scripts) ---------------- */
+  function renderScriptsManagerRow(row) {
+    var el = rowShell(row, 'row--block');
+    var reloadBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm scripts-refresh-btn', text: '刷新列表' });
+    var listBox = h('div', { class: 'list scripts-list' });
+
+    var idInp = h('input', {
+      class: 'input input--sm script-id-input', type: 'text',
+      placeholder: '脚本 ID（如 check_env）', 'aria-label': '脚本 ID'
+    });
+    var pathInp = h('input', {
+      class: 'input input--sm script-path-input', type: 'text',
+      placeholder: 'scripts/check.sh', 'aria-label': '脚本相对路径'
+    });
+    var descInp = h('input', {
+      class: 'input input--sm script-desc-input', type: 'text', maxlength: '256',
+      placeholder: '脚本说明（可选）', 'aria-label': '脚本说明'
+    });
+    var timeoutInp = h('input', {
+      class: 'input input--sm script-timeout-input', type: 'number', min: '500', max: '30000', step: '500', value: '5000',
+      placeholder: '超时 ms', 'aria-label': '脚本超时毫秒'
+    });
+    var schemaInp = h('textarea', {
+      class: 'textarea script-schema-input', rows: '2',
+      placeholder: '参数模式 JSON 数组，如 []', 'aria-label': '脚本参数模式 JSON'
+    });
+    schemaInp.value = '[]';
+    var regBtn = h('button', { type: 'button', class: 'btn btn--filled btn--sm script-register-btn', text: '登记脚本' });
+    var statusEl = h('div', { class: 'action-result scripts-status', role: 'status' });
+    var outputBox = h('div', { class: 'memory-item scripts-output', role: 'region', 'aria-label': '脚本执行输出' });
+
+    var scripts = [];
+    var loadedOnce = false;
+
+    function paintOutput(result) {
+      outputBox.textContent = '';
+      if (!result) {
+        outputBox.appendChild(h('p', { class: 'list-empty', text: '尚未执行脚本。' }));
+        return;
+      }
+      var head = '状态：' + String(result.status || 'unknown');
+      if (result.exit_code !== null && result.exit_code !== undefined) head += ' · 退出码：' + String(result.exit_code);
+      if (result.error_type) head += ' · 错误：' + String(result.error_type);
+      if (result.truncated) head += ' · 输出已截断';
+      outputBox.appendChild(h('div', { class: 'memory-meta' }, [h('b', { text: head })]));
+      if (result.stdout) {
+        outputBox.appendChild(h('div', { class: 'row-hint', text: 'stdout' }));
+        outputBox.appendChild(h('pre', { class: 'script-stdout', text: String(result.stdout) }));
+      }
+      if (result.stderr) {
+        outputBox.appendChild(h('div', { class: 'row-hint', text: 'stderr' }));
+        outputBox.appendChild(h('pre', { class: 'script-stderr', text: String(result.stderr) }));
+      }
+    }
+
+    async function fetchScripts() {
+      statusEl.dataset.tone = 'running';
+      statusEl.textContent = '正在加载工作区脚本…';
+      try {
+        var res = await api('/api/scripts');
+        scripts = Array.isArray(res.scripts) ? res.scripts : [];
+        paintItems();
+        statusEl.dataset.tone = 'ok';
+        statusEl.textContent = '共 ' + scripts.length + ' 个已登记脚本';
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '加载失败：' + errorText(err);
+      }
+    }
+
+    async function registerScript() {
+      var id = idInp.value.trim();
+      var relPath = pathInp.value.trim();
+      var desc = descInp.value.trim();
+      var timeoutMs = Number(timeoutInp.value.trim());
+      if (!/^[a-z][a-z0-9_-]{1,39}$/.test(id)) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '脚本 ID 须匹配 ^[a-z][a-z0-9_-]{1,39}$';
+        return;
+      }
+      if (!relPath || relPath.indexOf('scripts/') !== 0) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '脚本路径须以 scripts/ 开头';
+        return;
+      }
+      if (!isFinite(timeoutMs) || Math.floor(timeoutMs) !== timeoutMs || timeoutMs < 500 || timeoutMs > 30000) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '超时须为 500 至 30000 的整数毫秒';
+        return;
+      }
+      var schema;
+      try {
+        schema = JSON.parse(schemaInp.value.trim() || '[]');
+      } catch (e) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '参数模式不是合法 JSON 数组';
+        return;
+      }
+      if (!Array.isArray(schema)) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '参数模式必须是 JSON 数组';
+        return;
+      }
+      regBtn.disabled = true;
+      try {
+        await api('/api/scripts/register', {
+          method: 'POST',
+          json: {
+            id: id,
+            relativePath: relPath,
+            description: desc,
+            argsSchema: schema,
+            timeoutMs: timeoutMs
+          }
+        });
+        showToast('已登记脚本');
+        await fetchScripts();
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      } finally {
+        regBtn.disabled = false;
+      }
+    }
+
+    async function removeScript(id) {
+      try {
+        await api('/api/scripts/remove', { method: 'POST', json: { id: id } });
+        showToast('已移除脚本登记');
+        await fetchScripts();
+      } catch (err) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      }
+    }
+
+    async function runScript(id, rawArgs) {
+      var parsedArgs = {};
+      var trimmed = String(rawArgs || '').trim();
+      if (trimmed) {
+        try {
+          parsedArgs = JSON.parse(trimmed);
+        } catch (e) {
+          statusEl.dataset.tone = 'bad';
+          statusEl.textContent = '运行参数不是合法 JSON 对象';
+          return;
+        }
+        if (!parsedArgs || typeof parsedArgs !== 'object' || Array.isArray(parsedArgs)) {
+          statusEl.dataset.tone = 'bad';
+          statusEl.textContent = '运行参数必须是 JSON 对象';
+          return;
+        }
+      }
+      statusEl.dataset.tone = 'running';
+      statusEl.textContent = '正在执行 ' + id + '…';
+      try {
+        var res = await api('/api/scripts/run', { method: 'POST', json: { id: id, args: parsedArgs } });
+        paintOutput(res);
+        statusEl.dataset.tone = res.ok ? 'ok' : 'warn';
+        statusEl.textContent = res.ok ? ('执行完成：' + id) : ('执行结束：' + String(res.status || res.error_type || 'failed'));
+      } catch (err) {
+        if (err && err.data) paintOutput(err.data);
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = errorText(err);
+      }
+    }
+
+    function paintItems() {
+      listBox.textContent = '';
+      if (!scripts.length) {
+        listBox.appendChild(h('p', { class: 'list-empty', text: '暂无已登记的工作区脚本。' }));
+        return;
+      }
+      scripts.forEach(function (item) {
+        var id = String(item.id || '');
+        var relPath = String(item.relative_path || item.relativePath || '');
+        var sha = String(item.sha256 || '');
+        var shaShort = sha ? sha.slice(0, 12) : '—';
+        var ver = item.version != null ? ('v' + String(item.version)) : 'v1';
+        var timeout = item.timeout_ms != null ? (String(item.timeout_ms) + 'ms') : '—';
+        var desc = String(item.description || '');
+        var argsInp = h('input', {
+          class: 'input input--sm script-args-input', type: 'text',
+          placeholder: '运行参数 JSON，如 {}', 'aria-label': '脚本运行参数 JSON'
+        });
+        argsInp.value = '{}';
+        var runBtn = h('button', { type: 'button', class: 'btn btn--tonal btn--sm script-run-btn', text: '运行' });
+        var delBtn = h('button', { type: 'button', class: 'btn btn--danger btn--sm script-remove-btn', text: '移除' });
+        runBtn.addEventListener('click', function () { return runScript(id, argsInp.value); });
+        delBtn.addEventListener('click', function () { return removeScript(id); });
+
+        listBox.appendChild(h('div', { class: 'memory-item script-item' }, [
+          h('div', { class: 'memory-meta' }, [
+            h('b', { class: 'script-title', text: id }),
+            h('div', { class: 'banner-actions' }, [runBtn, delBtn])
+          ]),
+          h('div', { class: 'row-hint script-meta', text: relPath + ' · ' + shaShort + ' · ' + ver + ' · ' + timeout }),
+          desc ? h('div', { class: 'row-hint script-desc', text: desc }) : null,
+          argsInp
+        ]));
+      });
+    }
+
+    regBtn.addEventListener('click', registerScript);
+    reloadBtn.addEventListener('click', fetchScripts);
+
+    el.appendChild(h('div', { class: 'row-control' }, [
+      h('div', { class: 'field' }, [reloadBtn]),
+      listBox,
+      h('div', { class: 'field' }, [idInp, pathInp, timeoutInp]),
+      descInp,
+      schemaInp,
+      h('div', { class: 'banner-actions' }, [regBtn]),
+      statusEl,
+      outputBox
+    ]));
+
+    paintItems();
+    paintOutput(null);
+    registry.push({
+      sync: function () {
+        if (state.ready && !loadedOnce) {
+          loadedOnce = true;
+          fetchScripts();
+        }
+      }
+    });
+    return el;
+  }
+
   /* ---------------- 专用面板：手机传图到手表 (/api/chat/draft-image) ---------------- */
   function compressImageFile(file) {
     return new Promise(function (resolve, reject) {
@@ -1553,6 +2798,10 @@
       }]
     },
     {
+      id: 'tasks', title: '任务工作台', sub: '查看正在运行的智能体、待审批任务与工具进度', icon: 'tasks',
+      sections: [], render: renderTaskBoard
+    },
+    {
       id: 'model', title: '模型与连接', sub: '接口协议、凭据、模型能力矩阵与采样微调', icon: 'model',
       sections: [{
         title: '基础接口', rows: [
@@ -1577,6 +2826,10 @@
           { id: 'reasoningEffort', type: 'segmented', label: '推理强度', hint: '控制推理模型的思考预算等级', keys: ['reasoningEffort'], def: 'MEDIUM', options: [{ v: 'LOW', t: '低' }, { v: 'MEDIUM', t: '中' }, { v: 'HIGH', t: '高' }], kw: 'reasoningEffort 推理 强度 思考' },
           { id: 'samplingTopP', type: 'slider', label: 'topP 核采样', hint: '累积概率上限，1.0 表示不裁剪', min: 0.05, max: 1, step: 0.05, int: false, round: 2, fmt: function (v) { return Number(v).toFixed(2); }, keys: ['samplingTopP'], def: 1.0, kw: 'samplingTopP topP 核采样 概率' },
           { id: 'providerManagedSearchEnabled', type: 'switch', label: '供应商托管搜索', hint: '由服务商执行联网检索', keys: ['providerManagedSearchEnabled'], def: false, kw: 'search 搜索 联网 托管' }
+        ]
+      }, {
+        title: '多模型交叉评审', rows: [
+          { id: 'modelReviewManager', type: 'modelReviewManager', label: '多模型交叉评审 (/api/review)', hint: '选择两套已配置的 HTTPS 供应商档案执行交叉评审，可选主模型综合（不展示或传输密钥）', kw: 'review 多模型 交叉评审 综合 model review' }
         ]
       }]
     },
@@ -1706,15 +2959,33 @@
           { id: 'toolDeviceStatusEnabled', type: 'switch', label: '设备状态', hint: '读取电量、存储与运行状态', keys: ['toolDeviceStatusEnabled'], def: true, kw: 'device status 设备状态' },
           { id: 'toolVibrateEnabled', type: 'switch', label: '振动反馈', hint: '允许触发马达振动', keys: ['toolVibrateEnabled'], def: true, kw: 'vibrate 振动' },
           { id: 'toolMatrixDensityEnabled', type: 'switch', label: '点阵密度', hint: '允许调整点阵密度', keys: ['toolMatrixDensityEnabled'], def: true, kw: 'matrix density 点阵' },
+          { id: 'toolPowerModeEnabled', type: 'switch', label: '电源模式', hint: '允许切换省电 / 性能模式', keys: ['toolPowerModeEnabled'], def: true, kw: 'power 电源模式' },
+          { id: 'toolWeatherEnabled', type: 'switch', label: '天气查询', hint: '允许查询天气', keys: ['toolWeatherEnabled'], def: true, kw: 'weather 天气' },
           { id: 'toolWebSearchEnabled', type: 'switch', label: '联网搜索', hint: '允许联网检索网页', keys: ['toolWebSearchEnabled'], def: true, kw: 'web search 联网搜索' },
           { id: 'toolClockEnabled', type: 'switch', label: '闹钟与倒计时', hint: '允许 Agent 把闹钟和倒计时交给系统时钟应用', keys: ['toolClockEnabled'], def: true, kw: 'alarm timer 闹钟 计时器 倒计时' },
           { id: 'toolCalendarEnabled', type: 'switch', label: '新建日程', hint: '打开手表日历的新建界面并预填内容', keys: ['toolCalendarEnabled'], def: true, kw: 'calendar event 日程 日历' }
+        ]
+      }, {
+        title: '提醒管理', rows: [
+          { id: 'reminderManager', type: 'reminderManager', label: '提醒列表与调度 (/api/reminders)', hint: '查看权限就绪与待对账计数，快速新建、暂停/恢复、取消或延后提醒', kw: 'reminder 提醒 闹钟 重复 暂停 恢复 稍后 snooze cancel pause resume repeat' }
+        ]
+      }, {
+        title: '清单与计划', rows: [
+          { id: 'listsManager', type: 'listsManager', label: '清单与计划管理 (/api/lists)', hint: '切换个人清单与计划账本，搜索、新增、完成/重开、删除及合并重复项', kw: 'lists checklist todo shopping notes expenses plan 清单 计划 待办 购物 笔记 记账 去重 merge_duplicates' }
+        ]
+      }, {
+        title: '工作区脚本管理', rows: [
+          { id: 'scriptsManager', type: 'scriptsManager', label: '工作区脚本 (/api/scripts)', hint: '登记、移除或执行 workspace/scripts/ 下的受限脚本（校验 SHA-256 与参数模式）', kw: 'scripts 脚本 工作区 workspace sha256 run register remove' }
         ]
       }, {
         title: 'Agent 调度与权限矩阵', rows: [
           { id: 'toolApprovalPolicy', type: 'segmented', label: '全局审批策略', hint: '全部确认或不确认会覆盖普通工具的审查等级。建议保留风险确认', keys: ['toolApprovalPolicy'], def: 'RISKY', options: [{ v: 'ALWAYS', t: '全部确认' }, { v: 'RISKY', t: '风险确认' }, { v: 'NEVER', t: '不确认' }], kw: 'toolApprovalPolicy 审批 策略' },
           { id: 'parallelToolCalls', type: 'switch', label: '并行工具调用', hint: '允许模型单轮同时发起多个无依赖工具', keys: ['parallelToolCalls'], def: true, kw: 'parallelToolCalls 并行 工具' },
           { id: 'maxAgentSteps', type: 'slider', label: '单轮最大推理步数', hint: '限制 Agent 单次任务最多连续执行的工具步数', min: 1, max: 100, step: 1, unit: '步', keys: ['maxAgentSteps'], def: 24, kw: 'maxAgentSteps 步数 上限' },
+          { id: 'modelCallBudget', type: 'slider', label: '子模型请求上限', hint: '同一任务的所有子代理共享次数，网络重试也计入', min: 1, max: 32, step: 1, int: true, unit: '次', keys: ['modelCallBudget'], def: 8, kw: 'modelCallBudget 子代理 模型 额度' },
+          { id: 'modelRepeatLimit', type: 'slider', label: '连续相同请求上限', hint: '限制子模型连续发送相同请求的次数，设为 1 时只发一次', min: 1, max: 5, step: 1, int: true, unit: '次', keys: ['modelRepeatLimit'], def: 3, kw: 'modelRepeatLimit 子代理 重复 重试' },
+          { id: 'modelRunTimeoutSeconds', type: 'slider', label: '子代理总时限', hint: '从首次调用子代理起计时，同一任务的后续调用、审批等待和重试共享时限', min: 30, max: 600, step: 30, int: true, unit: '秒', keys: ['modelRunTimeoutSeconds'], def: 120, kw: 'modelRunTimeoutSeconds 子代理 超时' },
+          { id: 'maxConcurrentTasks', type: 'slider', label: '并发任务上限', hint: '等待审批也占用名额。调低上限不会停止已有任务。低内存手表建议保留 1 个', min: 1, max: 3, step: 1, int: true, unit: '个', keys: ['maxConcurrentTasks'], def: 1, kw: 'maxConcurrentTasks 并发 后台 任务' },
           { id: 'idleSpinStopAfter', type: 'slider', label: '空转熔断步数', hint: '连续重复相同调用达到该次数后中断', min: 2, max: 8, step: 1, unit: '次', keys: ['idleSpinStopAfter'], def: 5, kw: 'idleSpinStopAfter 空转 熔断' },
           { id: 'toolResultMaxChars', type: 'slider', label: '工具返回字符上限', hint: '单次工具结果注入上下文的最大长度', min: 500, max: 50000, step: 500, int: true, unit: '字', keys: ['toolResultMaxChars'], def: 8000, kw: 'toolResultMaxChars 工具 结果 上限' },
           { id: 'shellCommandTimeoutMs', type: 'slider', label: 'Shell 默认超时', hint: '特权命令默认超时毫秒数（1000–120000）', min: 1000, max: 120000, step: 1000, int: true, fmt: function (v) { return Math.round(Number(v) / 1000) + 's'; }, keys: ['shellCommandTimeoutMs'], def: 15000, kw: 'shellCommandTimeoutMs 命令 超时' },
@@ -1768,7 +3039,7 @@
         title: '表冠与触觉', rows: [
           { id: 'rotaryGain', type: 'slider', label: '表冠滚动增益', hint: '调节旋转表冠滚动灵敏度', min: 0.5, max: 3.0, step: 0.1, int: false, round: 1, fmt: function (v) { return Number(v).toFixed(1) + 'x'; }, keys: ['rotaryGain'], def: 1.0, kw: 'rotaryGain 表冠 灵敏度 滚动' },
           { id: 'bottomBarAutoHideMs', type: 'slider', label: '底栏收起延时', hint: '滚动变淡后多久自动收成弧条', min: 1000, max: 8000, step: 1000, int: true, fmt: function (v) { return Math.round(Number(v) / 1000) + 's'; }, keys: ['bottomBarAutoHideMs'], def: 3000, kw: 'bottomBarAutoHideMs 底栏 收起 延时' },
-          { id: 'hapticsEnabled', type: 'switch', label: '触觉反馈', hint: '点按、滚动与确认时触发震动反馈', keys: ['hapticsEnabled'], def: true, kw: 'hapticsEnabled 触觉 震动' },
+          { id: 'hapticsEnabled', type: 'switch', label: '触觉反馈', hint: '点按与确认时触发震动反馈', keys: ['hapticsEnabled'], def: true, kw: 'hapticsEnabled 触觉 震动' },
           { id: 'hapticStrength', type: 'slider', label: '震动强度', hint: '无级调节手表操作与滚动的触觉反馈力度', min: 0.05, max: 1.0, step: 0.01, int: false, round: 2, fmt: function (v) { return Math.round(Number(v) * 100) + '%'; }, keys: ['hapticStrength'], def: 0.35, kw: 'hapticStrength hapticAmplitude 震动 强度' }
         ]
       }, {
@@ -1900,9 +3171,15 @@
   }
 
   /* ---------------- 骨架 / 页面渲染 ---------------- */
+  function clearPage() {
+    if (disposePage) disposePage();
+    disposePage = null;
+    dom.content.textContent = '';
+  }
+
   function renderSkeleton() {
     state.rendered = false;
-    dom.content.textContent = '';
+    clearPage();
     dom.content.dataset.page = state.page || '';
     var wrap = h('div', { class: 'content-in' }, [
       h('div', { class: 'sk sk-title' }),
@@ -1935,6 +3212,10 @@
       case 'modelConfigs': el = renderModelConfigsRow(row); break;
       case 'toolRules': el = renderToolRulesRow(row); break;
       case 'memoryManager': el = renderMemoryManagerRow(row); break;
+      case 'reminderManager': el = renderReminderManagerRow(row); break;
+      case 'listsManager': el = renderListsManagerRow(row); break;
+      case 'modelReviewManager': el = renderModelReviewManagerRow(row); break;
+      case 'scriptsManager': el = renderScriptsManagerRow(row); break;
       case 'imagePush': el = renderImagePushRow(row); break;
       default: el = h('div', { class: 'row', text: row.label }); break;
     }
@@ -1945,7 +3226,7 @@
     registry = [];
     state.rendered = true;
     var p = pageById(state.page) || PAGES[0];
-    dom.content.textContent = '';
+    clearPage();
     dom.content.dataset.page = p.id;
 
     var wrap = h('div', { class: 'content-in' }, [
@@ -1958,18 +3239,1412 @@
       ])
     ]);
 
-    p.sections.forEach(function (sec) {
-      var card = h('div', { class: 'card' });
-      sec.rows.forEach(function (row) { addRow(card, row); });
-      wrap.appendChild(h('section', { class: 'group', dataset: { page: p.id } }, [
-        h('h2', { class: 'group-title', text: sec.title }),
-        card
-      ]));
-    });
+    if (typeof p.render === 'function') {
+      wrap.appendChild(p.render());
+    } else {
+      p.sections.forEach(function (sec) {
+        var card = h('div', { class: 'card' });
+        sec.rows.forEach(function (row) { addRow(card, row); });
+        wrap.appendChild(h('section', { class: 'group', dataset: { page: p.id } }, [
+          h('h2', { class: 'group-title', text: sec.title }),
+          card
+        ]));
+      });
+    }
 
     dom.content.appendChild(wrap);
     document.title = p.title + ' · KRONO 控制台';
     syncAll();
+  }
+
+  /* ---------------- 任务快照工作台 ---------------- */
+  function taskStatus(task) {
+    if (task && task.waitingApproval === true) return { tone: 'approval', label: '需要审批' };
+    var raw = task && typeof task.status === 'string' ? task.status.trim().toUpperCase() : '';
+    if (task && task.recoveryRequired === true) return { tone: 'recovery', label: '需要恢复' };
+    if (task && task.checkpointRecoveryState === 'RECOVERY_REQUIRED') return { tone: 'recovery', label: '需要恢复' };
+    if (task && task.checkpointRecoveryState === 'WAITING_APPROVAL') return { tone: 'approval', label: '需要审批' };
+    if (task && task.running === true) return { tone: 'running', label: '运行中' };
+    if (raw === 'WAITING_APPROVAL') return { tone: 'approval', label: '需要审批' };
+    if (raw === 'IDLE') return { tone: 'idle', label: '空闲' };
+    if (raw === 'RUNNING' || raw === 'ACTIVE') return { tone: 'running', label: '运行中' };
+    if (raw === 'PENDING' || raw === 'QUEUED' || raw === 'SCHEDULED') return { tone: 'queued', label: '等待执行' };
+    if (raw === 'COMPLETED' || raw === 'SUCCEEDED' || raw === 'DONE') return { tone: 'done', label: '已完成' };
+    if (raw === 'VERIFIED') return { tone: 'done', label: '已完成' };
+    if (raw === 'UNVERIFIED') return { tone: 'unknown', label: '待验证' };
+    if (raw === 'VALIDATION_FAILED') return { tone: 'failed', label: '验证失败' };
+    if (raw === 'RECOVERY_REQUIRED') return { tone: 'recovery', label: '需要恢复' };
+    if (raw === 'UNKNOWN') return { tone: 'unknown', label: '未确认' };
+    if (raw === 'NOT_RUN') return { tone: 'not-run', label: '未执行' };
+    if (raw === 'FAILED' || raw === 'ERROR') return { tone: 'failed', label: '执行失败' };
+    if (raw === 'CANCELLED' || raw === 'CANCELED' || raw === 'STOPPED' || raw === 'INTERRUPTED') return { tone: 'stopped', label: '已停止' };
+    return { tone: 'unknown', label: '状态未知' };
+  }
+
+  function taskEvidence(task) {
+    var labels = [];
+    var harnessState = task && typeof task.harnessState === 'string'
+      ? task.harnessState.trim().toUpperCase() : '';
+    var harnessStateLabels = {
+      AVAILABLE: ['Harness状态：可用', 'reported'],
+      NO_RUN_ID: ['Harness状态：未关联运行', 'unknown'],
+      UNAVAILABLE: ['Harness状态：不可用', 'unknown']
+    };
+    if (harnessState && harnessStateLabels[harnessState]) {
+      labels.push({ text: harnessStateLabels[harnessState][0], tone: harnessStateLabels[harnessState][1] });
+    } else {
+      labels.push({ text: 'Harness状态未知', tone: 'unknown' });
+    }
+
+    var eventCount = task && task.harnessEventCount;
+    if (harnessState === 'AVAILABLE' && typeof eventCount === 'number' && Number.isSafeInteger(eventCount) && eventCount >= 0 && eventCount <= 4096) {
+      labels.push({ text: 'Harness事件：' + eventCount, tone: 'reported' });
+    }
+    var latestEvent = harnessState === 'AVAILABLE' && task && task.latestSafeHarnessEvent;
+    if (latestEvent && typeof latestEvent === 'object' && !Array.isArray(latestEvent)) {
+      var eventKinds = {
+        TASK_STARTED: '任务已开始',
+        MODEL_TURN_STARTED: '模型轮次已开始',
+        TOOL_REQUESTED: '工具调用已请求',
+        TOOL_RESULT_RECORDED: '工具结果已记录',
+        HANDOFF_STARTED: '子代理交接已开始',
+        HANDOFF_COMPLETED: '子代理交接已完成',
+        SNAPSHOT_SAVED: '快照已保存',
+        TASK_STOPPED: '任务已停止',
+        TASK_FAILED: '任务失败'
+      };
+      var eventKind = typeof latestEvent.kind === 'string' ? latestEvent.kind.trim().toUpperCase() : '';
+      var eventSequence = latestEvent.sequence;
+      if (eventKinds[eventKind] && typeof eventSequence === 'number' && Number.isSafeInteger(eventSequence) && eventSequence > 0) {
+        var eventParts = ['最近事件：' + eventKinds[eventKind], '序号 ' + eventSequence];
+        eventParts.push(latestEvent.durable === true ? '已持久记录' : '持久状态未知');
+        if (typeof latestEvent.terminal === 'boolean') eventParts.push(latestEvent.terminal ? '终态' : '非终态');
+        var eventOutcome = typeof latestEvent.toolOutcome === 'string' ? latestEvent.toolOutcome.trim().toUpperCase() : '';
+        var eventOutcomeLabels = {
+          REPORTED_OK: '工具报告成功', FAILED: '工具报告失败', DECLINED: '工具报告拒绝',
+          UNKNOWN: '工具结果未知', NOT_RUN: '工具未执行'
+        };
+        if (eventKind === 'TOOL_RESULT_RECORDED' && eventOutcomeLabels[eventOutcome]) {
+          eventParts.push(eventOutcomeLabels[eventOutcome]);
+        }
+        labels.push({ text: eventParts.join(' · '), tone: 'reported' });
+      }
+    }
+    if (harnessState === 'AVAILABLE' && task && task.harnessEventsTruncated === true) {
+      labels.push({ text: 'Harness事件摘要已截断', tone: 'unknown' });
+    }
+
+    var recoveryState = task && typeof task.checkpointRecoveryState === 'string'
+      ? task.checkpointRecoveryState.trim().toUpperCase() : '';
+    var recoveryStateLabels = {
+      NO_CHECKPOINT: ['恢复状态：无检查点', 'unknown'],
+      EXECUTION_IN_PROGRESS: ['恢复状态：执行中', 'running'],
+      RECOVERY_REQUIRED: ['恢复状态：需要恢复', 'recovery'],
+      WAITING_APPROVAL: ['恢复状态：等待审批', 'approval'],
+      COMPLETED: ['恢复状态：已完成', 'done'],
+      FAILED: ['恢复状态：执行失败', 'failed'],
+      CANCELLED: ['恢复状态：已取消', 'stopped'],
+      INTERRUPTED: ['恢复状态：已中断', 'stopped'],
+      UNAVAILABLE: ['恢复状态：不可用', 'unknown']
+    };
+    if (recoveryState && recoveryStateLabels[recoveryState]) {
+      labels.push({ text: recoveryStateLabels[recoveryState][0], tone: recoveryStateLabels[recoveryState][1] });
+    } else if (task && task.recoveryRequired === true) {
+      // Compatibility for an older API response; new responses use the explicit
+      // checkpointRecoveryState and omit the legacy boolean/reason pair.
+      labels.push({ text: '恢复状态：需要恢复', tone: 'recovery' });
+    } else {
+      labels.push({ text: '恢复状态：不可用', tone: 'unknown' });
+    }
+
+    var receipt = task && typeof task.receiptOutcome === 'string'
+      ? task.receiptOutcome.trim().toUpperCase() : '';
+    var receiptLabels = {
+      REPORTED_OK: ['工具回执：报告成功', 'reported'],
+      UNKNOWN: ['工具回执：未知', 'unknown'],
+      NOT_RUN: ['工具回执：未执行', 'not-run'],
+      DECLINED: ['工具回执：已拒绝', 'declined'],
+      FAILED: ['工具回执：失败', 'failed']
+    };
+    if (receipt && receiptLabels[receipt]) {
+      labels.push({ text: receiptLabels[receipt][0], tone: receiptLabels[receipt][1] });
+    }
+    if (task && task.receiptCursorPresent === true) {
+      labels.push({ text: '检查点含回执游标（未独立核验）', tone: 'unknown' });
+    }
+    var verifierState = task && typeof task.verifierState === 'string'
+      ? task.verifierState.trim().toUpperCase() : '';
+    var verifierLabels = {
+      NOT_PRESENT: ['独立核验器未接入', 'unknown'],
+      UNAVAILABLE: ['独立核验状态不可用', 'unknown'],
+      NOT_RUN: ['独立核验未运行', 'unknown'],
+      PENDING: ['独立核验待运行', 'unknown'],
+      VERIFIED: ['独立核验通过', 'done'],
+      PASSED: ['独立核验通过', 'done'],
+      UNVERIFIED: ['独立核验待确认', 'unknown'],
+      FAILED: ['独立核验失败', 'failed'],
+      INVALID: ['独立核验失败', 'failed'],
+      UNKNOWN: ['独立核验状态未知', 'unknown']
+    };
+    if (verifierState && verifierLabels[verifierState]) {
+      labels.push({ text: verifierLabels[verifierState][0], tone: verifierLabels[verifierState][1] });
+    } else {
+      labels.push({ text: '独立核验状态不可用', tone: 'unknown' });
+    }
+    // recoveryReason is a bounded detail code from ConsoleBridge, never free-form
+    // tool output. Keep the UI explicit about the recovery gate while refusing to
+    // surface an unrecognized value as if it were trusted evidence.
+    var recoveryReason = task && typeof task.recoveryReason === 'string'
+      ? task.recoveryReason.trim().toUpperCase() : '';
+    var recoveryLabels = {
+      TOOL_RESULT_UNKNOWN: '工具结果未知',
+      PENDING_AWAIT_UNKNOWN: '等待回执未确认',
+      RECEIPT_NOT_FOUND: '未找到持久回执',
+      JOURNAL_ERROR: '回执日志异常',
+      OWNER_MISMATCH: '任务所有者不匹配',
+      RECEIPT_CONFLICT: '回执发生冲突'
+    };
+    if (recoveryReason && recoveryLabels[recoveryReason]) {
+      labels.push({ text: recoveryLabels[recoveryReason], tone: 'recovery' });
+    }
+    return labels;
+  }
+
+  function loopPhaseLabel(value) {
+    var phase = typeof value === 'string' ? value.trim().toUpperCase() : '';
+    var labels = {
+      WAITING_APPROVAL: '等待审批',
+      TOOL_EXECUTING: '工具执行中',
+      MODEL_THINKING: '模型处理中',
+      RUNNING: '循环运行中'
+    };
+    return labels[phase] || '';
+  }
+
+  // The API deliberately exposes a narrow task snapshot rather than a raw
+  // event log. Build a presentation sequence from those trusted fields and
+  // label it as a snapshot projection; never imply ordering or timestamps that
+  // the endpoint did not provide.
+  function taskSnapshotSequence(task, status, phaseLabel, evidence, activeToolNames, activeTools, completedTools) {
+    var steps = [{ label: '任务状态', value: status.label, tone: status.tone }];
+    if (phaseLabel) steps.push({ label: '循环阶段', value: phaseLabel, tone: 'running' });
+    if (activeToolNames.length) {
+      steps.push({ label: '当前工具', value: activeToolNames.join('、'), tone: 'running' });
+    } else if (activeTools > 0) {
+      steps.push({ label: '当前工具', value: '活动工具 ' + activeTools, tone: 'running' });
+    }
+    if (completedTools > 0) {
+      steps.push({ label: '工具结果', value: '已完成 ' + completedTools, tone: 'done' });
+    }
+    evidence.forEach(function (item) {
+      steps.push({ label: '运行证据', value: item.text, tone: item.tone });
+    });
+    return steps;
+  }
+
+  function taskCount(value) {
+    var n = Number(value);
+    return isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+
+  // The server already emits name-only tool values. Keep the UI defensive when
+  // a stale/proxy response contains a display string with arguments: retain
+  // only the first token and the same portable name alphabet used by ConsoleApi.
+  function taskToolName(value) {
+    if (typeof value !== 'string') return '';
+    var token = value.trim().split(/\s+/, 1)[0] || '';
+    return token.replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 96);
+  }
+
+  function taskCreatedAt(value) {
+    var ms = Number(value);
+    if (!isFinite(ms) || ms <= 0) return '';
+    var date = new Date(ms);
+    if (!isFinite(date.getTime())) return '';
+    try {
+      return new Intl.DateTimeFormat('zh-CN', {
+        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
+      }).format(date);
+    } catch (e) { return ''; }
+  }
+
+  function taskCreatedAtIso(value) {
+    var ms = Number(value);
+    if (!isFinite(ms) || ms <= 0) return '';
+    var date = new Date(ms);
+    if (!isFinite(date.getTime())) return '';
+    try { return date.toISOString(); } catch (e) { return ''; }
+  }
+
+  function renderTaskBoard() {
+    var data = [];
+    var loaded = false;
+    var active = false;
+    var failed = false;
+    var timer = 0;
+    var request = null;
+    var streamController = null;
+    var streamDeadline = 0;
+    var streamRevision = 0;
+    var sseUnsupported = false;
+    var authFailed = false;
+    var controlBusy = false;
+    var reqSeq = 0;
+    var board = h('section', { class: 'task-workbench', 'aria-label': '任务工作台', 'aria-busy': 'false' });
+    var evidenceController = renderEvidencePanel();
+    var toggle = h('input', { type: 'checkbox', role: 'switch', class: 'task-auto-refresh', 'aria-label': '自动刷新任务' });
+    toggle.checked = taskAutoRefresh;
+    var syncLabel = h('span');
+    var totalValue = h('strong', { class: 'task-metric-value', text: '—' });
+    var runningValue = h('strong', { class: 'task-metric-value', text: '—' });
+    var approvalValue = h('strong', { class: 'task-metric-value', text: '—' });
+    var summary = h('p', { class: 'task-workbench-note', role: 'status', 'aria-live': 'polite', text: '正在读取任务快照…' });
+    var composerInput = h('input', {
+      type: 'text', class: 'input task-composer-input', placeholder: '输入要发给手表的任务…',
+      maxlength: '4096', 'aria-label': '任务指令', spellcheck: 'false', autocomplete: 'off'
+    });
+    var composerButton = h('button', {
+      type: 'button', class: 'btn btn--filled task-composer-send', text: '发送任务'
+    });
+    var composerStatus = h('span', { class: 'task-composer-status', role: 'status', 'aria-live': 'polite', text: '' });
+    var refreshButton = h('button', {
+      type: 'button', class: 'btn btn--tonal task-refresh', 'aria-label': '刷新任务快照'
+    }, [h('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, [
+      h('path', { d: 'M20 7v5h-5M4 17v-5h5' }), h('path', { d: 'M5.6 9a7 7 0 0 1 11.8-2L20 12M4 12l2.6 5a7 7 0 0 0 11.8-2' })
+    ]), h('span', { text: '刷新' })]);
+    var list = h('div', { class: 'task-list', role: 'list', 'aria-label': '任务列表' });
+    var updatedAt = h('span', { class: 'task-updated', text: '' });
+
+    var metrics = h('div', { class: 'task-metrics', 'aria-label': '任务概览' }, [
+      h('div', { class: 'task-metric task-metric--total' }, [h('span', { class: 'task-metric-label', text: '全部任务' }), totalValue]),
+      h('div', { class: 'task-metric task-metric--running' }, [h('span', { class: 'task-metric-label', text: '运行中' }), runningValue]),
+      h('div', { class: 'task-metric task-metric--approval' }, [h('span', { class: 'task-metric-label', text: '待审批' }), approvalValue])
+    ]);
+
+    function makeRequestId() {
+      if (typeof crypto !== 'undefined' && crypto && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+      }
+      reqSeq += 1;
+      return 'req-' + Date.now() + '-' + reqSeq + '-' + Math.random().toString(36).slice(2, 10);
+    }
+
+    async function sendControl(path, body, okText, clearComposer) {
+      if (controlBusy) return;
+      controlBusy = true;
+      composerButton.disabled = true;
+      composerStatus.dataset.tone = 'running';
+      composerStatus.textContent = '正在发送指令…';
+      try {
+        await api(path, { method: 'POST', json: body, timeout: 12000 });
+        if (clearComposer) composerInput.value = '';
+        composerStatus.dataset.tone = 'ok';
+        composerStatus.textContent = okText;
+        showToast(okText);
+        if (!document.hidden && board.isConnected) await refresh();
+      } catch (err) {
+        if (err && err.kind === 'unauthorized') {
+          state.tokenStatus = 'invalid';
+          paintTopbar();
+          setAuthBanner();
+        }
+        composerStatus.dataset.tone = 'bad';
+        composerStatus.textContent = errorText(err);
+        showToast(errorText(err), 'bad');
+      } finally {
+        controlBusy = false;
+        composerButton.disabled = false;
+      }
+    }
+
+    function startTask() {
+      var prompt = String(composerInput.value || '').trim();
+      if (!prompt) {
+        composerStatus.dataset.tone = 'bad';
+        composerStatus.textContent = '请输入任务内容';
+        return Promise.resolve();
+      }
+      return sendControl('/api/tasks/start', { prompt: prompt, requestId: makeRequestId() }, '已发送任务', true);
+    }
+
+    composerButton.addEventListener('click', startTask);
+    composerInput.addEventListener('keydown', function (e) {
+      if (e && e.key === 'Enter') {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        startTask();
+      }
+    });
+
+    function paintList() {
+      list.textContent = '';
+      if (!data.length) {
+        list.appendChild(h('div', { class: 'task-empty', role: 'status' }, [
+          h('span', { class: 'task-empty-mark', 'aria-hidden': 'true', text: '○' }),
+          h('strong', { text: loaded ? '此刻没有任务' : '任务快照尚未载入' }),
+          h('span', { text: loaded ? '有新任务时，重新整理后会显示在这里。' : '点击右上角刷新，再试一次。' })
+        ]));
+        return;
+      }
+
+      data.forEach(function (task) {
+        if (!task || typeof task !== 'object') return;
+        var status = taskStatus(task);
+        var title = typeof task.title === 'string' ? task.title.trim().slice(0, 64) : '';
+        var taskId = typeof task.id === 'string' ? task.id.trim() : '';
+        var isWaiting = task.waitingApproval === true || status.tone === 'approval';
+        var isRunning = !isWaiting && (task.running === true || status.tone === 'running');
+        var approvalReqId = typeof task.approvalRequestId === 'string' ? task.approvalRequestId.trim() : '';
+        var approvalToolName = taskToolName(task.approvalToolName);
+        var activeTools = taskCount(task.activeToolCount);
+        var completedTools = taskCount(task.completedToolCount);
+        var activeToolNames = Array.isArray(task.activeToolNames)
+          ? task.activeToolNames.map(taskToolName).filter(Boolean).slice(0, 4)
+          : [];
+        var phaseLabel = loopPhaseLabel(task.loopPhase);
+        var timestamp = taskCreatedAt(task.createdAtMs);
+        var timestampIso = taskCreatedAtIso(task.createdAtMs);
+        var evidence = taskEvidence(task);
+        var snapshotSequence = taskSnapshotSequence(task, status, phaseLabel, evidence, activeToolNames, activeTools, completedTools);
+        var meta = h('div', { class: 'task-card-meta' }, [
+          h('span', { class: 'task-tool-count', text: '活动工具 ' + activeTools }),
+          h('span', { class: 'task-meta-dot', 'aria-hidden': 'true', text: '·' }),
+          h('span', { class: 'task-tool-count', text: '已完成 ' + completedTools })
+        ]);
+        evidence.forEach(function (item) {
+          meta.appendChild(h('span', { class: 'task-evidence', dataset: { tone: item.tone }, text: item.text }));
+        });
+        if (timestamp && timestampIso) meta.appendChild(h('time', { class: 'task-time', dateTime: timestampIso, text: timestamp }));
+        if (phaseLabel) meta.appendChild(h('span', { class: 'task-loop-phase', dataset: { tone: 'running' }, text: phaseLabel }));
+        if (activeToolNames.length) {
+          meta.appendChild(h('span', {
+            class: 'task-active-tools',
+            title: '当前工具调用（仅名称）',
+            text: '调用：' + activeToolNames.join('、')
+          }));
+        }
+        var sequence = h('ul', {
+          class: 'task-snapshot-list',
+          role: 'list',
+          'aria-label': '运行快照摘要'
+        });
+        snapshotSequence.forEach(function (step) {
+          sequence.appendChild(h('li', { class: 'task-snapshot-step', dataset: { tone: step.tone } }, [
+            h('span', { class: 'task-snapshot-step-marker', 'aria-hidden': 'true' }),
+            h('span', { class: 'task-snapshot-step-label', text: step.label }),
+            h('strong', { class: 'task-snapshot-step-value', text: step.value })
+          ]));
+        });
+        var copyChildren = [
+          h('div', { class: 'task-card-titleline' }, [
+            h('h3', { class: 'task-card-title', text: title || '未命名任务' }),
+            h('span', { class: 'task-status', dataset: { tone: status.tone } }, [
+              h('span', { class: 'task-status-dot', 'aria-hidden': 'true' }),
+              h('span', { text: status.label })
+            ])
+          ]),
+          meta,
+          h('h4', { class: 'task-snapshot-heading', text: '运行快照摘要' }),
+          sequence,
+          h('p', {
+            class: 'task-snapshot-note',
+            text: '展示后端当前任务与持久事件摘要；持久记录不等于独立核验，未提供事件日志时不推断工具先后或耗时。'
+          })
+        ];
+        var actionKids = [];
+        if (taskId && isWaiting && approvalReqId) {
+          if (approvalToolName) {
+            actionKids.push(h('span', { class: 'task-approval-tool', text: '审批工具：' + approvalToolName }));
+          }
+          actionKids.push(h('button', {
+            type: 'button', class: 'btn btn--filled btn--sm task-action-approve', text: '批准一次',
+            onclick: function () {
+              return sendControl('/api/tasks/approve', {
+                sessionId: taskId,
+                approvalRequestId: approvalReqId,
+                decision: 'ALLOW_ONCE',
+                requestId: makeRequestId()
+              }, '已批准一次', false);
+            }
+          }));
+          actionKids.push(h('button', {
+            type: 'button', class: 'btn btn--danger btn--sm task-action-deny', text: '拒绝',
+            onclick: function () {
+              return sendControl('/api/tasks/approve', {
+                sessionId: taskId,
+                approvalRequestId: approvalReqId,
+                decision: 'DENY',
+                requestId: makeRequestId()
+              }, '已拒绝操作', false);
+            }
+          }));
+        } else if (taskId && isRunning) {
+          actionKids.push(h('button', {
+            type: 'button', class: 'btn btn--outlined btn--sm task-action-stop', text: '停止',
+            onclick: function () {
+              return sendControl('/api/tasks/stop', {
+                sessionId: taskId,
+                requestId: makeRequestId()
+              }, '已发送停止指令', false);
+            }
+          }));
+        }
+        if (actionKids.length) {
+          copyChildren.push(h('div', { class: 'task-card-actions' }, actionKids));
+        }
+        list.appendChild(h('article', { class: 'task-card', dataset: { tone: status.tone }, role: 'listitem' }, [
+          h('div', { class: 'task-card-copy' }, copyChildren)
+        ]));
+      });
+    }
+
+    function paintSummary(payload, error) {
+      if (error) {
+        summary.textContent = (loaded ? '更新失败，仍显示上次读取的数据。' : '暂时无法读取任务。') +
+          errorText(error) + '。请手动刷新。';
+        return;
+      }
+      var truncated = !!(payload && payload.truncated);
+      var total = taskCount(payload && payload.total);
+      var shown = data.length;
+      summary.textContent = truncated
+        ? ('显示 ' + shown + ' / ' + total + ' 项。列表已达上限，请在手表端查看完整任务。')
+        : ('已同步 ' + total + ' 项任务。此处只展示任务状态与工具计数。');
+    }
+
+    function applyPayload(payload) {
+      if (!payload || !Array.isArray(payload.tasks)) throw ApiError('parse', '任务快照格式无效');
+      data = payload.tasks.slice(0, 50);
+      loaded = true;
+      var running = data.filter(function (task) { return task && task.waitingApproval !== true && (task.running === true || taskStatus(task).tone === 'running'); }).length;
+      var approvals = data.filter(function (task) { return task && task.waitingApproval === true; }).length;
+      active = running + approvals > 0;
+      failed = false;
+      authFailed = false;
+      totalValue.textContent = String(taskCount(payload.total));
+      runningValue.textContent = String(running);
+      approvalValue.textContent = String(approvals);
+      updatedAt.textContent = '更新于 ' + new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date());
+      paintList();
+      paintSummary(payload, null);
+    }
+
+    function schedule() {
+      clearTimeout(timer);
+      if (taskAutoRefresh && (active || !sseUnsupported) && !failed && !request && !streamController && !document.hidden && board.isConnected) {
+        timer = setTimeout(refresh, TASK_REFRESH_MS);
+      }
+    }
+
+    function paintSyncLabel() {
+      syncLabel.textContent = !taskAutoRefresh ? '自动同步已暂停'
+        : sseUnsupported ? '运行或待审批时每 ' + (TASK_REFRESH_MS / 1000) + ' 秒刷新'
+        : '实时同步任务，断流后自动重连';
+    }
+
+    function finish() {
+      request = null;
+      board.setAttribute('aria-busy', 'false');
+      refreshButton.disabled = false;
+      refreshButton.classList.remove('is-loading');
+    }
+
+    function stopStream() {
+      clearTimeout(streamDeadline);
+      if (!streamController) return;
+      var current = streamController;
+      streamController = null;
+      current.abort();
+    }
+
+    function recoverStream(controller, timedOut) {
+      if (streamController !== controller) return;
+      stopStream();
+      if (!taskAutoRefresh || failed || document.hidden || !board.isConnected) return;
+      if (!loaded || timedOut) {
+        summary.textContent = '实时连接中断，正在重新读取任务快照…';
+        refresh();
+      } else {
+        summary.textContent = '实时连接中断，仍显示上次快照。' + (TASK_REFRESH_MS / 1000) + ' 秒后重连。';
+        schedule();
+      }
+    }
+
+    function watchStream(controller, timeoutMs) {
+      // The watch sends ": ping" every 15s, including when no tasks are active.
+      clearTimeout(streamDeadline);
+      streamDeadline = setTimeout(function () { recoverStream(controller, true); }, timeoutMs);
+    }
+
+    function stop() {
+      clearTimeout(timer);
+      stopStream();
+      if (!request) return;
+      if (request.controller) request.controller.abort();
+      finish();
+    }
+
+    function offline() {
+      stop();
+      failed = true;
+      paintSummary(null, ApiError('network', '网络已断开'));
+    }
+
+    function restartUpdates(allowAuthRecovery) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (authFailed && !allowAuthRecovery) return;
+      failed = false;
+      if (allowAuthRecovery) authFailed = false;
+      if (document.hidden || !board.isConnected || streamController || request) return;
+      clearTimeout(timer);
+      resumeUpdates();
+    }
+
+    function onOnline() {
+      restartUpdates(false);
+    }
+
+    function resumeUpdates() {
+      if (failed || request || document.hidden || !board.isConnected) return;
+      if (!evidenceController.loaded) evidenceController.refresh();
+      if (taskAutoRefresh && !sseUnsupported) startStream();
+      else if (!loaded || (taskAutoRefresh && active)) refresh();
+    }
+
+    function onVisibility() {
+      if (document.hidden) stop();
+      else resumeUpdates();
+    }
+
+    function onPageHide() {
+      stop();
+    }
+
+    function onPageShow() {
+      resumeUpdates();
+    }
+
+    function parseSseFrames(buffer, onFrame) {
+      var normalized = buffer.replace(/\r\n/g, '\n');
+      var parts = normalized.split('\n\n');
+      var rest = parts.pop();
+      parts.forEach(function (chunk) {
+        var eventName = 'message';
+        var dataLines = [];
+        chunk.split('\n').forEach(function (line) {
+          if (!line || line.charAt(0) === ':') return;
+          var colon = line.indexOf(':');
+          var field = colon < 0 ? line : line.slice(0, colon);
+          var value = colon < 0 ? '' : line.slice(colon + 1);
+          if (value.charAt(0) === ' ') value = value.slice(1);
+          if (field === 'event') eventName = value;
+          else if (field === 'data') dataLines.push(value);
+        });
+        if (dataLines.length) onFrame(eventName, dataLines.join('\n'));
+      });
+      return rest;
+    }
+
+    async function startStream() {
+      if (sseUnsupported || streamController || failed || !taskAutoRefresh || document.hidden || !board.isConnected) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return offline();
+      var controller = typeof AbortController === 'function' ? new AbortController() : null;
+      if (!controller) {
+        sseUnsupported = true;
+        paintSyncLabel();
+        if (!loaded) refresh();
+        else schedule();
+        return;
+      }
+      streamController = controller;
+      if (loaded) summary.textContent = '正在连接实时更新，仍显示上次快照。';
+      watchStream(controller, 9000);
+      var headers = { Accept: 'text/event-stream' };
+      if (state.token) headers['X-Console-Token'] = state.token;
+      var res;
+      try {
+        res = await fetch('/api/tasks/stream', {
+          method: 'GET',
+          headers: headers,
+          cache: 'no-store',
+          credentials: 'same-origin',
+          signal: controller.signal
+        });
+      } catch (err) {
+        recoverStream(controller);
+        return;
+      }
+      if (streamController !== controller) return;
+      if (!res || !res.ok || !res.body || typeof res.body.getReader !== 'function') {
+        if (res && (res.status === 401 || res.status === 403)) {
+          stop();
+          failed = true;
+          authFailed = true;
+          if (res.status === 403) {
+            paintSummary(null, ApiError('forbidden', '请求来源被拒绝', { status: 403 }));
+            return;
+          }
+          state.tokenStatus = 'invalid';
+          paintTopbar();
+          setAuthBanner();
+          paintSummary(null, ApiError('unauthorized', '访问码无效或缺失', { status: 401 }));
+          return;
+        }
+        if (res && (res.status === 404 || res.status === 405 || (res.ok && (!res.body || typeof res.body.getReader !== 'function')))) {
+          stopStream();
+          sseUnsupported = true;
+          paintSyncLabel();
+          refresh();
+        } else recoverStream(controller);
+        return;
+      }
+      clearTimeout(timer);
+      var reader = res.body.getReader();
+      var decoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8') : null;
+      var buffer = '';
+      try {
+        while (streamController === controller && !controller.signal.aborted && !document.hidden && board.isConnected) {
+          var next = await reader.read();
+          if (streamController !== controller || controller.signal.aborted) break;
+          if (!next || next.done) break;
+          if (next.value) {
+            watchStream(controller, 35000);
+            var text = decoder
+              ? decoder.decode(next.value, { stream: true })
+              : (typeof next.value === 'string' ? next.value : '');
+            buffer += text;
+            buffer = parseSseFrames(buffer, function (eventName, dataText) {
+              if (eventName !== 'tasks' && eventName !== 'message') return;
+              var parsed = null;
+              try { parsed = JSON.parse(dataText); } catch (e) { parsed = null; }
+              if (parsed) {
+                applyPayload(parsed);
+                streamRevision++;
+              }
+            });
+          }
+        }
+      } catch (err) {
+        // Stream aborted or disconnected; fall back to polling below when still active.
+      } finally {
+        if (typeof reader.releaseLock === 'function') {
+          try { reader.releaseLock(); } catch (e) { /* ignore */ }
+        }
+        recoverStream(controller);
+      }
+    }
+
+    async function refresh() {
+      if (request || document.hidden) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return offline();
+      clearTimeout(timer);
+      var revision = streamRevision;
+      var current = { controller: typeof AbortController === 'function' ? new AbortController() : null };
+      request = current;
+      board.setAttribute('aria-busy', 'true');
+      refreshButton.disabled = true;
+      refreshButton.classList.add('is-loading');
+      try {
+        var payload = await api('/api/tasks', { timeout: 9000, controller: current.controller });
+        if (request !== current || !board.isConnected || revision !== streamRevision) return;
+        applyPayload(payload);
+        evidenceController.refresh();
+        if (taskAutoRefresh && !sseUnsupported && !streamController) startStream();
+      } catch (err) {
+        if (request !== current || !board.isConnected) return;
+        if (err.kind === 'unauthorized' || err.kind === 'forbidden') {
+          authFailed = true;
+          stopStream();
+        } else if (revision !== streamRevision) return;
+        failed = true;
+        paintSummary(null, err);
+        if (!loaded) paintList();
+      } finally {
+        if (request === current) {
+          finish();
+          schedule();
+        }
+      }
+    }
+
+    toggle.addEventListener('change', function () {
+      taskAutoRefresh = toggle.checked;
+      paintSyncLabel();
+      if (!taskAutoRefresh) {
+        stopStream();
+        if (!failed && !request) summary.textContent = loaded ? '已暂停更新，仍显示上次快照。' : '已暂停更新，可手动刷新。';
+      } else if (!failed && !sseUnsupported) {
+        if (!loaded) summary.textContent = '正在读取任务快照…';
+        startStream();
+      } else if (!failed && !request) {
+        if (!loaded) refresh();
+        else summary.textContent = active ? '已恢复定时刷新。' : '暂无运行中或待审批的任务，可手动刷新。';
+      }
+      schedule();
+    });
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('offline', offline);
+    window.addEventListener('online', onOnline);
+    resumeTaskSync = function () { restartUpdates(true); };
+    disposePage = function () {
+      stop();
+      resumeTaskSync = null;
+      evidenceController.dispose();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('offline', offline);
+      window.removeEventListener('online', onOnline);
+    };
+    refreshButton.addEventListener('click', refresh);
+    board.appendChild(h('div', { class: 'task-workbench-head' }, [
+      h('div', { class: 'task-workbench-heading' }, [
+        h('span', { class: 'task-eyebrow', text: 'TASK OVERVIEW' }),
+        h('h2', { class: 'task-workbench-title', text: '工作中的智能体' }),
+        h('p', { class: 'task-workbench-description', text: '查看运行状态与工具进度，审批内容和任务正文不会在此展示。' })
+      ]),
+      refreshButton
+    ]));
+    board.appendChild(h('div', { class: 'task-composer' }, [
+      composerInput,
+      composerButton,
+      composerStatus
+    ]));
+    board.appendChild(metrics);
+    board.appendChild(h('div', { class: 'task-workbench-status' }, [
+      h('label', { class: 'task-auto' }, [
+        h('span', { class: 'switch' }, [
+          toggle, h('span', { class: 'switch-track' }, [h('span', { class: 'switch-knob' })])
+        ]),
+        syncLabel
+      ]),
+      updatedAt
+    ]));
+    board.appendChild(summary);
+    board.appendChild(list);
+    board.appendChild(evidenceController.element);
+    board.appendChild(renderBridgeCard());
+    paintSyncLabel();
+    paintList();
+    // renderPage attaches the completed wrapper after this function returns.
+    Promise.resolve().then(resumeUpdates);
+    return board;
+  }
+
+  /* ---------------- 只读运行证据面板 (/api/evidence) ---------------- */
+  var EVIDENCE_STAGE_KEYS = ['requested', 'opened', 'accepted', 'succeeded', 'failed', 'unsupported', 'unknown'];
+  var EVIDENCE_STAGE_LABELS = {
+    requested: '已请求',
+    opened: '已打开界面',
+    accepted: '已受理',
+    succeeded: '执行成功',
+    failed: '失败',
+    unsupported: '不支持',
+    unknown: '未知'
+  };
+  var EVIDENCE_LIMITATION_LABELS = {
+    cursor_existence_is_not_independent_verification: '回执游标存在不等于已完成独立核验',
+    no_cross_process_replay_enabled: '未启用跨进程重放（只读视图）',
+    no_independent_verifier_wired: '尚未接入独立外部核验器',
+    detached_live_snapshot_only: '分离模式下仅展示当前实时快照与本地存储',
+    checkpoint_store_unavailable: '检查点存储暂不可读',
+    harness_store_unavailable: 'Harness 事件存储暂不可读',
+    receipt_ledger_unavailable: '回执账本暂不可读',
+    manifest_store_unavailable: '未决调用清单暂不可读',
+    recent_invocations_truncated: '最近调用列表已截断（最多 20 条）'
+  };
+
+  function escText(value) {
+    return String(value == null ? '' : value);
+  }
+
+  function safeEvidenceCount(value) {
+    var n = Number(value);
+    return isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+  }
+
+  function isSafeEvidenceSessionFilter(raw) {
+    if (!raw) return true;
+    if (raw.length > 64 || raw === '.' || raw.indexOf('..') >= 0 || raw.indexOf('/') >= 0 || raw.indexOf('\\') >= 0) {
+      return false;
+    }
+    return /^[A-Za-z0-9_.:-]{1,64}$/.test(raw);
+  }
+
+  function renderEvidencePanel() {
+    var panel = h('section', { class: 'card evidence-panel', role: 'region', 'aria-label': '运行证据面板' });
+    var sourceBadge = h('span', { class: 'badge evidence-source-mode', text: '来源模式：—' });
+    var sessionInp = h('input', {
+      type: 'text',
+      class: 'input input--sm evidence-session-input',
+      maxlength: '64',
+      placeholder: '按会话 ID 筛选（可选）',
+      'aria-label': '证据筛选会话 ID',
+      spellcheck: 'false',
+      autocomplete: 'off'
+    });
+    var refreshBtn = h('button', {
+      type: 'button',
+      class: 'btn btn--outlined btn--sm evidence-refresh-btn',
+      text: '刷新证据'
+    });
+    var verificationBanner = h('div', { class: 'banner banner--warn evidence-verification-banner', role: 'status' });
+    var activeValue = h('strong', { class: 'task-metric-value evidence-active-count', text: '—' });
+    var waitingValue = h('strong', { class: 'task-metric-value evidence-waiting-count', text: '—' });
+    var unknownValue = h('strong', { class: 'task-metric-value evidence-unknown-count', text: '—' });
+    var metrics = h('div', { class: 'task-metrics evidence-counts', 'aria-label': '运行计数' }, [
+      h('div', { class: 'task-metric' }, [h('span', { class: 'task-metric-label', text: '运行中' }), activeValue]),
+      h('div', { class: 'task-metric' }, [h('span', { class: 'task-metric-label', text: '待审批' }), waitingValue]),
+      h('div', { class: 'task-metric' }, [h('span', { class: 'task-metric-label', text: '未决/未知' }), unknownValue])
+    ]);
+    var summaryBox = h('div', { class: 'list evidence-outcome-summary', 'aria-label': '结果阶段统计' });
+    var triage = h('div', { class: 'evidence-triage' });
+    var recent = [], stageFilter = '', toolFilter = '', pendingOnly = false, phaseButtons = [];
+    var invocationsBox = h('div', { class: 'list evidence-invocations', 'aria-label': '最近脱敏调用' });
+    var limitationsBox = h('ul', { class: 'list evidence-limitations', 'aria-label': '未验证边界与限制' });
+    var statusEl = h('div', { class: 'action-result evidence-status', role: 'status', text: '尚未读取运行证据。' });
+    var activeRequest = null;
+    var loaded = false;
+
+    function paintVerification(cursorPresent, verifiedIndependently) {
+      verificationBanner.textContent = '';
+      var hasCursor = cursorPresent === true;
+      var verified = verifiedIndependently === true;
+      verificationBanner.className = 'banner evidence-verification-banner' + (verified ? '' : ' banner--warn');
+      var title = verified
+        ? '已完成独立核验'
+        : (hasCursor ? '检测到回执游标（未独立核验）' : '未检测到回执游标 · 未独立核验');
+      var detail = verified
+        ? '外部核验器已确认。'
+        : '游标存在不代表独立核验通过；本面板仅提供只读摘要，不提供重放按钮。';
+      verificationBanner.appendChild(h('div', { class: 'banner-body' }, [
+        h('b', { text: title }),
+        h('span', { text: detail })
+      ]));
+    }
+
+    function paintOutcomeSummary(summary) {
+      summaryBox.textContent = '';
+      phaseButtons = [];
+      stageFilter = toolFilter = '';
+      pendingOnly = false;
+      var src = summary && typeof summary === 'object' ? summary : null;
+      if (!src) {
+        summaryBox.appendChild(h('p', { class: 'list-empty', text: '暂无结果阶段统计。' }));
+        return;
+      }
+      var row = h('div', { class: 'banner-actions evidence-stage-row' });
+      EVIDENCE_STAGE_KEYS.forEach(function (stage) {
+        var button = h('button', {
+          type: 'button', class: 'btn btn--sm evidence-stage-badge evidence-stage-' + stage,
+          text: EVIDENCE_STAGE_LABELS[stage] + ' ' + String(safeEvidenceCount(src[stage])),
+          onclick: function () {
+            stageFilter = stageFilter === stage ? '' : stage;
+            paintSelection();
+          }
+        });
+        phaseButtons.push(button);
+        row.appendChild(button);
+      });
+      summaryBox.appendChild(row);
+      var total = safeEvidenceCount(src.total_count);
+      var verifiedCount = safeEvidenceCount(src.verified_count);
+      var unverifiedCount = safeEvidenceCount(src.unverified_count);
+      summaryBox.appendChild(h('div', {
+        class: 'row-hint evidence-summary-totals',
+        text: '合计 ' + total + ' · 已核验回执 ' + verifiedCount + ' · 未核验 ' + unverifiedCount
+      }));
+    }
+
+    function paintInvocations(list) {
+      recent = Array.isArray(list) ? list.slice(0, 20).filter(function (v) { return v && typeof v === 'object'; }) : [];
+      paintSelection();
+    }
+
+    function invocationStage(item) {
+      return EVIDENCE_STAGE_KEYS.indexOf(item.stage) >= 0 ? item.stage : 'unknown';
+    }
+
+    function paintSelection() {
+      phaseButtons.forEach(function (button, i) {
+        button.setAttribute('aria-pressed', String(stageFilter === EVIDENCE_STAGE_KEYS[i]));
+      });
+      var tools = new Map();
+      var entries = recent.filter(function (item) {
+        var name = escText(item.tool_name || 'unknown_tool');
+        var group = tools.get(name) || { total: 0, unverified: 0, failed: 0 };
+        group.total++;
+        if (item.verified !== true) group.unverified++;
+        if (invocationStage(item) === 'failed') group.failed++;
+        tools.set(name, group);
+        return (!toolFilter || toolFilter === name) && (!stageFilter || stageFilter === invocationStage(item)) &&
+          (!pendingOnly || item.verified !== true);
+      });
+      triage.textContent = '';
+      var toolButtons = h('div', { class: 'banner-actions evidence-tools' });
+      Array.from(tools.entries()).sort(function (a, b) {
+        return b[1].failed - a[1].failed || b[1].unverified - a[1].unverified;
+      }).forEach(function (pair) {
+        var name = pair[0], group = pair[1];
+        toolButtons.appendChild(h('button', {
+          type: 'button', class: 'btn btn--sm evidence-tool-filter',
+          'aria-pressed': String(toolFilter === name),
+          text: name + ' · ' + group.total + ' 次 / ' + group.failed + ' 失败 / ' + group.unverified + ' 未核验',
+          onclick: function () { toolFilter = toolFilter === name ? '' : name; paintSelection(); }
+        }));
+      });
+      triage.appendChild(toolButtons);
+      triage.appendChild(h('div', { class: 'banner-actions' }, [
+        h('button', {
+          type: 'button', class: 'btn btn--sm evidence-pending', 'aria-pressed': String(pendingOnly),
+          text: '只看未核验', onclick: function () { pendingOnly = !pendingOnly; paintSelection(); }
+        }),
+        h('button', {
+          type: 'button', class: 'btn btn--sm btn--text evidence-reset', text: '清除筛选',
+          onclick: function () { stageFilter = toolFilter = ''; pendingOnly = false; paintSelection(); }
+        }),
+        h('span', { class: 'row-hint', role: 'status', text: '最近调用中匹配 ' + entries.length + ' / ' + recent.length })
+      ]));
+      invocationsBox.textContent = '';
+      if (!entries.length) {
+        invocationsBox.appendChild(h('p', { class: 'list-empty', text: recent.length ? '最近调用中没有匹配项。' : '暂无最近工具调用记录。' }));
+        return;
+      }
+      entries.forEach(function (item) {
+        if (!item || typeof item !== 'object') return;
+        var toolName = escText(item.tool_name || 'unknown_tool');
+        var stage = invocationStage(item);
+        var reason = escText(item.reason || 'unclassified');
+        var status = escText(item.status || stage);
+        var verified = item.verified === true;
+        invocationsBox.appendChild(h('div', { class: 'memory-item evidence-invocation-item' }, [
+          h('div', { class: 'memory-meta' }, [
+            h('b', { class: 'evidence-invocation-tool', text: toolName }),
+            h('span', {
+              class: 'badge evidence-invocation-stage',
+              dataset: { tone: verified ? 'ok' : (stage === 'failed' ? 'bad' : 'warn') },
+              text: EVIDENCE_STAGE_LABELS[stage] + ' · ' + (verified ? '已核验' : '未核验')
+            })
+          ]),
+          h('div', {
+            class: 'row-hint evidence-invocation-meta',
+            text: '状态：' + status + ' · 原因：' + reason
+          })
+        ]));
+      });
+    }
+
+    function paintLimitations(list) {
+      limitationsBox.textContent = '';
+      var entries = Array.isArray(list) ? list.slice(0, 12) : [];
+      if (!entries.length) {
+        limitationsBox.appendChild(h('li', { class: 'list-empty', text: '未上报额外边界限制。' }));
+        return;
+      }
+      entries.forEach(function (code) {
+        var key = escText(code);
+        var label = EVIDENCE_LIMITATION_LABELS[key] || key;
+        limitationsBox.appendChild(h('li', { class: 'row-hint evidence-limitation-item', text: label + ' (' + key + ')' }));
+      });
+    }
+
+    function applySnapshot(payload) {
+      if (!payload || payload.ok !== true) {
+        sourceBadge.textContent = '来源模式：不可用';
+        activeValue.textContent = '—';
+        waitingValue.textContent = '—';
+        unknownValue.textContent = '—';
+        paintVerification(false, false);
+        paintOutcomeSummary(null);
+        paintInvocations([]);
+        paintLimitations(['cursor_existence_is_not_independent_verification', 'no_cross_process_replay_enabled']);
+        statusEl.dataset.tone = 'warn';
+        statusEl.textContent = '证据端点未返回有效快照。';
+        return;
+      }
+      var mode = payload.source_mode === 'detached' ? 'detached' : (payload.source_mode === 'standard' ? 'standard' : 'unknown');
+      sourceBadge.textContent = '来源模式：' + mode;
+      activeValue.textContent = String(safeEvidenceCount(payload.active_run_count));
+      waitingValue.textContent = String(safeEvidenceCount(payload.waiting_approval_count));
+      unknownValue.textContent = String(safeEvidenceCount(payload.unresolved_unknown_count));
+      paintVerification(payload.receipt_cursor_present, payload.verified_independently);
+      paintOutcomeSummary(payload.outcome_summary);
+      paintInvocations(payload.recent_invocations);
+      paintLimitations(payload.limitations);
+      statusEl.dataset.tone = 'ok';
+      statusEl.textContent = payload.session_id
+        ? ('已读取会话 ' + escText(payload.session_id) + ' 的只读证据')
+        : '已读取全部会话的只读运行证据';
+    }
+
+    async function refresh() {
+      var filter = String(sessionInp.value || '').trim();
+      if (!isSafeEvidenceSessionFilter(filter)) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '会话 ID 格式无效（禁止路径分隔符或 ..）';
+        return;
+      }
+      if (activeRequest && activeRequest.controller) {
+        activeRequest.controller.abort();
+      }
+      var current = { controller: typeof AbortController === 'function' ? new AbortController() : null };
+      activeRequest = current;
+      refreshBtn.disabled = true;
+      statusEl.dataset.tone = 'running';
+      statusEl.textContent = '正在读取运行证据…';
+      var path = filter ? ('/api/evidence?sessionId=' + encodeURIComponent(filter)) : '/api/evidence';
+      try {
+        var payload = await api(path, { method: 'GET', timeout: 9000, controller: current.controller });
+        if (activeRequest !== current) return;
+        loaded = true;
+        applySnapshot(payload);
+      } catch (err) {
+        if (activeRequest !== current) return;
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '读取证据失败：' + errorText(err);
+      } finally {
+        if (activeRequest === current) {
+          activeRequest = null;
+          refreshBtn.disabled = false;
+        }
+      }
+    }
+
+    function dispose() {
+      if (activeRequest && activeRequest.controller) {
+        activeRequest.controller.abort();
+      }
+      activeRequest = null;
+    }
+
+    refreshBtn.addEventListener('click', refresh);
+    sessionInp.addEventListener('keydown', function (e) {
+      if (e && e.key === 'Enter') {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        refresh();
+      }
+    });
+
+    panel.appendChild(h('div', { class: 'task-workbench-head evidence-head' }, [
+      h('div', { class: 'task-workbench-heading' }, [
+        h('span', { class: 'task-eyebrow', text: 'RUNTIME EVIDENCE' }),
+        h('h2', { class: 'task-workbench-title', text: '运行与验证证据（只读）' }),
+        h('p', { class: 'task-workbench-description', text: '汇总检查点、回执与结果核验计数，不含提示词、参数、输出正文或密钥。' })
+      ]),
+      h('div', { class: 'banner-actions' }, [sourceBadge, refreshBtn])
+    ]));
+    panel.appendChild(h('div', { class: 'field evidence-filter' }, [sessionInp]));
+    panel.appendChild(verificationBanner);
+    panel.appendChild(metrics);
+    panel.appendChild(h('h3', { class: 'group-title', text: '结果阶段分布' }));
+    panel.appendChild(summaryBox);
+    panel.appendChild(h('h3', { class: 'group-title', text: '最近调用（已脱敏，最多 20 条）' }));
+    panel.appendChild(triage);
+    panel.appendChild(invocationsBox);
+    panel.appendChild(h('h3', { class: 'group-title', text: '未验证边界与限制' }));
+    panel.appendChild(limitationsBox);
+    panel.appendChild(statusEl);
+
+    paintVerification(false, false);
+    paintOutcomeSummary(null);
+    paintInvocations([]);
+    paintLimitations(['cursor_existence_is_not_independent_verification', 'no_cross_process_replay_enabled']);
+
+    return {
+      element: panel,
+      refresh: refresh,
+      dispose: dispose,
+      get loaded() { return loaded; }
+    };
+  }
+
+  /* ---------------- 本机桥（临时终端） ---------------- */
+  function generateBridgeToken() {
+    if (typeof crypto === 'undefined' || !crypto || typeof crypto.getRandomValues !== 'function') {
+      return '';
+    }
+    var bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    var out = '';
+    for (var i = 0; i < bytes.length; i++) {
+      out += bytes[i].toString(16).padStart(2, '0');
+    }
+    return out;
+  }
+
+  function safeBridgeOrigin() {
+    var candidate = '';
+    if (typeof location !== 'undefined' && location) {
+      if (typeof location.origin === 'string' && location.origin && location.origin !== 'null') {
+        candidate = location.origin;
+      } else if (location.protocol && location.host) {
+        candidate = location.protocol + '//' + location.host;
+      }
+    }
+    return /^https?:\/\/[A-Za-z0-9.\[\]:-]+$/.test(candidate) ? candidate : '';
+  }
+
+  function safeBridgePort(raw) {
+    var n = parseInt(String(raw || '').trim(), 10);
+    return (isFinite(n) && n >= 1 && n <= 65535) ? n : 18765;
+  }
+
+  function buildBridgeCommands(origin, port, token) {
+    if (!token || !/^[0-9a-f]{32}$/.test(token)) {
+      return {
+        py: '（未生成一次性配对码，请展开卡片或点击「重新生成配对码」）',
+        ps: '（未生成一次性配对码，请展开卡片或点击「重新生成配对码」）'
+      };
+    }
+    var safeOrigin = /^https?:\/\/[A-Za-z0-9.\[\]:-]+$/.test(origin || '') ? origin : '';
+    var safePort = safeBridgePort(port);
+    var baseUrl = safeOrigin || 'http://<WATCH_IP>:<PORT>';
+    var pyArgs = ["'bridge.py'", "'--port'", "'" + safePort + "'", "'--root'", "'.'", "'--token'", "'" + token + "'"];
+    if (safeOrigin) {
+      pyArgs.push("'--origin'", "'" + safeOrigin + "'");
+    }
+    var py = 'python3 -c "import urllib.request,sys;s=urllib.request.urlopen(\'' + baseUrl +
+      '/bridge.py\').read().decode(\'utf-8\');sys.argv=[' + pyArgs.join(',') +
+      '];exec(compile(s,\'bridge.py\',\'exec\'),{\'__name__\':\'__main__\'})"';
+    var ps = '& ([scriptblock]::Create((Invoke-RestMethod -Uri \'' + baseUrl +
+      '/bridge.ps1\'))) -Port ' + safePort + " -Root '.' -Token '" + token + "'" +
+      (safeOrigin ? " -Origin '" + safeOrigin + "'" : '');
+    return { py: py, ps: ps };
+  }
+
+  function renderBridgeCard() {
+    var bridgeToken = '';
+    var connected = false;
+    var portInput = h('input', {
+      type: 'number',
+      min: '1',
+      max: '65535',
+      value: '18765',
+      class: 'input input--sm bridge-port',
+      'aria-label': '本机桥端口'
+    });
+    var statusEl = h('span', { class: 'bridge-status', dataset: { tone: 'idle' }, text: '未连接' });
+    var noticeEl = h('p', {
+      class: 'bridge-notice',
+      text: '请确认脚本来源与工作目录；关掉终端立刻失效。一次性配对码仅驻留当前页面内存，绝不写入浏览器存储。'
+    });
+    var pyCode = h('code', { class: 'bridge-cmd-py', text: '' });
+    var psCode = h('code', { class: 'bridge-cmd-ps', text: '' });
+    var copyPyBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm', text: '复制 Python 命令' });
+    var copyPsBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm', text: '复制 PowerShell 命令' });
+    var regenBtn = h('button', { type: 'button', class: 'btn btn--text btn--sm', text: '重新生成配对码' });
+    var connectBtn = h('button', { type: 'button', class: 'btn btn--filled btn--sm bridge-connect-btn', text: '连接本机桥' });
+    var disconnectBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm bridge-disconnect-btn', text: '断开' });
+    var pathInput = h('input', {
+      type: 'text',
+      class: 'input input--sm bridge-path',
+      placeholder: '相对路径（留空列根目录，如 note.txt）',
+      'aria-label': '工作目录相对路径',
+      spellcheck: 'false',
+      autocomplete: 'off'
+    });
+    var fileArea = h('textarea', {
+      class: 'textarea bridge-file-content',
+      rows: '6',
+      placeholder: '文件内容（UTF-8，上限 256KB）',
+      'aria-label': '文件内容',
+      spellcheck: 'false'
+    });
+    var cmdInput = h('input', {
+      type: 'text',
+      class: 'input input--sm bridge-exec-input',
+      placeholder: '在授权工作目录内执行命令',
+      'aria-label': '终端命令',
+      spellcheck: 'false',
+      autocomplete: 'off'
+    });
+    var listBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm', text: '列目录' });
+    var readBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm', text: '读文件' });
+    var writeBtn = h('button', { type: 'button', class: 'btn btn--outlined btn--sm', text: '写文件' });
+    var execBtn = h('button', { type: 'button', class: 'btn btn--tonal btn--sm', text: '运行命令' });
+    var outputEl = h('pre', { class: 'bridge-output', text: '' });
+    var workspace = h('div', { class: 'bridge-workspace', hidden: true }, [
+      h('div', { class: 'bridge-row' }, [pathInput, listBtn, readBtn, writeBtn]),
+      fileArea,
+      h('div', { class: 'bridge-row' }, [cmdInput, execBtn]),
+      outputEl
+    ]);
+
+    function paintCommands() {
+      var cmds = buildBridgeCommands(safeBridgeOrigin(), portInput.value, bridgeToken);
+      pyCode.textContent = cmds.py;
+      psCode.textContent = cmds.ps;
+    }
+
+    function ensureToken() {
+      if (bridgeToken) return true;
+      var generated = generateBridgeToken();
+      if (!generated) {
+        statusEl.dataset.tone = 'bad';
+        statusEl.textContent = '当前环境不支持安全随机数';
+        paintCommands();
+        return false;
+      }
+      bridgeToken = generated;
+      paintCommands();
+      return true;
+    }
+
+    function setConnected(flag, label) {
+      connected = !!flag;
+      workspace.hidden = !connected;
+      statusEl.dataset.tone = connected ? 'ok' : 'idle';
+      statusEl.textContent = label || (connected ? '已连接' : '未连接');
+    }
+
+    function resetBridgeState() {
+      bridgeToken = '';
+      connected = false;
+      workspace.hidden = true;
+      fileArea.value = '';
+      cmdInput.value = '';
+      outputEl.textContent = '';
+      statusEl.dataset.tone = 'idle';
+      statusEl.textContent = '已断开（内存配对码已清空）';
+      paintCommands();
+    }
+
+    async function copyText(text, label) {
+      if (!bridgeToken) {
+        showToast('请先展开卡片生成配对码', 'warn');
+        return;
+      }
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(text);
+          showToast('已复制 ' + label);
+          return;
+        }
+      } catch (e) { /* 回退到提示 */ }
+      showToast('请手动选中命令复制', 'warn');
+    }
+
+    async function bridgeFetch(path, opts) {
+      opts = opts || {};
+      if (!bridgeToken) throw new Error('未生成一次性配对码');
+      var port = safeBridgePort(portInput.value);
+      var headers = { Accept: 'application/json', 'X-Bridge-Token': bridgeToken };
+      var body;
+      if (opts.json !== undefined) {
+        headers['Content-Type'] = 'application/json; charset=utf-8';
+        body = JSON.stringify(opts.json);
+      }
+      var res = await fetch('http://127.0.0.1:' + port + path, {
+        method: opts.method || 'GET',
+        headers: headers,
+        body: body,
+        mode: 'cors',
+        credentials: 'omit',
+        cache: 'no-store'
+      });
+      var raw = await res.text();
+      var data = raw ? JSON.parse(raw) : null;
+      if (!res.ok) throw new Error((data && data.error) ? String(data.error) : ('HTTP ' + res.status));
+      return data;
+    }
+
+    var details = h('details', { class: 'bridge-card' }, [
+      h('summary', { class: 'bridge-summary' }, [
+        h('span', { class: 'bridge-title', text: '本机桥（临时终端）' }),
+        statusEl
+      ]),
+      h('div', { class: 'bridge-body' }, [
+        noticeEl,
+        h('div', { class: 'bridge-row' }, [
+          h('label', { class: 'bridge-label', text: '端口' }),
+          portInput,
+          regenBtn,
+          connectBtn,
+          disconnectBtn
+        ]),
+        h('div', { class: 'bridge-cmd-block' }, [
+          h('div', { class: 'bridge-cmd-head' }, [h('span', { text: 'Python 3 一行启动' }), copyPyBtn]),
+          h('pre', { class: 'bridge-cmd-pre' }, [pyCode])
+        ]),
+        h('div', { class: 'bridge-cmd-block' }, [
+          h('div', { class: 'bridge-cmd-head' }, [h('span', { text: 'Windows PowerShell 一行启动' }), copyPsBtn]),
+          h('pre', { class: 'bridge-cmd-pre' }, [psCode])
+        ]),
+        workspace
+      ])
+    ]);
+
+    details.addEventListener('toggle', function () {
+      if (details.open) {
+        ensureToken();
+      }
+    });
+    portInput.addEventListener('input', paintCommands);
+    regenBtn.addEventListener('click', function () {
+      bridgeToken = '';
+      setConnected(false, '未连接');
+      ensureToken();
+    });
+    copyPyBtn.addEventListener('click', function () { return copyText(pyCode.textContent, 'Python 命令'); });
+    copyPsBtn.addEventListener('click', function () { return copyText(psCode.textContent, 'PowerShell 命令'); });
+    disconnectBtn.addEventListener('click', resetBridgeState);
+    connectBtn.addEventListener('click', async function () {
+      if (!ensureToken()) return;
+      statusEl.dataset.tone = 'running';
+      statusEl.textContent = '连接中…';
+      try {
+        var info = await bridgeFetch('/health');
+        var name = (info && info.rootName) ? (' · ' + String(info.rootName)) : '';
+        setConnected(true, '已连接' + name);
+      } catch (err) {
+        setConnected(false, '连接失败：' + (err && err.message ? err.message : '无法访问本机桥'));
+      }
+    });
+    listBtn.addEventListener('click', async function () {
+      try {
+        var res = await bridgeFetch('/files?path=' + encodeURIComponent(String(pathInput.value || '').trim()));
+        outputEl.textContent = JSON.stringify(res.entries || [], null, 2);
+      } catch (err) {
+        outputEl.textContent = '列目录失败：' + (err && err.message ? err.message : 'error');
+      }
+    });
+    readBtn.addEventListener('click', async function () {
+      try {
+        var res = await bridgeFetch('/file?path=' + encodeURIComponent(String(pathInput.value || '').trim()));
+        fileArea.value = typeof res.content === 'string' ? res.content : '';
+        outputEl.textContent = '已读取 ' + (res.path || '') + ' (' + (res.bytes || 0) + ' B)';
+      } catch (err) {
+        outputEl.textContent = '读文件失败：' + (err && err.message ? err.message : 'error');
+      }
+    });
+    writeBtn.addEventListener('click', async function () {
+      try {
+        var res = await bridgeFetch('/file', {
+          method: 'PUT',
+          json: { path: String(pathInput.value || '').trim(), content: String(fileArea.value || '') }
+        });
+        outputEl.textContent = '已写入 ' + (res.path || '') + ' (' + (res.bytes || 0) + ' B)';
+      } catch (err) {
+        outputEl.textContent = '写文件失败：' + (err && err.message ? err.message : 'error');
+      }
+    });
+    execBtn.addEventListener('click', async function () {
+      var cmd = String(cmdInput.value || '').trim();
+      if (!cmd) return;
+      try {
+        var res = await bridgeFetch('/exec', { method: 'POST', json: { cmd: cmd, timeoutSec: 15 } });
+        outputEl.textContent = 'exitCode=' + res.exitCode +
+          (res.timedOut ? ' [TIMED OUT]' : '') +
+          (res.truncated ? ' [TRUNCATED]' : '') +
+          '\n' + (res.stdout || '') + (res.stderr ? ('\n[stderr]\n' + res.stderr) : '');
+      } catch (err) {
+        outputEl.textContent = '执行失败：' + (err && err.message ? err.message : 'error');
+      }
+    });
+
+    paintCommands();
+    return details;
   }
 
   /* ---------------- 搜索 ---------------- */
@@ -2220,8 +4895,10 @@
     state.tokenStatus = 'ok';
     applyAccentPreset();
     setStatus('ok');
-    if (opts.keepPage && state.rendered) syncAll();
-    else renderPage();
+    if (opts.keepPage && state.rendered) {
+      syncAll();
+      if (state.page === 'tasks' && resumeTaskSync) resumeTaskSync();
+    } else renderPage();
 
     try {
       state.ping = await api('/api/ping', { timeout: 6000 });
@@ -2352,7 +5029,9 @@
 
     var reloadBtn = document.getElementById('reloadBtn');
     if (reloadBtn) reloadBtn.addEventListener('click', function () { load({ silent: false }); });
-    window.addEventListener('online', function () { load({ silent: true }); });
+    window.addEventListener('online', function () {
+      load({ silent: true, keepPage: state.page === 'tasks' });
+    });
 
     load({ silent: false });
   }

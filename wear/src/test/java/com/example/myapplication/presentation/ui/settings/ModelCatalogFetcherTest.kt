@@ -102,4 +102,66 @@ class ModelCatalogFetcherTest {
 
         assertEquals(ModelFetchFailure.TIMEOUT, (outcome as ModelFetchOutcome.Failure).reason)
     }
+
+    @Test
+    fun boundedReaderStopsAtSuccessAndErrorLimitsWithoutDrainingStream() {
+        var totalRead = 0
+        val infiniteA = object : java.io.InputStream() {
+            override fun read(): Int {
+                totalRead++
+                return 'a'.code
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                b.fill('a'.code.toByte(), off, off + len)
+                totalRead += len
+                return len
+            }
+        }
+        val body = readBoundedUtf8(infiniteA, ModelCatalogFetcher.MAX_RESPONSE_BYTES)
+        assertEquals(ModelCatalogFetcher.MAX_RESPONSE_BYTES, body.toByteArray(Charsets.UTF_8).size)
+        assertEquals(ModelCatalogFetcher.MAX_RESPONSE_BYTES, totalRead)
+
+        var errorRead = 0
+        val infiniteErr = object : java.io.InputStream() {
+            override fun read(): Int {
+                errorRead++
+                return 'e'.code
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                b.fill('e'.code.toByte(), off, off + len)
+                errorRead += len
+                return len
+            }
+        }
+        val errBody = readBoundedUtf8(infiniteErr, ModelCatalogFetcher.MAX_ERROR_BYTES)
+        assertEquals(ModelCatalogFetcher.MAX_ERROR_BYTES, errBody.toByteArray(Charsets.UTF_8).size)
+        assertEquals(ModelCatalogFetcher.MAX_ERROR_BYTES, errorRead)
+    }
+
+    @Test
+    fun fetchAndMergeCapParsedModelsAtMaxModels() = runTest {
+        val count = ModelCatalogFetcher.MAX_MODELS + 250
+        val jsonModels = (1..count).joinToString(",") { """{"id":"model-$it"}""" }
+        val transport = RecordingTransport(
+            listOf(ModelListResponse(200, "application/json", """{"data":[$jsonModels]}"""))
+        )
+
+        val outcome = fetcher(transport).fetch("https://api.example.com", "k") as ModelFetchOutcome.Success
+
+        assertEquals(ModelCatalogFetcher.MAX_MODELS, outcome.modelIds.size)
+        assertEquals("model-1", outcome.modelIds.first())
+        assertEquals("model-${ModelCatalogFetcher.MAX_MODELS}", outcome.modelIds.last())
+
+        val entries = (1..count).map {
+            ModelEntry(
+                id = "m-$it",
+                source = ModelSource.REMOTE,
+                capabilities = com.example.myapplication.agent.ModelCapabilities(supportsToolCall = true)
+            )
+        }
+        val merged = mergeFetchedCapabilities(com.example.myapplication.agent.ModelConfigBook(emptyList()), entries)
+        assertEquals(ModelCatalogFetcher.MAX_MODELS, merged.configs.size)
+    }
 }

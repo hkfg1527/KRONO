@@ -200,4 +200,50 @@ class McpToolBindingTest {
         // 所以"没在 250ms 档截断"一定会被抓到。
         assertTrue("读超时必须在 250ms 档截断（上限 700ms），实际 " + elapsed + "ms", elapsed < 700)
     }
+
+    @Test
+    fun endpointSwitchRejectsStaleSchemaCallUntilRefreshed() = runBlocking {
+        val serverB = FakeMcpServer()
+        serverB.startServer()
+        try {
+            var activeEndpoint = server.endpointUrl
+            val switching = McpToolBinding(
+                endpointSource = { activeEndpoint },
+                enabledSource = { true },
+                timeouts = McpTimeouts(connectMs = 1500, readMs = 2000, requestMs = 5000)
+            )
+            this@McpToolBindingTest.binding = switching
+
+            val firstRefresh = switching.refresh()
+            assertEquals("ok", firstRefresh.status)
+            val firstGen = switching.snapshot().generation
+            assertTrue(firstGen > 0L)
+            assertTrue(switching.snapshot().tools.all { it.endpointUrl == server.endpointUrl })
+
+            // Switch endpoint without refreshing; cached schema belongs to server A.
+            activeEndpoint = serverB.endpointUrl
+            val serverBRequestsBefore = serverB.requestCount.get()
+            assertTrue(
+                "切换端点后未刷新前不得暴露旧端点的工具 schema",
+                switching.toolDefinitions(emptySet(), refreshWhenStale = false).isEmpty()
+            )
+            val mismatch = json(switching.toolResult("call_mismatch", "mcp_echo", "{\"text\":\"stale\"}").output)
+            assertEquals("error", field(mismatch, "status"))
+            assertEquals("mcp_endpoint_mismatch", field(mismatch, "error_type"))
+            assertTrue("错误消息须提示刷新", field(mismatch, "message")!!.contains("刷新"))
+            assertEquals("绝不能拿着旧 schema 直接调用新端点", serverBRequestsBefore, serverB.requestCount.get())
+
+            // After explicit refresh, tools rebind to server B with a new generation.
+            val secondRefresh = switching.refresh()
+            assertEquals("ok", secondRefresh.status)
+            assertTrue(switching.snapshot().generation > firstGen)
+            assertTrue(switching.snapshot().tools.all { it.endpointUrl == serverB.endpointUrl })
+            val rebound = json(switching.toolResult("call_rebound", "mcp_echo", "{\"text\":\"fresh\"}").output)
+            assertEquals("success", field(rebound, "status"))
+            assertEquals("echo:fresh", field(rebound, "text"))
+            assertEquals("127.0.0.1:" + serverB.port, field(rebound, "server"))
+        } finally {
+            serverB.stop()
+        }
+    }
 }

@@ -2,10 +2,6 @@ package com.example.myapplication.presentation.ui.scroll
 
 import android.os.SystemClock
 import android.view.View
-import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import com.example.myapplication.presentation.ui.settings.ScrollHapticTracker
-import com.example.myapplication.presentation.ui.settings.vibrateScrollTick
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -20,6 +16,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,8 +49,11 @@ import androidx.wear.compose.material3.ScrollIndicator
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TimeText
 import com.example.myapplication.presentation.RotaryBus
+import com.example.myapplication.presentation.ui.settings.ScrollHapticTracker
 import com.example.myapplication.presentation.ui.settings.LocalAnimationsEnabled
+import com.example.myapplication.presentation.ui.settings.vibrateScrollTick
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -204,7 +204,8 @@ fun Modifier.silkyRotary(state: TransformingLazyColumnState): Modifier {
     val modeState = remember(view) { ScrollInputModeRegistry.stateFor(view) }
     val rotaryGain = LocalRotaryGain.current.coerceIn(0.5f, 3.0f)
     val hapticTracker = remember(state) { ScrollHapticTracker() }
-    // Activity 层表冠通道：像素语义增量，直接喂给同一个 ScrollableState，并补上被绕过的滚动震动。
+    // Activity 层表冠通道：像素语义增量，直接喂给同一个 ScrollableState（不经过手势层，
+    // 因此不会和 rotaryScrollable 双滚：Activity 吞掉事件时 Compose 根本收不到）。
     LaunchedEffect(state, modeState, rotaryGain) {
         RotaryBus.events.collect { delta ->
             modeState.value = ScrollInputMode.CROWN
@@ -214,12 +215,11 @@ fun Modifier.silkyRotary(state: TransformingLazyColumnState): Modifier {
             state.dispatchRawDelta(delta * rotaryGain)
         }
     }
-    // 触摸与惯性滚动：列表锚点项切换时触发轻柔刻度震动（参考 Wear OS 系统列表手感）。
     LaunchedEffect(state) {
         snapshotFlow { state.anchorItemIndex }
             .distinctUntilChanged()
-            .collect { idx ->
-                if (hapticTracker.onItemBoundary(idx, SystemClock.elapsedRealtime())) {
+            .collect { index ->
+                if (hapticTracker.onItemBoundary(index, SystemClock.elapsedRealtime())) {
                     view.context.vibrateScrollTick()
                 }
             }
@@ -309,6 +309,8 @@ fun CircleFit(
     minScale: Float = 0.76f,
     onScaleSampled: ((scale: Float, normDist: Float) -> Unit)? = null,
     connected: Boolean = false,
+    rowMotion: SilkyMotion? = null,
+    entry: State<Float>? = null,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -316,64 +318,43 @@ fun CircleFit(
     val screenH = with(density) { rememberScreenMetrics().heightDp.dp.toPx() }
     val view = LocalView.current
     val modeState = remember(view) { ScrollInputModeRegistry.stateFor(view) }
-    val mode = modeState.value
-    val animationsEnabled = LocalAnimationsEnabled.current
-    val crownWeight = LocalCrownWeight.current ?: animateFloatAsState(
-        targetValue = if (mode == ScrollInputMode.CROWN) 1f else 0f,
-        animationSpec = if (animationsEnabled) {
-            spring(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow)
-        } else {
-            snap()
-        },
-        label = "circle_fit_crown_weight",
-    )
+    val crownWeight = LocalCrownWeight.current ?: rememberListCrownWeight()
 
     // 同组卡片保留较宽的边缘，缩放时朝组内收拢。独立胶囊维持原表冠曲线。
     val crownFloor = if (connected) 0.89f else minOf(0.74f, minScale)
-    var top by remember { mutableFloatStateOf(screenH / 2f - 24f) }
-    var bottom by remember { mutableFloatStateOf(screenH / 2f + 24f) }
+    var centerY by remember(screenH) { mutableFloatStateOf(screenH / 2f) }
 
     Box(
         modifier = modifier
             .onGloballyPositioned { coords ->
-                val pos = coords.positionInRoot()
                 if (coords.size.height > 0) {
-                    top = pos.y
-                    bottom = pos.y + coords.size.height
-                    val centerY = (top + bottom) / 2f
-                    val scale = listScaleForMode(
-                        centerY = centerY,
-                        viewportHeight = screenH,
-                        mode = modeState.value,
-                        crownWeight = crownWeight.value,
-                        touchMinEdgeScale = 0.84f,
-                        crownMinScale = crownFloor,
-                    )
-                    val normDist = if (screenH > 0f) {
-                        (abs(centerY - screenH / 2f) / (screenH / 2f)).coerceIn(0f, 1f)
-                    } else {
-                        1f
-                    }
-                    onScaleSampled?.invoke(scale, normDist)
+                    centerY = coords.positionInRoot().y + coords.size.height / 2f
                 }
             }
             .graphicsLayer {
-                // 缩放与表冠微展全部在绘制阶段求值：滚动时零重组、零重排。
-                // 两轴同取 rowScaleFor 的一个值 —— 卡片只许等比缩放，上限 1.0 就是布局宽，
-                // 越界会被圆屏剪掉，所以"只给 X 加 5%"的做法在这里被彻底拿掉。
+                // Sample once before the layer transform so entrance motion cannot
+                // feed back into the next frame's edge scale.
+                val center = centerY
+                val weight = crownWeight.value
                 val rowScale = rowScaleScalarFor(
-                    centerY = (top + bottom) / 2f,
+                    centerY = center,
                     viewportHeight = screenH,
                     mode = modeState.value,
-                    crownWeight = crownWeight.value,
+                    crownWeight = weight,
                     touchMinEdgeScale = 0.84f,
                     crownMinScale = crownFloor,
                 )
+                val distance = if (screenH > 0f) {
+                    (abs(center - screenH / 2f) / (screenH / 2f)).coerceIn(0f, 1f)
+                } else 1f
+                val progress = entry?.value?.coerceIn(0f, 1f) ?: 1f
                 scaleX = rowScale
                 scaleY = rowScale
+                alpha = progress * (rowMotion?.let { SilkyMotions.edgeAlpha(distance, it) } ?: 1f)
                 translationY = touchEdgeOffset(
-                    (top + bottom) / 2f, screenH, size.height, rowScale, if (connected) 0f else crownWeight.value,
-                )
+                    center, screenH, size.height, rowScale, if (connected) 0f else weight,
+                ) + (1f - progress) * (rowMotion?.enterSlide?.toPx() ?: 0f)
+                onScaleSampled?.invoke(rowScale, distance)
             },
     ) {
         content()
@@ -555,13 +536,13 @@ data class SilkyMotion(
 /** 两套目标风格的推荐值（旧五套的实测值，可直接用）。 */
 object SilkyMotions {
     val M3e = SilkyMotion(
-        staggerMs = 32,
+        staggerMs = 18,
         enterMs = 200,
         enterSlide = 6.dp,
-        edgeScaleMin = 0.76f,
+        edgeScaleMin = 0.86f,
         // 0.55 在刚进页面时会把第 2 行读到像 disabled（真机 A4 证据）。
-        // 抬到 0.78：屏心仍是 1.0，越靠边越淡，但"可读"这条底线不被穿透。
-        edgeAlphaMin = 0.78f,
+        // 抬到 0.86：屏心仍是 1.0，越靠边越淡，但"可读"这条底线不被穿透。
+        edgeAlphaMin = 0.86f,
         enterMaxIndex = 4,
     )
     val Terminal = SilkyMotion(
@@ -626,8 +607,8 @@ internal fun rememberEnterState(index: Int, motion: SilkyMotion): State<Float> {
         anim.animateTo(
             targetValue = 1f,
             animationSpec = spring(
-                dampingRatio = 0.85f,
-                stiffness = Spring.StiffnessMediumLow,
+                dampingRatio = 1f,
+                stiffness = 540f,
             ),
         )
     }
@@ -673,12 +654,7 @@ fun Modifier.silkyEdgeFade(distance: () -> Float, motion: SilkyMotion): Modifier
 @Composable
 fun Modifier.silkyRow(index: Int, motion: SilkyMotion, playEnter: Boolean = true): Modifier {
     val distance = remember { mutableFloatStateOf(0f) }
-    val page = LocalRowEntries.current
-    val entry = when {
-        !playEnter || !SilkyMotions.playsEnter(index, motion) -> null
-        page != null -> page.getOrNull(index)
-        else -> rememberEnterState(index, motion)
-    }
+    val entry = rememberRowEntry(index, motion, playEnter)
     return this
         .reportEdgeDistance(distance)
         .silkyEdgeFade({ distance.floatValue }, motion)
@@ -687,6 +663,16 @@ fun Modifier.silkyRow(index: Int, motion: SilkyMotion, playEnter: Boolean = true
             alpha = p
             translationY = (1f - p) * motion.enterSlide.toPx()
         })
+}
+
+@Composable
+internal fun rememberRowEntry(index: Int, motion: SilkyMotion, playEnter: Boolean): State<Float>? {
+    val page = LocalRowEntries.current
+    return when {
+        !playEnter || !SilkyMotions.playsEnter(index, motion) -> null
+        page != null -> page.getOrNull(index)
+        else -> rememberEnterState(index, motion)
+    }
 }
 
 // ---------------------------------------------------------------------------

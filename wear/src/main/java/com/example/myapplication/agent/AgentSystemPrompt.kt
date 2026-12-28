@@ -45,17 +45,19 @@ internal object PromptPresetPolicy {
  */
 object AgentSystemPrompt {
 
-    /** 四段约束的资源 id，顺序即装配顺序：身份 → 能力 → 纪律 → 边界。 */
+    /** Five core behavioral constraint resources, in fixed assembly order. */
     val SECTION_RES_IDS: List<Int> = listOf(
         R.string.agent_prompt_identity,
-        R.string.agent_prompt_capabilities,
-        R.string.agent_prompt_discipline,
-        R.string.agent_prompt_boundaries
+        R.string.agent_prompt_behavioral_rules,
+        R.string.agent_prompt_response_format,
+        R.string.agent_prompt_edge_cases,
+        R.string.agent_prompt_completion
     )
 
     /**
-     * 长记忆头与实时遥测固定排在前面（用自定义提示词时也不动这套上下文），
-     * [customPrompt] 非空时整体替换资源里的四段，否则按资源顺序拼接。
+     * Memory and host context stay ahead of the five core sections;
+     * [customPrompt] (reply style, preset, and user instructions) is always appended
+     * after the core sections and never replaces them.
      */
     fun compose(
         sections: List<String>,
@@ -63,15 +65,14 @@ object AgentSystemPrompt {
         telemetryBlock: String,
         customPrompt: String
     ): String {
+        val core = sections.map { it.trim() }.filter { it.isNotEmpty() }
         val custom = customPrompt.trim()
-        val body = if (custom.isNotEmpty()) {
-            custom
-        } else {
-            sections.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
-        }
-        return listOf(memoryHeader.trim(), telemetryBlock.trim(), body)
-            .filter { it.isNotEmpty() }
-            .joinToString("\n\n")
+        return buildList {
+            add(memoryHeader.trim())
+            add(telemetryBlock.trim())
+            addAll(core)
+            if (custom.isNotEmpty()) add(custom)
+        }.filter { it.isNotEmpty() }.joinToString("\n\n")
     }
 }
 

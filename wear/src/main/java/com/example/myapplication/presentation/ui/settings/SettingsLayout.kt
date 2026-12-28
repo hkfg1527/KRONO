@@ -29,9 +29,12 @@ import com.example.myapplication.presentation.ui.scroll.rememberListCrownWeight
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.wear.compose.material3.LocalContentColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -49,12 +52,12 @@ import androidx.wear.compose.material3.Card
 import androidx.wear.compose.material3.CardDefaults
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
+import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.ScrollIndicator
 import androidx.wear.compose.material3.SplitSwitchButton
 import androidx.wear.compose.material3.Text
-import androidx.wear.compose.material3.TimeText
 import com.example.myapplication.R
 import com.example.myapplication.presentation.ui.FlatTopClock
 import com.example.myapplication.presentation.ui.TopClockBar
@@ -64,6 +67,7 @@ import com.example.myapplication.presentation.ui.scroll.SilkyMotion
 import com.example.myapplication.presentation.ui.scroll.SilkyMotions
 import com.example.myapplication.presentation.ui.scroll.rememberSilkyMotion
 import com.example.myapplication.presentation.ui.scroll.silkyRotary
+import com.example.myapplication.presentation.ui.scroll.rememberRowEntry
 import com.example.myapplication.presentation.ui.scroll.silkyRow
 
 /**
@@ -96,6 +100,11 @@ object SettingsLayout {
 
     /** 大胶囊行内容内边距：舒适饱满，还原官方设置大胶囊观感。 */
     val RowContentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+
+    // Card aligns its content at the top. Give the inner Row the unused height.
+    internal fun contentHeight(type: SettingsType, overrideHeight: Dp? = null): Dp =
+        ((overrideHeight ?: maxOf(type.rowMinHeight, RowMinHeight)) -
+            RowContentPadding.calculateTopPadding() - RowContentPadding.calculateBottomPadding()).coerceAtLeast(0.dp)
 }
 
 /**
@@ -135,7 +144,9 @@ fun SettingsScreenScaffold(
     /** 悬浮对话卡片（如 SessionDrawer）可关闭内嵌时钟并使用紧凑内边距，避免裁剪 240dp 子页内容。 */
     showTimeText: Boolean = true,
     showEdgeButton: Boolean = true,
-    /** 抽屉每一层都保留返回键的真实高度，避免换页时按列表末项重新展开。 */
+    /** Give the last shortcut enough travel to reach the crown focus at screen centre. */
+    centerLastRowHeight: Dp? = null,
+    /** Keep the edge back button reserved when a drawer swaps between pages. */
     pinEdgeButton: Boolean = false,
     tightCardPadding: Boolean = false,
     /** 行间距：列表页取默认 4dp；详情子页传 [SettingsLayout.DetailRowSpacing] 重排内容区（修复③）。 */
@@ -145,16 +156,12 @@ fun SettingsScreenScaffold(
     val effective = rememberSilkyMotion(motion)
     val screenMetrics = rememberScreenMetrics()
     val pinned = showEdgeButton && pinEdgeButton
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding(),
-    ) {
+    Box(Modifier.fillMaxSize().imePadding()) {
         ScreenScaffold(
             scrollState = state,
             // 官方边键：贴圆下缘的月牙形按钮，列表能往上滚时自己出来
             edgeButton = { if (showEdgeButton && !pinned) SettingsEdgeBackButton(onBack) },
-            // 项目未挂载 AppScaffold，ScreenScaffold.timeText 槽位不会绘制；统一由外层叠加层承载
+            // TimeText is not rendered outside the app's AppScaffold; draw the clock overlay below.
             timeText = null,
             scrollIndicator = { ScrollIndicator(state) },
         ) { contentPadding ->
@@ -163,12 +170,19 @@ fun SettingsScreenScaffold(
         // 事后用负偏移会被强行拉回；直接在进入时把首项前的顶部安全垫高给足，即可让第 1 张卡
         // 精确落在屏心且保持 canScrollBackward == false（下拉退出判定不受影响）。
         val effectivePadding = if (pinned) {
-            // 月牙键已经在列表视口之外，末项只需保留普通行距。
             PaddingValues(
                 start = contentPadding.calculateStartPadding(layoutDirection),
                 top = if (showTimeText) contentPadding.calculateTopPadding() else 8.dp,
                 end = contentPadding.calculateEndPadding(layoutDirection),
                 bottom = rowSpacing,
+            )
+        } else if (centerLastRowHeight != null || !showTimeText && !tightCardPadding) {
+            val endSpace = centerLastRowHeight?.let { (screenMetrics.heightDp.dp - it) / 2 } ?: 0.dp
+            PaddingValues(
+                start = contentPadding.calculateStartPadding(layoutDirection),
+                top = if (showTimeText) contentPadding.calculateTopPadding() else 8.dp,
+                end = contentPadding.calculateEndPadding(layoutDirection),
+                bottom = maxOf(contentPadding.calculateBottomPadding(), endSpace),
             )
         } else if (tightCardPadding) {
             // 悬浮页（右翼菜单）底部必须留出 16dp 安全距：最后一行贴到 viewport 底边时
@@ -186,11 +200,8 @@ fun SettingsScreenScaffold(
                 bottom = contentPadding.calculateBottomPadding(),
             )
         } else {
-            val topSafe = if (showTimeText) {
-                maxOf(contentPadding.calculateTopPadding(), 34.dp)
-            } else {
-                contentPadding.calculateTopPadding()
-            }
+            val topSafe = if (showTimeText) maxOf(contentPadding.calculateTopPadding(), 34.dp)
+            else contentPadding.calculateTopPadding()
             PaddingValues(
                 start = contentPadding.calculateStartPadding(layoutDirection),
                 top = topSafe,
@@ -205,32 +216,22 @@ fun SettingsScreenScaffold(
             val clocks = List(count) { rememberEnterState(it, effective) }
             remember(clocks) { clocks }
         }
-        val list: @Composable (Modifier) -> Unit = { viewport ->
-            CompositionLocalProvider(
-                LocalRowEntries provides entries,
-                LocalCrownWeight provides listCrownWeight,
+        CompositionLocalProvider(
+            LocalRowEntries provides entries,
+            LocalCrownWeight provides listCrownWeight,
+        ) {
+            TransformingLazyColumn(
+                state = state,
+                contentPadding = effectivePadding,
+                modifier = if (rotaryTarget) Modifier.silkyRotary(state) else Modifier,
+                userScrollEnabled = userScrollEnabled,
+                verticalArrangement = Arrangement.spacedBy(
+                    rowSpacing,
+                    if (centered) Alignment.CenterVertically else Alignment.Top,
+                ),
             ) {
-                TransformingLazyColumn(
-                    state = state,
-                    contentPadding = effectivePadding,
-                    modifier = if (rotaryTarget) viewport.silkyRotary(state) else viewport,
-                    userScrollEnabled = userScrollEnabled,
-                    verticalArrangement = Arrangement.spacedBy(
-                        rowSpacing,
-                        if (centered) Alignment.CenterVertically else Alignment.Top,
-                    ),
-                ) {
-                    content(effective)
-                }
+                content(effective)
             }
-        }
-        if (pinned) {
-            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                list(Modifier.weight(1f))
-                SettingsEdgeBackButton(onBack, size = EdgeButtonSize.ExtraSmall)
-            }
-        } else {
-            list(Modifier)
         }
         }
         if (showTimeText) {
@@ -269,10 +270,11 @@ fun SettingsEdgeBackButton(onBack: () -> Unit, size: EdgeButtonSize = EdgeButton
         colors = ButtonDefaults.buttonColors(),
         modifier = Modifier.semantics { contentDescription = label },
     ) {
-        Text(
-            text = "‹",
-            style = MaterialTheme.typography.titleLarge,
-            textAlign = TextAlign.Center,
+        Icon(
+            painter = painterResource(R.drawable.ic_arrow_back_24),
+            contentDescription = null,
+            tint = LocalContentColor.current,
+            modifier = Modifier.size(20.dp),
         )
     }
 }
@@ -298,16 +300,18 @@ fun SettingsRowFrame(
     onScaleSampled: ((scale: Float, normDist: Float) -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .silkyRow(index, motion, playEnter = playEnter)
-    ) {
-        if (fit) {
-            CircleFit(minScale = motion.edgeScaleMin, onScaleSampled = onScaleSampled, connected = connected) { content() }
-        } else {
-            content()
-        }
+    if (fit) {
+        CircleFit(
+            modifier = Modifier.fillMaxWidth(),
+            minScale = motion.edgeScaleMin,
+            onScaleSampled = onScaleSampled,
+            connected = connected,
+            rowMotion = motion,
+            entry = rememberRowEntry(index, motion, playEnter),
+            content = content,
+        )
+    } else {
+        Box(Modifier.fillMaxWidth().silkyRow(index, motion, playEnter)) { content() }
     }
 }
 
@@ -352,7 +356,7 @@ fun SettingsNavRow(
     stackValue: Boolean = false,
 ) {
     val type = rememberSettingsType()
-    val valueBelow = type.stackedValue || stackValue
+    val valueBelow = type.stackedValue || stackValue || (value.length > 6 && LocalDensity.current.fontScale >= 1.15f)
     val resolvedContainer = containerColor ?: MaterialTheme.colorScheme.surfaceContainer
     val resolvedTitleStyle = titleStyle.copy(
         fontSize = type.title,
@@ -369,10 +373,11 @@ fun SettingsNavRow(
             .fillMaxWidth()
             .heightIn(min = minHeightOverride ?: maxOf(type.rowMinHeight, SettingsLayout.RowMinHeight)),
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val valueMaxWidth = maxWidth * 0.45f
+        // Only side-by-side values need the available width. The settings
+        // list and stacked rows can compose without a nested subcomposition.
+        val row: @Composable (Dp) -> Unit = { valueMaxWidth ->
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.contentHeight(type, minHeightOverride)),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -423,6 +428,11 @@ fun SettingsNavRow(
                     )
                 }
             }
+        }
+        if (trailing == null && !valueBelow && value.isNotEmpty()) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) { row(maxWidth * 0.45f) }
+        } else {
+            row(Dp.Unspecified)
         }
     }
 }
@@ -523,7 +533,7 @@ fun SettingsOptionRow(
             onClick()
         },
         enabled = enabled,
-        shape = RoundedCornerShape(percent = 50),
+        shape = if (selected) RoundedCornerShape(18.dp) else RoundedCornerShape(percent = 50),
         colors = colors,
         contentPadding = SettingsLayout.RowContentPadding,
         modifier = modifier
@@ -532,7 +542,7 @@ fun SettingsOptionRow(
             .heightIn(min = maxOf(type.rowMinHeight, SettingsLayout.RowMinHeight)),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.contentHeight(type)),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -541,7 +551,7 @@ fun SettingsOptionRow(
             }
             Text(
                 text = text,
-                style = MaterialTheme.typography.bodyMedium.copy(
+                style = MaterialTheme.typography.labelMedium.copy(
                     fontSize = type.title,
                     lineHeight = type.titleLineHeight,
                 ),
@@ -560,16 +570,15 @@ fun SettingsOptionRow(
             }
             if (selected) {
                 Box(
-                    modifier = Modifier.size(18.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
+                    modifier = Modifier.size(20.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val ink = MaterialTheme.colorScheme.onPrimary
-                    androidx.compose.foundation.Canvas(Modifier.size(12.dp)) {
-                        val elbow = androidx.compose.ui.geometry.Offset(size.width * 0.4f, size.height * 0.76f)
-                        val cap = androidx.compose.ui.graphics.StrokeCap.Round
-                        drawLine(ink, androidx.compose.ui.geometry.Offset(0.1f * size.width, 0.48f * size.height), elbow, 2.dp.toPx(), cap)
-                        drawLine(ink, elbow, androidx.compose.ui.geometry.Offset(0.9f * size.width, 0.24f * size.height), 2.dp.toPx(), cap)
-                    }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_check_24),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(14.dp),
+                    )
                 }
             }
         }
@@ -596,6 +605,7 @@ fun SettingsInfoRow(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val type = rememberSettingsType()
+    val stacked = type.stackedValue || value.length > 10 || LocalDensity.current.fontScale >= 1.15f
     Card(
         shape = androidx.compose.foundation.shape.RoundedCornerShape(percent = 50),
         colors = CardDefaults.cardColors(
@@ -609,7 +619,7 @@ fun SettingsInfoRow(
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val valueMaxWidth = maxWidth * 0.45f
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = SettingsLayout.contentHeight(type, minHeightOverride)),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -636,10 +646,15 @@ fun SettingsInfoRow(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    if (stacked && trailing == null && value.isNotEmpty()) {
+                        Text(value, style = materialValueText(type),
+                            color = valueColor ?: MaterialTheme.colorScheme.primary,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                 }
                 if (trailing != null) {
                     trailing()
-                } else if (value.isNotEmpty()) {
+                } else if (!stacked && value.isNotEmpty()) {
                     Text(
                         text = value,
                         style = materialValueText(type),

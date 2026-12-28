@@ -15,7 +15,7 @@ import org.junit.Test
  */
 class SubAgentRunnerTest {
 
-    private fun toolSpec(name: String, arguments: String = "no-args") =
+    private fun toolSpec(name: String, arguments: String = "{}") =
         ToolCall(id = "call_" + name + "_" + arguments.hashCode(), name = name, arguments = arguments)
 
     private fun registryTool(name: String) =
@@ -141,7 +141,7 @@ class SubAgentRunnerTest {
                 histories += history.toList()
                 req += 1
                 if (req <= 3) {
-                    SubAgentTurn(content = "", toolCalls = listOf(toolSpec("get_device_status", "same=1")))
+                    SubAgentTurn(content = "", toolCalls = listOf(toolSpec("get_device_status", "{\"same\":1}")))
                 } else {
                     SubAgentTurn(content = "收到提醒并收口")
                 }
@@ -171,12 +171,48 @@ class SubAgentRunnerTest {
                     SubAgentTurn(content = "late")
                 }
             },
-            timeoutMs = 150L
+            timeoutMs = 150L,
+            availableTools = { listOf(registryTool("t1"), registryTool("t2")) }
         )
 
         val report = subject.run(0, "sys", "task", null)
 
         assertEquals(SubAgentReport.ERROR_TIMEOUT, report.errorType)
         assertEquals("超时前已执行 2 次工具，不能强行归零", 2, report.toolCalls)
+    }
+
+    @Test
+    fun toolResultsPreserveToolErrorFlagForFailuresAndRefusals() = runTest {
+        val histories = mutableListOf<List<ChatMessage>>()
+        var turn = 0
+        val subject = runner(
+            requestTurn = { history, _ ->
+                histories += history.toList()
+                when (turn++) {
+                    0 -> SubAgentTurn(content = "", toolCalls = listOf(toolSpec("plain_fail"), toolSpec("throw_fail"), toolSpec("ok_tool")))
+                    1 -> SubAgentTurn(content = "", toolCalls = listOf(toolSpec(SubAgentPolicy.TOOL_NAME)))
+                    else -> SubAgentTurn(content = "done")
+                }
+            },
+            executeTool = { call ->
+                when (call.name) {
+                    "plain_fail" -> ToolResult(call.id, call.name, "plain text failure", isError = true)
+                    "throw_fail" -> throw IllegalStateException("boom")
+                    else -> ToolResult(call.id, call.name, "all good", isError = false)
+                }
+            },
+            availableTools = {
+                listOf(registryTool("plain_fail"), registryTool("throw_fail"), registryTool("ok_tool"))
+            }
+        )
+
+        val report = subject.run(0, "sys", "task", null)
+
+        assertEquals(SubAgentReport.STATUS_SUCCESS, report.status)
+        val toolMsgs = histories.last().filter { it.role == AgentRole.TOOL }
+        assertTrue("纯文本工具失败必须保留 toolError=true", toolMsgs.first { it.name == "plain_fail" }.toolError)
+        assertTrue("异常转换的工具失败必须保留 toolError=true", toolMsgs.first { it.name == "throw_fail" }.toolError)
+        assertFalse("成功工具必须保持 toolError=false", toolMsgs.first { it.name == "ok_tool" }.toolError)
+        assertTrue("嵌套深度拒绝回执必须保留 toolError=true", toolMsgs.first { it.name == SubAgentPolicy.TOOL_NAME }.toolError)
     }
 }

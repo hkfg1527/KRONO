@@ -94,28 +94,27 @@ object WearClockPolicy {
         if (raw.all { it.isDigit() }) return clampSeconds(raw.toLongOrNull())
         var total = 0L
         var cursor = 0
-        var matched = false
         while (cursor < raw.length) {
             val start = cursor
-            while (cursor < raw.length && (raw[cursor].isDigit())) cursor++
+            while (cursor < raw.length && raw[cursor].isDigit()) cursor++
             if (cursor == start) return null
             val value = raw.substring(start, cursor).toLongOrNull() ?: return null
             val unitStart = cursor
             while (cursor < raw.length && !raw[cursor].isDigit()) cursor++
             val unit = raw.substring(unitStart, cursor).trim().lowercase()
-            total += value * unitSeconds(unit)
-            matched = true
+            val multiplier = unitSeconds(unit) ?: return null
+            // 先检查剩余秒数，避免大数乘法溢出后误启短计时器。
+            if (value > (MAX_TIMER_SECONDS - total) / multiplier) return null
+            total += value * multiplier
         }
-        if (!matched) return null
         return clampSeconds(total)
     }
 
-    /** 单个单位对应的秒数；无法识别的单位返回 0（调用方会把整串判成非法）。 */
-    private fun unitSeconds(unit: String): Long = when (unit) {
+    private fun unitSeconds(unit: String): Long? = when (unit) {
         "h", "hr", "hrs", "小时", "个小时", "钟头" -> 3600L
         "m", "min", "mins", "分钟", "分" -> 60L
         "s", "sec", "secs", "秒", "秒钟" -> 1L
-        else -> 0L
+        else -> null
     }
 
     private fun clampSeconds(total: Long?): Int? {

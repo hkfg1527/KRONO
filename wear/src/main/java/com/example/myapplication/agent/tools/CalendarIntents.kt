@@ -14,9 +14,8 @@ import android.provider.CalendarContract
 object CalendarIntents {
 
     fun insertIntent(draft: CalendarDraft): Intent = Intent(Intent.ACTION_INSERT).apply {
-        // 官方写法：data 指向 Events 表 + 显式 mimeType，日历应用才认这是"新建日程"
-        data = CalendarContract.Events.CONTENT_URI
-        type = "vnd.android.cursor.dir/event"
+        // 单独调用 setType 会清空已设置的事件 URI。
+        setDataAndType(CalendarContract.Events.CONTENT_URI, "vnd.android.cursor.dir/event")
         putExtra(CalendarContract.Events.TITLE, draft.title)
         putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, draft.beginMs)
         putExtra(CalendarContract.EXTRA_EVENT_END_TIME, draft.endMs)

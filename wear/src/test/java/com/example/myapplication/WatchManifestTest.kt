@@ -10,12 +10,54 @@ import org.w3c.dom.Element
 
 /** Check the merged installation requirements, including declarations from dependencies. */
 class WatchManifestTest {
-    @Test fun androidWatchBuildDoesNotRequireWearOsHardwareOrLibraries() {
+    private fun mergedManifest(): org.w3c.dom.Document {
         val config = Properties()
         checkNotNull(javaClass.getResourceAsStream("/com/android/tools/test_config.properties"))
             .use { config.load(it) }
-        val manifest = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+        return DocumentBuilderFactory.newInstance().newDocumentBuilder()
             .parse(File(config.getProperty("android_merged_manifest")))
+    }
+
+    @Test fun runtimeComponentsAndReminderReceiverKeepTheirManifestContracts() {
+        val manifest = mergedManifest()
+        val services = manifest.getElementsByTagName("service")
+        val runtimeWorker = (0 until services.length).map { services.item(it) as Element }
+            .single {
+                it.getAttribute("android:name") ==
+                    "com.example.myapplication.agent.runtime.ipc.RuntimeWorkerService"
+            }
+        assertEquals(":runtime", runtimeWorker.getAttribute("android:process"))
+        assertEquals("false", runtimeWorker.getAttribute("android:exported"))
+
+        val providers = manifest.getElementsByTagName("provider")
+        val runtimeSettings = (0 until providers.length).map { providers.item(it) as Element }
+            .single {
+                it.getAttribute("android:name") ==
+                    "com.example.myapplication.agent.runtime.ipc.RuntimeSettingsProvider"
+            }
+        assertEquals("false", runtimeSettings.getAttribute("android:exported"))
+
+        val receivers = manifest.getElementsByTagName("receiver")
+        val reminder = (0 until receivers.length).map { receivers.item(it) as Element }
+            .single {
+                it.getAttribute("android:name") ==
+                    "com.example.myapplication.agent.toolbox.ReminderReceiver"
+            }
+        assertEquals("false", reminder.getAttribute("android:exported"))
+        val actions = reminder.getElementsByTagName("action")
+        assertEquals(
+            setOf(
+                "android.intent.action.BOOT_COMPLETED",
+                "android.intent.action.TIME_SET",
+                "android.intent.action.TIMEZONE_CHANGED",
+                "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED",
+            ),
+            (0 until actions.length).map { (actions.item(it) as Element).getAttribute("android:name") }.toSet()
+        )
+    }
+
+    @Test fun androidWatchBuildDoesNotRequireWearOsHardwareOrLibraries() {
+        val manifest = mergedManifest()
         fun required(tag: String, name: String): Boolean {
             val nodes = manifest.getElementsByTagName(tag)
             val node = (0 until nodes.length).map { nodes.item(it) as Element }

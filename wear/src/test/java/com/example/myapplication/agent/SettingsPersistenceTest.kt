@@ -92,4 +92,26 @@ class SettingsPersistenceTest {
         assertEquals(TtsQueueMode.INTERRUPT, p.ttsQueueMode)
         assertEquals(HapticAmplitude.STANDARD, p.hapticAmplitude)
     }
+
+    @Test
+    fun hapticStrengthMigratesLegacyValueAndKeepsBothRepresentationsInSync() {
+        val store = FakeSharedPreferences(mutableMapOf("haptic_amplitude" to "STRONG"))
+        val p = AgentPreferences(store)
+        val getter = AgentPreferences::class.java.getMethod("getHapticStrength")
+        val setter = AgentPreferences::class.java.getMethod("setHapticStrength", java.lang.Float.TYPE)
+
+        assertEquals(1f, getter.invoke(p) as Float, 0.0001f)
+        setter.invoke(p, 0.61f)
+        assertEquals(0.61f, getter.invoke(p) as Float, 0.0001f)
+        assertEquals(HapticAmplitude.nearest(0.61f), p.hapticAmplitude)
+
+        setter.invoke(p, 2f)
+        assertEquals(1f, getter.invoke(p) as Float, 0.0001f)
+        p.hapticAmplitude = HapticAmplitude.LIGHT
+        assertEquals(HapticAmplitude.LIGHT.scale, getter.invoke(p) as Float, 0.0001f)
+        assertEquals(HapticAmplitude.LIGHT.scale, store.getFloat("haptic_strength", -1f), 0.0001f)
+
+        setter.invoke(p, Float.NaN)
+        assertEquals(AgentPreferences.DEFAULT_HAPTIC_STRENGTH, getter.invoke(p) as Float, 0.0001f)
+    }
 }

@@ -129,6 +129,8 @@ object ConsoleFields {
         ConsoleField("toolDeviceStatusEnabled", ConsoleFieldType.BOOLEAN),
         ConsoleField("toolVibrateEnabled", ConsoleFieldType.BOOLEAN),
         ConsoleField("toolMatrixDensityEnabled", ConsoleFieldType.BOOLEAN),
+        ConsoleField("toolPowerModeEnabled", ConsoleFieldType.BOOLEAN),
+        ConsoleField("toolWeatherEnabled", ConsoleFieldType.BOOLEAN),
         ConsoleField("toolWebSearchEnabled", ConsoleFieldType.BOOLEAN),
     ConsoleField("toolClockEnabled", ConsoleFieldType.BOOLEAN),
     ConsoleField("toolCalendarEnabled", ConsoleFieldType.BOOLEAN),
@@ -199,6 +201,26 @@ object ConsoleFields {
         ConsoleField("compactStrategy", ConsoleFieldType.ENUM, allowed = listOf("summary", "trim")),
         ConsoleField("summaryModel", ConsoleFieldType.STRING),
         ConsoleField("maxAgentSteps", ConsoleFieldType.INT, min = 1.0, max = 100.0),
+        ConsoleField(
+            "modelCallBudget", ConsoleFieldType.INT,
+            min = AgentPreferences.MIN_MODEL_CALL_BUDGET.toDouble(),
+            max = AgentPreferences.MAX_MODEL_CALL_BUDGET.toDouble()
+        ),
+        ConsoleField(
+            "modelRepeatLimit", ConsoleFieldType.INT,
+            min = AgentPreferences.MIN_MODEL_REPEAT_LIMIT.toDouble(),
+            max = AgentPreferences.MAX_MODEL_REPEAT_LIMIT.toDouble()
+        ),
+        ConsoleField(
+            "modelRunTimeoutSeconds", ConsoleFieldType.INT,
+            min = AgentPreferences.MIN_MODEL_RUN_TIMEOUT_SECONDS.toDouble(),
+            max = AgentPreferences.MAX_MODEL_RUN_TIMEOUT_SECONDS.toDouble()
+        ),
+        ConsoleField(
+            "maxConcurrentTasks", ConsoleFieldType.INT,
+            min = AgentPreferences.MIN_MAX_CONCURRENT_TASKS.toDouble(),
+            max = AgentPreferences.MAX_MAX_CONCURRENT_TASKS.toDouble()
+        ),
         ConsoleField("toolRulesJson", ConsoleFieldType.STRING),
         ConsoleField("mcpHeadersJson", ConsoleFieldType.STRING),
         ConsoleField("mcpDisabledToolsJson", ConsoleFieldType.STRING),

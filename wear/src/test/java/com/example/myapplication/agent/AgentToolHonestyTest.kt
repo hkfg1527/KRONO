@@ -43,15 +43,19 @@ class AgentToolHonestyTest {
     }
 
     @Test
-    fun vibrateDeviceReportsUnavailableWithoutHardwareMotor() = runBlocking {
+    fun vibrateDeviceDoesNotClaimRequestedFeedbackWasVerified() = runBlocking {
         val result = registry().executeTool(
             ToolCall(id = "c1v", name = "vibrate_device", arguments = "{\"pattern\":\"short\"}")
         )
         val output = result.output
         assertTrue(
-            "无真实马达或触发失败时不得伪造成功：" + output,
-            output.contains("\"unavailable\"") || output.contains("\"error\"") || output.contains("\"success\"")
+            "触觉调用必须如实报告请求、不可用或触发错误：" + output,
+            output.contains("\"status\":\"requested\"") ||
+                output.contains("\"status\":\"unavailable\"") ||
+                output.contains("\"status\":\"error\"")
         )
+        assertFalse("系统返回请求已提交不等于振感已核验：" + output, output.contains("\"outcome_verified\":true"))
+        assertFalse("不得伪报触觉已核验：" + output, output.contains("\"verified\":true"))
     }
 
     @Test

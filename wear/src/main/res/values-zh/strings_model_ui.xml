@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_provider_key_set">密钥</string>
+    <string name="settings_provider_key_unset">无密钥</string>
+    <string name="settings_provider_proxy_badge">代理</string>
+    <string name="settings_provider_headers_badge">请求头</string>
+    <string name="settings_provider_rename">改名</string>
+    <string name="settings_provider_rename_hint">新名称</string>
+    <string name="settings_provider_update_from_current">用当前连接覆盖</string>
+    <string name="settings_provider_updated">档案已更新</string>
+    <string name="settings_provider_delete_title">删除此档案？</string>
+    <string name="settings_provider_delete_message">从已保存档案中移除 %1$s。</string>
+
+    <string name="settings_model_fetch_summary">%1$d 个模型 · %2$d ms</string>
+    <string name="settings_model_net_diag_shortcut">运行网络诊断</string>
+    <string name="settings_model_context_window">上下文窗口</string>
+    <string name="settings_model_max_output_override">输出上限</string>
+    <string name="settings_model_thinking_budget">思考预算</string>
+    <string name="settings_model_field_unset">自动</string>
+    <string name="settings_model_field_hint_tokens">Token 数（留空=自动）</string>
+    <string name="settings_model_field_invalid_number">请输入正整数</string>
+    <string name="settings_model_reset_field">重置</string>
+    <string name="settings_model_remove_config">删除模型</string>
+    <string name="settings_model_remove_title">删除此模型？</string>
+    <string name="settings_model_remove_message">移除 %1$s 的自定义配置与缓存条目。</string>
+
+    <string name="settings_memory_delete_title">删除此记忆？</string>
+    <string name="settings_memory_clear_title">清空全部记忆？</string>
+    <string name="settings_memory_clear_message">连接与偏好设置将保留。</string>
+
+    <string name="settings_console_status_running">运行中</string>
+    <string name="settings_console_status_stopped">未运行</string>
+    <string name="settings_console_port_drift">端口 %1$d 被占用，已切到 %2$d</string>
+    <string name="settings_console_start">启动控制台</string>
+    <string name="settings_console_stop">停止控制台</string>
+
+    <string name="settings_diag_buffer_count">缓冲日志</string>
+    <string name="settings_diag_buffer_lines">%1$d 条</string>
+    <string name="settings_diag_buffer_empty">暂无告警或错误日志</string>
+    <string name="settings_diag_preview_show">预览脱敏日志</string>
+    <string name="settings_diag_preview_hide">收起日志</string>
+    <string name="settings_diag_buffer_clear">清空缓冲</string>
+    <string name="settings_diag_export_btn">导出诊断报告</string>
+    <string name="settings_provider_overwrite_title">覆盖已存连接？</string>
+    <string name="settings_provider_overwrite_message">将用当前地址、密钥、模型、代理和请求头覆盖「%1$s」的配置。</string>
+</resources>

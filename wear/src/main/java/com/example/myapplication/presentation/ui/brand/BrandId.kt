@@ -18,10 +18,12 @@ internal enum class BrandId(
     /** 徽标矢量：[brand_*_mark] 一律单色白路径，使用时按 [accent] 上色。 */
     val markRes: Int,
     /**
-     * **官方**品牌标识（自带上色，不要再 tint）；`0` 表示这家没有官方图，退回 [markRes]。 
-     * 来源：simple-icons CDN 与 Wikimedia Commons 的公开 SVG，已转成 Android VectorDrawable。 
+     * **官方**品牌标识（自带上色，不要再 tint）；`0` 表示这家没有官方图，退回 [markRes]。
+     * 来源：simple-icons CDN 与 Wikimedia Commons 的公开 SVG，已转成 Android VectorDrawable。
      */
     val officialRes: Int,
+    /** 官方标识是否为纯黑/极暗单色 fill（在 OLED 深色底上需要浅色圆底托举以保证对比度）。 */
+    val officialNeedsLightBacking: Boolean = false,
     private val hosts: List<String>,
     private val models: List<String>
 ) {
@@ -38,6 +40,7 @@ internal enum class BrandId(
     ANTHROPIC(
         accent = Color(0xFFD97757), markRes = R.drawable.brand_anthropic_mark,
         officialRes = R.drawable.brand_official_anthropic,
+        officialNeedsLightBacking = true,
         hosts = listOf("anthropic", "claude"), models = listOf("claude")
     ),
     GEMINI(
@@ -48,6 +51,7 @@ internal enum class BrandId(
     KIMI(
         accent = Color(0xFF8E7CFF), markRes = R.drawable.brand_kimi_mark,
         officialRes = R.drawable.brand_official_kimi,
+        officialNeedsLightBacking = true,
         hosts = listOf("moonshot", "kimi"), models = listOf("moonshot", "kimi")
     ),
     QWEN(
@@ -58,6 +62,7 @@ internal enum class BrandId(
     OLLAMA(
         accent = Color(0xFFB9C2CF), markRes = R.drawable.brand_ollama_mark,
         officialRes = R.drawable.brand_official_ollama,
+        officialNeedsLightBacking = true,
         hosts = listOf("ollama", "11434"), models = listOf("ollama")
     ),
     MISTRAL(
@@ -68,6 +73,7 @@ internal enum class BrandId(
     GROK(
         accent = Color(0xFFE8ECF2), markRes = R.drawable.brand_grok_mark,
         officialRes = R.drawable.brand_official_grok,
+        officialNeedsLightBacking = true,
         hosts = listOf("x.ai", "xai"), models = listOf("grok")
     ),
     LLAMA(
@@ -80,6 +86,10 @@ internal enum class BrandId(
         officialRes = 0,
         hosts = emptyList(), models = emptyList()
     );
+
+    /** 优先返回官方标识资源；没有官方图（如 [UNKNOWN]）时退回单色 [markRes]。 */
+    val preferredMarkRes: Int
+        get() = if (officialRes != 0) officialRes else markRes
 
     companion object {
         /**
@@ -99,6 +109,27 @@ internal enum class BrandId(
             if (model.isNotBlank()) {
                 for (brand in entries) {
                     if (brand.models.any { model.contains(it) }) return brand
+                }
+            }
+            return UNKNOWN
+        }
+
+        /**
+         * 模型名 → 品牌（优先），端点 host 兜底；都不中返回 [UNKNOWN]。
+         *
+         * 聚合网关与中转端点常在同一域名下托管多家模型，模型名比 host 更能反映当前模型身份。
+         */
+        fun fromModelFirst(modelName: String, baseUrl: String = ""): BrandId {
+            val model = modelName.lowercase()
+            if (model.isNotBlank()) {
+                for (brand in entries) {
+                    if (brand.models.any { model.contains(it) }) return brand
+                }
+            }
+            val haystack = baseUrl.lowercase()
+            if (haystack.isNotBlank()) {
+                for (brand in entries) {
+                    if (brand.hosts.any { haystack.contains(it) }) return brand
                 }
             }
             return UNKNOWN

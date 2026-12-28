@@ -155,4 +155,74 @@ class MarkdownLiteTest {
             stripper.strip("", hideUnclosedTail = true)
         )
     }
+
+    @Test
+    fun `增量清洗在复杂单段边界与模式切换时与全量实现逐字一致`() {
+        val cases = listOf(
+            "a* b* c** d**",
+            "abcdefghi*0 **bold** _em_ `code`",
+            "a* * *b **c**",
+            "```kotlin x **bold**",
+            "    *    x **bold** 2*3*4 my_config_file",
+            "***   ***a **b",
+            "1. **item** _one_ `cmd` tail*",
+            "*a* *b*   **end**",
+            "prefix **open",
+        )
+        for (full in cases) {
+            val stripper = com.example.myapplication.presentation.ui.StreamingMarkdownStripper()
+            for (end in 1..full.length) {
+                val partial = full.substring(0, end)
+                assertEquals(
+                    "streaming=true case='$full' end=$end",
+                    stripEmphasisMarkers(partial, hideUnclosedTail = true),
+                    stripper.strip(partial, hideUnclosedTail = true),
+                )
+                assertEquals(
+                    "streaming=false case='$full' end=$end",
+                    stripEmphasisMarkers(partial, hideUnclosedTail = false),
+                    stripper.strip(partial, hideUnclosedTail = false),
+                )
+                assertEquals(
+                    "streaming=true(again) case='$full' end=$end",
+                    stripEmphasisMarkers(partial, hideUnclosedTail = true),
+                    stripper.strip(partial, hideUnclosedTail = true),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `增量清洗在超长无换行单段追加时与全量实现一致`() {
+        val unit = "这是一段**加粗**和*斜体*以及`code`与 my_config_file 和 2*3*4 的长文本。"
+        val full = buildString {
+            repeat(220) { append(unit) }
+            append(" **收尾")
+        }
+        val stripper = com.example.myapplication.presentation.ui.StreamingMarkdownStripper()
+        val chunkSize = 24
+        var end = chunkSize
+        var steps = 0
+        while (end < full.length) {
+            val partial = full.substring(0, end)
+            val actual = stripper.strip(partial, hideUnclosedTail = true)
+            if (steps % 40 == 0) {
+                assertEquals(
+                    "offset=$end 处流式结果不一致",
+                    stripEmphasisMarkers(partial, hideUnclosedTail = true),
+                    actual,
+                )
+            }
+            steps++
+            end += chunkSize
+        }
+        assertEquals(
+            stripEmphasisMarkers(full, hideUnclosedTail = true),
+            stripper.strip(full, hideUnclosedTail = true),
+        )
+        assertEquals(
+            stripEmphasisMarkers(full, hideUnclosedTail = false),
+            stripper.strip(full, hideUnclosedTail = false),
+        )
+    }
 }

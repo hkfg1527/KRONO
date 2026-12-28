@@ -43,7 +43,6 @@ object CalendarPolicy {
     const val DEFAULT_DURATION_MINUTES = 30
 
     private const val MILLIS_PER_MINUTE = 60_000L
-    private const val MINUTES_PER_DAY = 1440L
 
     /** 只有这一种写法：`yyyy-MM-dd HH:mm`（本地时区）。多一种写法就是多一种歧义。 */
     private val LOCAL_FORMAT: DateTimeFormatter = DateTimeFormatter
@@ -92,8 +91,8 @@ object CalendarPolicy {
             val date = parseLocalDate(beginLocal, zone)
                 ?: return PlanResult.Fail("invalid_event", "全天日程的开始时间要写成 yyyy-MM-dd HH:mm，收到 " + beginLocal)
             beginMs = date.atStartOfDay(zone).toInstant().toEpochMilli()
-            // 全天日程固定 24 小时（本地零点起算），传入的时分与时长都不参与
-            endMs = beginMs + MINUTES_PER_DAY * MILLIS_PER_MINUTE
+            // 全天日程按事件所在时区的次日当地零点结束，兼容夏令时 23/25 小时切换日
+            endMs = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
         } else {
             beginMs = parseLocal(beginLocal, zone)
                 ?: return PlanResult.Fail("invalid_event", "开始时间要写成 yyyy-MM-dd HH:mm，收到 " + beginLocal)

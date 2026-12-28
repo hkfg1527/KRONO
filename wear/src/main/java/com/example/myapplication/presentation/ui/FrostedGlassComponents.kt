@@ -22,6 +22,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -149,8 +150,7 @@ fun ThoughtPill(
         Row(
             modifier = Modifier
                 .clip(pillShape)
-                .background(Wear.Palette.SurfaceAlt)
-                .border(1.dp, Wear.Palette.Border, pillShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .height(pillHeight)
                 .clickable { onToggle() }
                 .animateContentSize(motionSpec(animate, Wear.Motion.scaleSafe()))
@@ -202,8 +202,7 @@ fun ThoughtPill(
                     .padding(top = Wear.Space.Xs)
                     .heightIn(max = ThoughtBodyMaxHeight)
                     .clip(RoundedCornerShape(Wear.Radius.Control))
-                    .background(Wear.Palette.SurfaceAlt)
-                    .border(1.dp, Wear.Palette.Border, RoundedCornerShape(Wear.Radius.Control))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .padding(Wear.Space.Md)
                     .verticalScroll(bodyScroll)
             ) {
@@ -230,13 +229,21 @@ private fun primarySummary(summary: String?): String? {
     return first?.takeIf { it.isNotEmpty() } ?: summary?.trim()?.takeIf { it.isNotEmpty() }
 }
 
+private fun unconfirmed(summary: String?) = summary.isNullOrBlank() ||
+    summary.startsWith("结果未确认") || summary.startsWith("工具已中止等待，结果未确认") ||
+    summary == "权限规则直接放行" || summary == "命中已记住命令，跳过审批"
+
 private fun toolStatusColor(toolCall: ConversationBlock.ToolCall, accent: Color): Color {
     val summary = toolCall.resultSummary
     return when {
         toolCall.isExecuting -> accent
-        summary == null -> accent
+        unconfirmed(summary) -> Wear.Palette.Warning
+        summary == null -> Wear.Palette.Warning
+        summary.startsWith("已拒绝") || summary.startsWith("未执行") ||
+            summary.contains("已被主人拒绝") || summary.contains("已被权限规则拒绝") ||
+            summary.contains("已被安全护栏拦截") -> Wear.Palette.Warning
         toolFailureKeywords.any { summary.contains(it, ignoreCase = true) } -> Wear.Palette.Danger
-        else -> Wear.Palette.Success
+        else -> accent
     }
 }
 
@@ -291,60 +298,48 @@ fun SpringColoredToolPill(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        // 44dp 触控热区包住 26dp 视觉胶囊：一眼是"一粒小标签"，不是"一张卡片"
-        Box(
+        val summaryLabel = when {
+            isExecuting -> stringResource(R.string.ui_tool_running)
+            unconfirmed(toolCall.resultSummary) -> stringResource(R.string.ui_receipt_unknown)
+            else -> primarySummary(toolCall.resultSummary).orEmpty()
+        }
+        val action = stringResource(if (isExpanded) R.string.ui_tool_hide else R.string.ui_tool_show)
+        Row(
             modifier = Modifier
-                .heightIn(min = Wear.Size.Touch)
-                .clickable { onToggle() }
+                .clip(CircleShape)
+                .background(pillBackground)
+                .border(1.dp, pillBorder, CircleShape)
+                .clickable(role = Role.Button, onClickLabel = action, onClick = onToggle)
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 16.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Wear.Space.Sm)
         ) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .height(Wear.Size.BadgeHeight + 6.dp)
-                    .clip(shape)
-                    .background(pillBackground)
-                    .border(1.dp, pillBorder, shape)
-                    .padding(horizontal = Wear.Space.Sm),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Wear.Space.Xs)
-            ) {
-                // 图标位：6dp 纯色几何圆点 (tagColor)，执行中呼吸
-                Canvas(modifier = Modifier.size(6.dp)) {
-                    drawCircle(color = tagColor, radius = size.minDimension / 2f * dotScale)
-                }
-
-                // 胶囊标题写明"调用哪个工具"：工具名与设置页里的工具项同一个名字
-                BasicText(
-                    text = stringResource(R.string.ui_tool_call_name, meta.toolName),
-                    modifier = Modifier.weight(1f, fill = false),
-                    style = Wear.TextCaption.copy(color = Wear.Palette.TextPrimary),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                // 状态说明 (running/success/failed 只点缀在文字颜色上)
-                // 摘要只留第一段，宽度不足时缩略摘要而不是工具名，完整信息在展开态
-                val summaryLabel = if (isExecuting) {
-                    stringResource(R.string.ui_tool_running)
-                } else {
-                    primarySummary(toolCall.resultSummary) ?: stringResource(R.string.ui_tool_executed)
-                }
-                BasicText(
-                    text = "· $summaryLabel",
-                    modifier = Modifier.weight(1f),
-                    style = Wear.TextCaption.copy(color = statusColor),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                // 弹性箭头指示
-                BasicText(
-                    text = "›",
-                    modifier = Modifier.graphicsLayer { rotationZ = arrowRotation },
-                    style = Wear.TextCaption.copy(color = tagColor),
-                    maxLines = 1
-                )
+            Canvas(modifier = Modifier.size(6.dp)) {
+                drawCircle(color = tagColor, radius = size.minDimension / 2f * dotScale)
             }
+            Column(Modifier.weight(1f, fill = false)) {
+                BasicText(
+                    text = meta.displayNameRes?.let { stringResource(it) } ?: meta.toolName,
+                    style = Wear.TextBody.copy(color = Wear.Palette.TextPrimary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (summaryLabel.isNotBlank()) {
+                    BasicText(
+                        text = "· $summaryLabel",
+                        style = Wear.TextCaption.copy(color = statusColor),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            BasicText(
+                text = "›",
+                modifier = Modifier.graphicsLayer { rotationZ = arrowRotation },
+                style = Wear.TextBody.copy(color = tagColor),
+                maxLines = 1
+            )
         }
 
         // 弹性展开详情卡片
@@ -360,8 +355,7 @@ fun SpringColoredToolPill(
                     .fillMaxWidth()
                     .padding(top = Wear.Space.Xs)
                     .clip(shape)
-                    .background(Wear.Palette.SurfaceAlt)
-                    .border(1.dp, tagColor.copy(alpha = 0.3f), shape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .padding(Wear.Space.Md)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(Wear.Space.Xs)) {
@@ -378,7 +372,13 @@ fun SpringColoredToolPill(
                         style = Wear.TextMono,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (toolCall.resultSummary != null) {
+                    if (!isExecuting && unconfirmed(toolCall.resultSummary)) {
+                        BasicText(
+                            text = stringResource(R.string.ui_receipt_check),
+                            style = Wear.TextCaption.copy(color = Wear.Palette.Warning)
+                        )
+                    }
+                    if (!isExecuting && !toolCall.resultSummary.isNullOrBlank()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -387,7 +387,7 @@ fun SpringColoredToolPill(
                         )
                         BasicText(
                             text = stringResource(R.string.ui_tool_result, toolCall.resultSummary),
-                            style = Wear.TextMono.copy(color = statusColor),
+                            style = Wear.TextBody.copy(color = Wear.Palette.TextPrimary),
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -489,7 +489,7 @@ fun UserChatBubble(
 @Composable
 fun AgentSquareBlurBox(
     modifier: Modifier = Modifier,
-    borderColor: Color = Wear.Palette.Border,
+    borderColor: Color = Color.Unspecified,
     groupedWithPrevious: Boolean = false,
     groupedWithNext: Boolean = false,
     approvalVisualState: ApprovalVisualState = ApprovalVisualState.NONE,
@@ -505,10 +505,15 @@ fun AgentSquareBlurBox(
         bottomStart = if (groupedWithNext) seam else cardRadius,
         bottomEnd = if (groupedWithNext) seam else cardRadius
     )
+    val resolvedBorderColor = if (borderColor == Color.Unspecified) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+    } else {
+        borderColor
+    }
     val approvalBorder = if (approvalVisualState == ApprovalVisualState.NONE) {
         null
     } else {
-        BorderStroke(1.dp, borderColor)
+        BorderStroke(1.dp, resolvedBorderColor)
     }
     val containerColor = lerp(
         MaterialTheme.colorScheme.surfaceContainer,

@@ -3,6 +3,8 @@ package com.example.myapplication.presentation.ui.settings
 import com.example.myapplication.agent.ReasoningEffort
 import com.example.myapplication.agent.ReplyStyle
 import com.example.myapplication.agent.TtsQueueMode
+import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.profile.ExecutionProfile
 import com.example.myapplication.appearance.SettingsStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,6 +28,18 @@ class SettingsSpecTest {
             val names = buildSettingsSections(values(style = style)).allItems().map { it.key.name }
             assertEquals(expected, names.intersect(expected))
         }
+    }
+
+    @Test
+    fun executionProfileIsOneSharedChoiceWithAllManualProfiles() {
+        val item = item(SettingsKey.EXECUTION_PROFILE)
+        val choice = item.control as SettingControl.Choice
+        assertEquals(ExecutionProfile.BALANCED.storageId, choice.current)
+        assertEquals(
+            ExecutionProfile.entries.map { it.storageId },
+            choice.options.map { it.value },
+        )
+        assertTrue(item.enabled)
     }
 
     private fun values(
@@ -60,6 +74,7 @@ class SettingsSpecTest {
         compressThreshold = 0.8f,
         toolDeviceStatus = true,
         toolVibrate = false,
+        toolWeather = true,
         toolWebSearch = true,
         asr = true,
         autoSpeak = autoSpeak,
@@ -70,6 +85,7 @@ class SettingsSpecTest {
         rotaryGain = 1f,
         haptics = haptics,
         hapticAmplitude = HapticAmplitude.STANDARD,
+        hapticStrength = 0.35f,
         animations = true,
         compact = false,
         memoryEnabled = true,
@@ -80,19 +96,23 @@ class SettingsSpecTest {
         buildSettingsSections(v).itemOf(key)!!
 
     @Test
-    fun pageHasEightSectionsInHandoffOrder() {
+    fun pageHasTwelveSectionsInRedesignOrder() {
         val sections = buildSettingsSections(values())
         assertEquals(
-            "整页固定八个分区，顺序即交接文档 §7 的顺序",
+            "12 个一级分区顺序固定",
             listOf(
                 SettingsSectionId.CONNECTION,
-                SettingsSectionId.MCP,
-                SettingsSectionId.GENERATION,
-                SettingsSectionId.CONTEXT,
+                SettingsSectionId.MODELS_AGENT,
+                SettingsSectionId.CONSOLE,
                 SettingsSectionId.TOOLS,
+                SettingsSectionId.REMINDERS,
+                SettingsSectionId.MCP,
+                SettingsSectionId.CONTEXT,
+                SettingsSectionId.RUNTIME,
                 SettingsSectionId.VOICE,
                 SettingsSectionId.APPEARANCE,
-                SettingsSectionId.MEMORY,
+                SettingsSectionId.DIAGNOSTICS,
+                SettingsSectionId.ABOUT,
             ),
             sections.map { it.id },
         )
@@ -107,41 +127,74 @@ class SettingsSpecTest {
             SettingsKey.MODEL_ALIAS, SettingsKey.MODEL_EFFORT_VALUE, SettingsKey.MODEL_PROTOCOL,
             SettingsKey.FETCH_MODELS, SettingsKey.MODEL_CONFIG, SettingsKey.TIMEOUT,
             SettingsKey.REQUEST_RETRIES, SettingsKey.WIFI_ONLY, SettingsKey.RETRY_BACKOFF_MS,
-            SettingsKey.PROXY_URL, SettingsKey.CUSTOM_HEADERS, SettingsKey.NET_DIAG,
-            SettingsKey.NET_DIAG_TIMEOUT_MS, SettingsKey.CONSOLE,
-            SettingsKey.MCP_ENABLED, SettingsKey.MCP_ENDPOINT, SettingsKey.MCP_MAX_TOOL_PAGES,
-            SettingsKey.MCP_HEADERS, SettingsKey.MCP_DISABLED_TOOLS,
+            SettingsKey.PROXY_URL, SettingsKey.CUSTOM_HEADERS,
+            SettingsKey.STREAM, SettingsKey.STREAM_EMIT_INTERVAL_MS, SettingsKey.STREAM_EMIT_CHARS,
+
+            SettingsKey.MODEL_REVIEW_OPEN,
             SettingsKey.TEMPERATURE, SettingsKey.TOP_P, SettingsKey.MAX_OUTPUT,
             SettingsKey.REASONING_EFFORT, SettingsKey.REPLY_STYLE, SettingsKey.DEFAULT_THINKING,
-            SettingsKey.THOUGHT_CHAIN, SettingsKey.AUTO_EXPAND_THOUGHT, SettingsKey.FOLD_THOUGHT, SettingsKey.VISION_ENABLED,
-            SettingsKey.PROVIDER_SEARCH, SettingsKey.IMAGE_DETAIL, SettingsKey.STREAM_EMIT_INTERVAL_MS,
-            SettingsKey.STREAM_EMIT_CHARS,
-            SettingsKey.CONTEXT_TURNS, SettingsKey.STREAM, SettingsKey.FOLLOW_REPLY, SettingsKey.AUTO_COMPRESS,
-            SettingsKey.COMPRESS_THRESHOLD, SettingsKey.CONTEXT_WINDOW_TOKENS, SettingsKey.KEEP_LAST_TURNS,
-            SettingsKey.COMPACT_STRATEGY, SettingsKey.SUMMARY_MODEL, SettingsKey.SESSION_RETENTION_DAYS,
+            SettingsKey.THOUGHT_CHAIN, SettingsKey.AUTO_EXPAND_THOUGHT, SettingsKey.FOLD_THOUGHT,
+            SettingsKey.VISION_ENABLED, SettingsKey.PROVIDER_SEARCH, SettingsKey.IMAGE_DETAIL,
+            SettingsKey.ACTIVE_PROMPT_PRESET, SettingsKey.SYSTEM_PROMPT,
+
+            SettingsKey.CONSOLE,
+
             SettingsKey.SECURITY_MODE, SettingsKey.APPROVAL_POLICY, SettingsKey.SANDBOX_LEVEL,
-            SettingsKey.TOOL_DEVICE_STATUS, SettingsKey.TOOL_VIBRATE,
-            SettingsKey.TOOL_WEB_SEARCH, SettingsKey.TOOL_CLOCK, SettingsKey.TOOL_CALENDAR,
-            SettingsKey.TOOL_MATRIX_DENSITY,
+            SettingsKey.TOOL_WORKSPACE, SettingsKey.TOOL_MONITOR,
+            SettingsKey.TOOL_DEVICE_STATUS, SettingsKey.TOOL_VIBRATE, SettingsKey.TOOL_WEATHER,
+            SettingsKey.TOOL_WEB_SEARCH, SettingsKey.TOOL_MATRIX_DENSITY, SettingsKey.TOOL_POWER_MODE,
             SettingsKey.PARALLEL_TOOL_CALLS, SettingsKey.MAX_AGENT_STEPS, SettingsKey.IDLE_SPIN_STOP_AFTER,
             SettingsKey.TOOL_RESULT_MAX_CHARS, SettingsKey.SHELL_TIMEOUT_SECONDS, SettingsKey.APPROVAL_ALLOW_THRESHOLD,
             SettingsKey.SUBAGENT_ENABLED, SettingsKey.SUBAGENT_MAX_DEPTH, SettingsKey.SUBAGENT_IDLE_SPIN_LIMIT,
-            SettingsKey.DIAG_EXPORT,
+
+            SettingsKey.REMINDERS_MANAGE, SettingsKey.TOOL_PERSONAL, SettingsKey.TOOL_PLANNING,
+            SettingsKey.TOOL_CLOCK, SettingsKey.TOOL_CALENDAR,
+
+            SettingsKey.MCP_ENABLED, SettingsKey.MCP_ENDPOINT, SettingsKey.MCP_MAX_TOOL_PAGES,
+            SettingsKey.MCP_HEADERS, SettingsKey.MCP_DISABLED_TOOLS,
+            SettingsKey.EXTENSIONS_OPEN, SettingsKey.PYTHON_EXTENSION, SettingsKey.CLI_EXTENSION,
+
+            SettingsKey.MEMORY_ENABLED, SettingsKey.MEMORY_MANAGE,
+            SettingsKey.CONTEXT_TURNS, SettingsKey.FOLLOW_REPLY, SettingsKey.AUTO_COMPRESS,
+            SettingsKey.COMPRESS_THRESHOLD, SettingsKey.CONTEXT_WINDOW_TOKENS, SettingsKey.KEEP_LAST_TURNS,
+            SettingsKey.COMPACT_STRATEGY, SettingsKey.SUMMARY_MODEL, SettingsKey.SESSION_RETENTION_DAYS,
+            SettingsKey.LEGACY_HISTORY_MIGRATION,
+
+            SettingsKey.EXECUTION_PROFILE, SettingsKey.RUNTIME_MODE, SettingsKey.ROOT_CHANNEL,
+            SettingsKey.BACKGROUND_TASKS, SettingsKey.MAX_CONCURRENT_TASKS,
+            SettingsKey.MODEL_CALL_BUDGET, SettingsKey.MODEL_REPEAT_LIMIT, SettingsKey.MODEL_RUN_TIMEOUT_SECONDS,
+            SettingsKey.PROACTIVE_PROFILE, SettingsKey.CURRENT_CAPABILITIES,
+            SettingsKey.LOCAL_TASK_DETAILS, SettingsKey.OWNER_ARTIFACTS,
+
             SettingsKey.ASR, SettingsKey.ASR_PROVIDER, SettingsKey.ASR_LIVE_TRANSCRIPT,
             SettingsKey.BAIDU_API_KEY, SettingsKey.BAIDU_SECRET_KEY,
             SettingsKey.AUTO_SPEAK, SettingsKey.TTS_RATE, SettingsKey.TTS_VOLUME,
             SettingsKey.TTS_QUEUE, SettingsKey.TTS_INTERRUPT,
+
             SettingsKey.STYLE, SettingsKey.FONT_SCALE, SettingsKey.ACCENT_PRESET,
             SettingsKey.MATRIX_SPACING_DP, SettingsKey.ROTARY_GAIN, SettingsKey.HAPTICS,
             SettingsKey.HAPTIC_STRENGTH, SettingsKey.ANIMATIONS, SettingsKey.COMPACT,
             SettingsKey.BAR_HIDE_SECONDS, SettingsKey.CLOCK_FORMAT,
             SettingsKey.GESTURE_LONG_PRESS, SettingsKey.GESTURE_DOUBLE_TAP,
-            SettingsKey.SIDE_KEY_SHORT, SettingsKey.SIDE_KEY_LONG, SettingsKey.ONBOARDING_REPLAY,
-            SettingsKey.MEMORY_ENABLED, SettingsKey.MEMORY_MANAGE, SettingsKey.ACTIVE_PROMPT_PRESET, SettingsKey.SYSTEM_PROMPT,
+            SettingsKey.SIDE_KEY_SHORT, SettingsKey.SIDE_KEY_LONG,
+
+            SettingsKey.NET_DIAG, SettingsKey.NET_DIAG_TIMEOUT_MS,
+            SettingsKey.DIAG_EXPORT, SettingsKey.LOCAL_PTY_OPEN,
+
+            SettingsKey.ONBOARDING_REPLAY, SettingsKey.ABOUT,
         )
-        assertEquals("条目必须与交接文档 §7 一致，且不重不漏", expected, keys)
+        assertEquals("全部 122 个条目顺序必须与 12 分区方案一致，且不重不漏", expected, keys)
         assertEquals("枚举里的每个键都必须出现在页面上", SettingsKey.entries.size, keys.size)
         assertEquals("键不许重复", keys.size, keys.toSet().size)
+    }
+
+    @Test
+    fun localHistoryActionIsHiddenWithoutEligiblePreflight() {
+        assertNull(buildSettingsSections(values(), migrationAvailable = false)
+            .itemOf(SettingsKey.LEGACY_HISTORY_MIGRATION))
+        val action = buildSettingsSections(values(), migrationAvailable = true)
+            .itemOf(SettingsKey.LEGACY_HISTORY_MIGRATION)?.control as SettingControl.Action
+        assertEquals(ACTION_LEGACY_HISTORY_MIGRATION, action.actionId)
     }
 
     @Test
@@ -179,6 +232,10 @@ class SettingsSpecTest {
     fun hapticStrengthIsOnlyEditableWhenHapticsIsOn() {
         assertEquals(true, item(SettingsKey.HAPTIC_STRENGTH, values(haptics = true)).enabled)
         assertEquals(false, item(SettingsKey.HAPTIC_STRENGTH, values(haptics = false)).enabled)
+        val control = item(SettingsKey.HAPTIC_STRENGTH).control as SettingControl.Number
+        assertEquals(AgentPreferences.MIN_HAPTIC_STRENGTH, control.min)
+        assertEquals(AgentPreferences.MAX_HAPTIC_STRENGTH, control.max)
+        assertTrue(control.continuous)
     }
 
     @Test
@@ -224,10 +281,10 @@ class SettingsSpecTest {
 
         val accent = item(SettingsKey.ACCENT_PRESET).control as SettingControl.Choice
         assertEquals(
-            listOf("MONO", "MONET") + AccentPreset.entries.filterNot { it == AccentPreset.MONO }.map { it.name },
+            listOf(AccentPreset.MONO.name, "MONET") + AccentPreset.entries.filterNot { it == AccentPreset.MONO }.map { it.name },
             accent.options.map { it.value },
         )
-        assertEquals("MONO", accent.current)
+        assertEquals(AccentPreset.MONO.name, accent.current)
         assertTrue("强调色选项必须全部带本地化标签", accent.options.all { it.labelRes != null })
     }
 
@@ -395,15 +452,29 @@ class SettingsSpecTest {
     @Test
     fun lookupHelpersFindTheOwningSection() {
         val sections = buildSettingsSections(values())
-        assertEquals(SettingsSectionId.GENERATION, sections.sectionOfKey(SettingsKey.TEMPERATURE)?.id)
-        assertEquals(SettingsSectionId.MEMORY, sections.sectionOfKey(SettingsKey.SYSTEM_PROMPT)?.id)
         assertEquals(SettingsSectionId.CONNECTION, sections.sectionOfKey(SettingsKey.API_KEY)?.id)
-        assertEquals(SettingsKey.STYLE, sections.itemOf(SettingsKey.STYLE)?.key)
-        assertEquals(SettingsSectionId.GENERATION, sections.sectionOfKey(SettingsKey.AUTO_EXPAND_THOUGHT)?.id)
-        assertEquals(SettingsSectionId.GENERATION, sections.sectionOfKey(SettingsKey.FOLD_THOUGHT)?.id)
+        assertEquals(SettingsSectionId.CONNECTION, sections.sectionOfKey(SettingsKey.STREAM)?.id)
+        assertEquals(SettingsSectionId.MODELS_AGENT, sections.sectionOfKey(SettingsKey.MODEL_REVIEW_OPEN)?.id)
+        assertEquals(SettingsSectionId.MODELS_AGENT, sections.sectionOfKey(SettingsKey.TEMPERATURE)?.id)
+        assertEquals(SettingsSectionId.MODELS_AGENT, sections.sectionOfKey(SettingsKey.SYSTEM_PROMPT)?.id)
+        assertEquals(SettingsSectionId.MODELS_AGENT, sections.sectionOfKey(SettingsKey.AUTO_EXPAND_THOUGHT)?.id)
+        assertEquals(SettingsSectionId.MODELS_AGENT, sections.sectionOfKey(SettingsKey.FOLD_THOUGHT)?.id)
+        assertEquals(SettingsSectionId.CONSOLE, sections.sectionOfKey(SettingsKey.CONSOLE)?.id)
+        assertEquals(SettingsSectionId.REMINDERS, sections.sectionOfKey(SettingsKey.REMINDERS_MANAGE)?.id)
+        assertEquals(SettingsSectionId.MCP, sections.sectionOfKey(SettingsKey.EXTENSIONS_OPEN)?.id)
+        assertEquals(SettingsSectionId.CONTEXT, sections.sectionOfKey(SettingsKey.MEMORY_MANAGE)?.id)
         assertEquals(SettingsSectionId.CONTEXT, sections.sectionOfKey(SettingsKey.FOLLOW_REPLY)?.id)
+        assertEquals(SettingsSectionId.RUNTIME, sections.sectionOfKey(SettingsKey.RUNTIME_MODE)?.id)
+        assertEquals(SettingsSectionId.RUNTIME, sections.sectionOfKey(SettingsKey.OWNER_ARTIFACTS)?.id)
         assertEquals(SettingsSectionId.APPEARANCE, sections.sectionOfKey(SettingsKey.BAR_HIDE_SECONDS)?.id)
-        assertEquals(96, sections.allItems().size)
+        assertEquals(SettingsSectionId.DIAGNOSTICS, sections.sectionOfKey(SettingsKey.NET_DIAG)?.id)
+        assertEquals(SettingsSectionId.DIAGNOSTICS, sections.sectionOfKey(SettingsKey.LOCAL_PTY_OPEN)?.id)
+        assertEquals(SettingsSectionId.ABOUT, sections.sectionOfKey(SettingsKey.ABOUT)?.id)
+        assertEquals(SettingsKey.STYLE, sections.itemOf(SettingsKey.STYLE)?.key)
+        assertEquals(ACTION_MODEL_REVIEW, (sections.itemOf(SettingsKey.MODEL_REVIEW_OPEN)!!.control as SettingControl.Action).actionId)
+        assertEquals(ACTION_EXTENSIONS, (sections.itemOf(SettingsKey.EXTENSIONS_OPEN)!!.control as SettingControl.Action).actionId)
+        assertEquals(ACTION_LOCAL_PTY, (sections.itemOf(SettingsKey.LOCAL_PTY_OPEN)!!.control as SettingControl.Action).actionId)
+        assertEquals(122, sections.allItems().size)
     }
 
     @Test
@@ -479,7 +550,7 @@ class SettingsSpecTest {
         control as SettingControl.Action
         assertEquals(ACTION_REPLAY_ONBOARDING, control.actionId)
         assertEquals("这条动作没有可回显的结果，不许编一个状态文案", "", control.statusLabel)
-        assertEquals(SettingsSectionId.APPEARANCE, sections.sectionOfKey(SettingsKey.ONBOARDING_REPLAY)?.id)
+        assertEquals(SettingsSectionId.ABOUT, sections.sectionOfKey(SettingsKey.ONBOARDING_REPLAY)?.id)
 
         // id 是外壳分发的凭据：撞了就会点这条跑那条
         val actionIds = sections.allItems()
@@ -505,9 +576,9 @@ class SettingsSpecTest {
 
     @Test
     fun toolsSummaryMovesWhenAToggleIsFlipped() {
-        val on = toolsToggleSummary(buildSettingsSections(values().copy(toolClock = true)))
-        val off = toolsToggleSummary(buildSettingsSections(values().copy(toolClock = false)))
-        assertEquals("关掉闹钟工具后活跃数必须少一", on.substringBefore("/").toInt(), off.substringBefore("/").toInt() + 1)
+        val on = toolsToggleSummary(buildSettingsSections(values().copy(toolWebSearch = true)))
+        val off = toolsToggleSummary(buildSettingsSections(values().copy(toolWebSearch = false)))
+        assertEquals("关掉联网搜索工具后活跃数必须少一", on.substringBefore("/").toInt(), off.substringBefore("/").toInt() + 1)
         assertEquals("分母不该随开关状态变化", on.substringAfter("/"), off.substringAfter("/"))
     }
 
@@ -544,7 +615,7 @@ class SettingsSpecTest {
         val sections = buildSettingsSections(values())
         assertEquals(SettingsSectionId.APPEARANCE, sections.sectionOfKey(SettingsKey.CLOCK_FORMAT)?.id)
         assertEquals(SettingsSectionId.CONTEXT, sections.sectionOfKey(SettingsKey.SESSION_RETENTION_DAYS)?.id)
-        assertEquals(SettingsSectionId.TOOLS, sections.sectionOfKey(SettingsKey.DIAG_EXPORT)?.id)
+        assertEquals(SettingsSectionId.DIAGNOSTICS, sections.sectionOfKey(SettingsKey.DIAG_EXPORT)?.id)
         assertEquals(SettingsSectionId.VOICE, sections.sectionOfKey(SettingsKey.TTS_INTERRUPT)?.id)
 
         // 与 TTS_RATE / TTS_VOLUME / TTS_QUEUE 同一口径：不开播报时看得见但不可编辑

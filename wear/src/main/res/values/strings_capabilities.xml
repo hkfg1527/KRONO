@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="capability_rule_inherited">Inherited policy</string>
+    <string name="capability_rule_allow">Allow override</string>
+    <string name="capability_rule_ask">Ask override</string>
+    <string name="capability_rule_deny">Deny override</string>
+    <string name="capability_exposed_inherited">In this local model registry snapshot; inherited and live approval rules still apply.</string>
+    <string name="capability_exposed_override">In this local model registry snapshot; direct rule: %1$s. Execution still requires live checks.</string>
+    <string name="settings_capabilities_refresh">Refresh snapshot</string>
+    <string name="settings_capabilities_loading">Loading the local capability snapshot…</string>
+    <string name="settings_capabilities_refreshing">Refreshing the local snapshot…</string>
+    <string name="settings_capabilities_load_error">The capability snapshot could not be loaded.</string>
+    <string name="settings_capabilities_stale">Showing the last local snapshot; refresh failed.</string>
+    <string name="settings_capabilities_empty">No tools are exposed in this local model snapshot.</string>
+</resources>

@@ -9,6 +9,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.myapplication.agent.AgentPreferences
 import com.example.myapplication.agent.AgentToolRegistry
 import com.example.myapplication.agent.FakeSharedPreferences
+import com.example.myapplication.agent.ToolTurnReceipts
 import com.example.myapplication.agent.ToolCall
 import com.example.myapplication.agent.ToolResult
 import kotlinx.coroutines.runBlocking
@@ -49,12 +50,13 @@ class CalendarEventToolTest {
         val info = ResolveInfo().apply {
             activityInfo = ActivityInfo().apply { this.packageName = packageName }
         }
-        // 用生产代码自己拼的 intent 当探针：Robolectric 按 action/data/type 做 filterEquals 匹配，
-        // 少一个 type 就会匹配不上，于是测试会"证伪"一个其实存在的响应方。
-        val probe = CalendarIntents.insertIntent(
-            CalendarDraft("probe", 0L, 0L, false, null, null, null),
+        // 测试表同时支持 MIME 和 URI + MIME，独立注册两种入口并检查最终派发内容。
+        val shadow = shadowOf(context.packageManager)
+        val mime = "vnd.android.cursor.dir/event"
+        shadow.addResolveInfoForIntent(Intent(Intent.ACTION_INSERT).setType(mime), info)
+        shadow.addResolveInfoForIntent(
+            Intent(Intent.ACTION_INSERT).setDataAndType(CalendarContract.Events.CONTENT_URI, mime), info,
         )
-        shadowOf(context.packageManager).addResolveInfoForIntent(probe, info)
     }
 
     private fun okArgs() = JSONObject().apply {
@@ -91,6 +93,24 @@ class CalendarEventToolTest {
     }
 
     @Test
+    fun requestedRemindersMustBeSetManuallyInTheCalendarApp() {
+        stubCalendarApp("com.test.calendar")
+        val launches = mutableListOf<Intent>()
+        val registry = registry().apply { onLaunchIntent = { intent -> launches += intent; null } }
+        for (minutes in listOf(0, 15)) {
+            val result = exec(registry, okArgs().put("reminderMinutes", minutes))
+            assertFalse(result.output, result.isError)
+            val json = JSONObject(result.output)
+            assertEquals("needs_user_confirmation", json.getString("status"))
+            assertFalse(json.getBoolean("verified"))
+            assertFalse(json.getBoolean("reminder_applied"))
+            val summary = json.getString("summary")
+            assertTrue(summary, "手动" in summary && "提醒" in summary && "确认保存" in summary)
+        }
+        assertEquals(2, launches.size)
+    }
+
+    @Test
     fun successOpensTheUiAndNeverClaimsTheEventExists() {
         stubCalendarApp("com.test.calendar")
         var launched: Intent? = null
@@ -104,11 +124,40 @@ class CalendarEventToolTest {
         assertEquals(false, json.optBoolean("verified", true))
         assertEquals("评审", json.optString("title"))
         assertTrue(json.optString("summary").contains("确认保存"))
+        assertFalse(json.getString("summary").contains("提醒"))
 
         assertNotNull("必须真的派发过 intent", launched)
         assertEquals(Intent.ACTION_INSERT, launched!!.action)
+        assertEquals(CalendarContract.Events.CONTENT_URI, launched!!.data)
+        assertEquals("vnd.android.cursor.dir/event", launched!!.type)
         assertEquals("评审", launched!!.getStringExtra(CalendarContract.Events.TITLE))
         assertEquals("线上", launched!!.getStringExtra(CalendarContract.Events.EVENT_LOCATION))
         assertEquals(45L * 60_000L, launched!!.getLongExtra(CalendarContract.EXTRA_EVENT_END_TIME, 0L) - launched!!.getLongExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, 0L))
+    }
+
+    @Test
+    fun realCalendarToolReceiptAndOpenedIntermediateStayUnconfirmed() {
+        stubCalendarApp("com.test.calendar")
+        val registry = registry().apply { onLaunchIntent = { null } }
+        val actualCalendarResult = exec(registry, okArgs())
+        assertFalse(actualCalendarResult.output, actualCalendarResult.isError)
+
+        val receipts = ToolTurnReceipts()
+        assertEquals(
+            ToolTurnReceipts.Outcome.UNKNOWN,
+            receipts.receipt(actualCalendarResult),
+        )
+
+        val openedResponse = JSONObject(actualCalendarResult.output)
+            .put("status", "opened")
+            .toString()
+        assertEquals(
+            ToolTurnReceipts.Outcome.UNKNOWN,
+            receipts.receipt(actualCalendarResult.copy(output = openedResponse)),
+        )
+
+        val summary = checkNotNull(receipts.incompleteSummary())
+        assertTrue(summary.contains("结果未确认 2"))
+        assertFalse(summary.contains("工具报告成功"))
     }
 }

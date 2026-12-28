@@ -2,6 +2,7 @@ package com.example.myapplication.agent
 
 import com.example.myapplication.agent.contract.ConversationBlock
 import com.example.myapplication.agent.contract.RiskAssessment
+import com.example.myapplication.agent.runtime.HarnessEvent
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -127,7 +128,8 @@ data class ChatMessage(
     val promptTokens: Int = 0,
     val completionTokens: Int = 0,
     val finishReason: String? = null,
-    val imageCount: Int = imageDataUrls.size
+    val imageCount: Int = imageDataUrls.size,
+    val toolError: Boolean = false
 ) {
     fun withoutImages(): ChatMessage =
         if (imageDataUrls.isEmpty()) this else copy(imageDataUrls = emptyList())
@@ -138,7 +140,8 @@ data class ChatMessage(
      */
     fun forPayload(toolResultMaxChars: Int): ChatMessage =
         if (role == AgentRole.TOOL) {
-            copy(content = ToolOutputPolicy.truncate(content, role, toolResultMaxChars))
+            val preview = ToolOutputPolicy.truncate(content, role, toolResultMaxChars)
+            if (preview === content) this else copy(content = preview, toolError = true)
         } else {
             this
         }
@@ -258,12 +261,15 @@ data class AgentExecutionState(
     val isThinking: Boolean = false,
     val isExecutingTool: Boolean = false,
     val isFinished: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val modelAttempts: ModelAttemptReceipt? = null,
+    /** Local to the runtime owner. Never reconstructed from a model response or IPC. */
+    internal val terminalEvent: HarnessEvent? = null,
 )
 
-/**
- * 独立的聊天会话记录 (支持穿戴原生多会话切换、连贯追加、新建与关闭)
- */
+enum class TaskStatus { IDLE, RUNNING, WAITING_APPROVAL, COMPLETED, FAILED, CANCELLED, INTERRUPTED }
+
+/** 独立聊天会话。id 同时是该任务的持久化标识。 */
 data class ChatSession(
     val id: String = java.util.UUID.randomUUID().toString(),
     val title: String = "新对话",
@@ -275,5 +281,6 @@ data class ChatSession(
             isUser = false
         )
     ),
-    val history: List<ChatMessage> = emptyList()
+    val history: List<ChatMessage> = emptyList(),
+    val taskStatus: TaskStatus = TaskStatus.IDLE
 )

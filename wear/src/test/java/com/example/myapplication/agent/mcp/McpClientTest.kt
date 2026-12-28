@@ -1,5 +1,7 @@
 package com.example.myapplication.agent.mcp
 
+import java.net.InetAddress
+import java.net.ServerSocket
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -65,6 +67,121 @@ class McpClientTest {
         val client = client()
         assertEquals("fake-mcp", client.ensureInitialized().name)
         assertEquals(listOf("echo", "add", "fail-now"), client.listTools().map { tool -> tool.name })
+    }
+
+    @Test
+    fun handshakeWorksWithChunkedHttpResponses() = runBlocking {
+        server.useChunkedResponse = true
+        val client = client()
+        assertEquals("fake-mcp", client.ensureInitialized().name)
+        assertEquals(listOf("echo", "add", "fail-now"), client.listTools().map { tool -> tool.name })
+    }
+
+    @Test
+    fun transportUsesResolvedAddressAndPreservesConfiguredHost() = runBlocking {
+        val resolutions = mutableListOf<String>()
+        val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        val timeouts = McpTimeouts(connectMs = 1500, readMs = 2000, requestMs = 5000)
+        val transport = McpHttpTransport(timeouts) { host ->
+            resolutions.add(host)
+            listOf(loopback)
+        }
+        val endpoint = McpEndpoint("http", "localhost", server.port, "/mcp", null)
+        val client = McpClient(endpoint, timeouts, transport)
+
+        assertEquals("fake-mcp", client.ensureInitialized().name)
+        assertEquals("localhost:${server.port}", server.lastHostHeader)
+        assertTrue("每次请求都必须使用受策略检查的解析器", resolutions.isNotEmpty())
+        assertTrue("DNS 查询必须针对配置主机", resolutions.all { it == "localhost" })
+    }
+
+    @Test
+    fun transportRefusesPrivateDnsAnswerBeforeConnecting() = runBlocking {
+        val privateAddress = InetAddress.getByAddress(byteArrayOf(10, 0, 0, 1))
+        val timeouts = McpTimeouts(connectMs = 1500, readMs = 2000, requestMs = 5000)
+        val transport = McpHttpTransport(timeouts) { listOf(privateAddress) }
+        val endpoint = McpEndpoint("http", "mcp.example", server.port, "/mcp", null)
+        val client = McpClient(endpoint, timeouts, transport)
+
+        try {
+            client.ensureInitialized()
+            fail("DNS 解析到私网地址时必须拒绝发送请求")
+        } catch (error: McpTransportException) {
+            assertEquals("private_network", error.kind)
+        }
+        assertEquals("被拒绝的私网目标不能收到任何请求", 0, server.requestCount.get())
+    }
+
+    @Test
+    fun requestDeadlineBoundsSlowDripResponsesEvenWhenReadTimeoutDoesNotFire() = runBlocking {
+        val listener = ServerSocket(0)
+        val responseBody = """{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"slow"}}}"""
+            .toByteArray(Charsets.UTF_8)
+        val serverThread = Thread {
+            try {
+                listener.accept().use { socket ->
+                    socket.soTimeout = 1500
+                    val input = socket.getInputStream()
+                    var matched = 0
+                    while (matched < 4) {
+                        val value = input.read()
+                        if (value < 0) return@Thread
+                        matched = when {
+                            matched == 0 && value == '\r'.code -> 1
+                            matched == 1 && value == '\n'.code -> 2
+                            matched == 2 && value == '\r'.code -> 3
+                            matched == 3 && value == '\n'.code -> 4
+                            value == '\r'.code -> 1
+                            else -> 0
+                        }
+                    }
+                    val headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${responseBody.size}\r\nConnection: close\r\n\r\n"
+                    socket.getOutputStream().apply {
+                        write(headers.toByteArray(Charsets.ISO_8859_1))
+                        flush()
+                        for (byte in responseBody) {
+                            write(byte.toInt())
+                            flush()
+                            Thread.sleep(60)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // 请求预算到期时客户端关闭 socket，测试只关心客户端的返回时限。
+            } finally {
+                runCatching { listener.close() }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val timeouts = McpTimeouts(connectMs = 500, readMs = 250, requestMs = 400)
+        val endpoint = McpEndpoint("http", "127.0.0.1", listener.localPort, "/mcp", null)
+        val client = McpClient(endpoint, timeouts)
+        val started = System.currentTimeMillis()
+        try {
+            client.ensureInitialized()
+            fail("连续慢速响应必须受整次请求预算限制")
+        } catch (error: McpTransportException) {
+            assertEquals("timeout", error.kind)
+        } finally {
+            client.close()
+            runCatching { listener.close() }
+        }
+        val elapsed = System.currentTimeMillis() - started
+        assertTrue("整次请求预算 400ms 必须阻止逐字节慢传输拖延，实际 ${elapsed}ms", elapsed < 1200)
+        serverThread.join(1500)
+    }
+
+    @Test
+    fun transportTruncatesOversizedResponseBodyAtTheByteLimit() {
+        server.responseBodyOverride = "x".repeat(70 * 1024)
+        val endpoint = (McpEndpointPolicy.parse(server.endpointUrl) as McpEndpointVerdict.Accept).endpoint
+        val response = McpHttpTransport().post(endpoint, "{}", emptyMap())
+
+        assertTrue("超大响应必须带截断标记", response.body.endsWith("…[truncated]"))
+        assertTrue("响应缓冲必须被限制在约 64 KiB", response.body.length < 66 * 1024)
     }
 
     @Test

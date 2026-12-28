@@ -9,11 +9,17 @@ import com.example.myapplication.agent.GestureAction
 import com.example.myapplication.agent.ReasoningEffort
 import com.example.myapplication.agent.ModelConfigCodec
 import com.example.myapplication.agent.ReplyStyle
+import com.example.myapplication.agent.RootChannel
+import com.example.myapplication.agent.RuntimeMode
 import com.example.myapplication.agent.SandboxLevel
 import com.example.myapplication.agent.ShellPolicy
 import com.example.myapplication.agent.StepBudgetGate
 import com.example.myapplication.agent.SubAgentPolicy
 import com.example.myapplication.agent.TtsQueueMode
+import com.example.myapplication.agent.profile.ExecutionProfile
+import com.example.myapplication.agent.profile.ProfileAdmissionMode
+import com.example.myapplication.agent.profile.ProfileAdmissionReason
+import com.example.myapplication.agent.profile.ProfileSnapshot
 import com.example.myapplication.agent.net.DiagnosticTimeouts
 import com.example.myapplication.agent.net.NetworkDiagnostics
 import com.example.myapplication.agent.net.NetworkGate
@@ -60,7 +66,7 @@ sealed interface SettingControl {
          * 量纲差 100 倍。换算只在这里做一次，取值为真值时永远不被 `*100` 污染。
          */
         val percent: Boolean = false,
-        /** 是否为连续无级滑杆：拖拽时不按格吸附，保留精细连续读数（如震动强度）。 */
+        /** 用于手指连续输入的控件；表冠仍按 [step] 离散调节。 */
         val continuous: Boolean = false,
     ) : SettingControl {
 
@@ -145,16 +151,11 @@ enum class SettingsKey {
     RETRY_BACKOFF_MS,
     PROXY_URL,
     CUSTOM_HEADERS,
-    NET_DIAG,
-    NET_DIAG_TIMEOUT_MS,
-    CONSOLE,
+    STREAM,
+    STREAM_EMIT_INTERVAL_MS,
+    STREAM_EMIT_CHARS,
 
-    MCP_ENABLED,
-    MCP_ENDPOINT,
-    MCP_MAX_TOOL_PAGES,
-    MCP_HEADERS,
-    MCP_DISABLED_TOOLS,
-
+    MODEL_REVIEW_OPEN,
     TEMPERATURE,
     TOP_P,
     MAX_OUTPUT,
@@ -167,29 +168,22 @@ enum class SettingsKey {
     VISION_ENABLED,
     PROVIDER_SEARCH,
     IMAGE_DETAIL,
-    STREAM_EMIT_INTERVAL_MS,
-    STREAM_EMIT_CHARS,
+    ACTIVE_PROMPT_PRESET,
+    SYSTEM_PROMPT,
 
-    CONTEXT_TURNS,
-    STREAM,
-    FOLLOW_REPLY,
-    AUTO_COMPRESS,
-    COMPRESS_THRESHOLD,
-    CONTEXT_WINDOW_TOKENS,
-    KEEP_LAST_TURNS,
-    COMPACT_STRATEGY,
-    SUMMARY_MODEL,
-    SESSION_RETENTION_DAYS,
+    CONSOLE,
 
     SECURITY_MODE,
     APPROVAL_POLICY,
     SANDBOX_LEVEL,
+    TOOL_WORKSPACE,
+    TOOL_MONITOR,
     TOOL_DEVICE_STATUS,
     TOOL_VIBRATE,
+    TOOL_WEATHER,
     TOOL_WEB_SEARCH,
-    TOOL_CLOCK,
-    TOOL_CALENDAR,
     TOOL_MATRIX_DENSITY,
+    TOOL_POWER_MODE,
     PARALLEL_TOOL_CALLS,
     MAX_AGENT_STEPS,
     IDLE_SPIN_STOP_AFTER,
@@ -199,7 +193,48 @@ enum class SettingsKey {
     SUBAGENT_ENABLED,
     SUBAGENT_MAX_DEPTH,
     SUBAGENT_IDLE_SPIN_LIMIT,
-    DIAG_EXPORT,
+
+    REMINDERS_MANAGE,
+    TOOL_PERSONAL,
+    TOOL_PLANNING,
+    TOOL_CLOCK,
+    TOOL_CALENDAR,
+
+    MCP_ENABLED,
+    MCP_ENDPOINT,
+    MCP_MAX_TOOL_PAGES,
+    MCP_HEADERS,
+    MCP_DISABLED_TOOLS,
+    EXTENSIONS_OPEN,
+    PYTHON_EXTENSION,
+    CLI_EXTENSION,
+
+    MEMORY_ENABLED,
+    MEMORY_MANAGE,
+    CONTEXT_TURNS,
+    FOLLOW_REPLY,
+    AUTO_COMPRESS,
+    COMPRESS_THRESHOLD,
+    CONTEXT_WINDOW_TOKENS,
+    KEEP_LAST_TURNS,
+    COMPACT_STRATEGY,
+    SUMMARY_MODEL,
+    SESSION_RETENTION_DAYS,
+    LEGACY_HISTORY_MIGRATION,
+
+    /** 手动选择的执行档位；所有新任务在入场时捕获不可变 ProfileSnapshot。 */
+    EXECUTION_PROFILE,
+    RUNTIME_MODE,
+    ROOT_CHANNEL,
+    BACKGROUND_TASKS,
+    MAX_CONCURRENT_TASKS,
+    MODEL_CALL_BUDGET,
+    MODEL_REPEAT_LIMIT,
+    MODEL_RUN_TIMEOUT_SECONDS,
+    PROACTIVE_PROFILE,
+    CURRENT_CAPABILITIES,
+    LOCAL_TASK_DETAILS,
+    OWNER_ARTIFACTS,
 
     ASR,
     ASR_PROVIDER,
@@ -227,12 +262,14 @@ enum class SettingsKey {
     GESTURE_DOUBLE_TAP,
     SIDE_KEY_SHORT,
     SIDE_KEY_LONG,
-    ONBOARDING_REPLAY,
 
-    MEMORY_ENABLED,
-    MEMORY_MANAGE,
-    ACTIVE_PROMPT_PRESET,
-    SYSTEM_PROMPT,
+    NET_DIAG,
+    NET_DIAG_TIMEOUT_MS,
+    DIAG_EXPORT,
+    LOCAL_PTY_OPEN,
+
+    ONBOARDING_REPLAY,
+    ABOUT,
 }
 
 /**
@@ -247,18 +284,24 @@ data class SettingItem(
     @StringRes val summaryRes: Int? = null,
     val control: SettingControl,
     val enabled: Boolean = true,
+    /** Optional read-only metadata; renderers must not use it as an in-flight run policy. */
+    val profileSnapshotPresentation: ProfileSnapshotPresentation? = null,
 )
 
 /** 分区标识：子页路由用它，不用下标（下标会随分区增减而错位）。 */
 enum class SettingsSectionId(@StringRes val titleRes: Int) {
     CONNECTION(R.string.settings_section_connection),
-    MCP(R.string.settings_section_mcp),
-    GENERATION(R.string.settings_section_generation),
-    CONTEXT(R.string.settings_section_context),
+    MODELS_AGENT(R.string.settings_section_models_agent),
+    CONSOLE(R.string.settings_section_console),
     TOOLS(R.string.settings_section_tools),
+    REMINDERS(R.string.settings_section_reminders),
+    MCP(R.string.settings_section_mcp),
+    CONTEXT(R.string.settings_section_context),
+    RUNTIME(R.string.settings_section_runtime),
     VOICE(R.string.settings_section_voice),
     APPEARANCE(R.string.settings_section_appearance),
-    MEMORY(R.string.settings_section_memory),
+    DIAGNOSTICS(R.string.settings_section_diagnostics),
+    ABOUT(R.string.settings_section_about),
 }
 
 /** 一个分区。整页 = 一张分区卡；子页 = 该分区的行。 */
@@ -311,6 +354,7 @@ data class SettingsValues(
     val compressThreshold: Float,
     val toolDeviceStatus: Boolean,
     val toolVibrate: Boolean,
+    val toolWeather: Boolean,
     val toolWebSearch: Boolean,
     val asr: Boolean,
     val autoSpeak: Boolean,
@@ -344,6 +388,10 @@ data class SettingsValues(
     val capabilities: PlatformCapabilities = PlatformCapabilities.AllSupported,
     val memoryEntryCount: Int = 0,
     /** 闹钟 / 倒计时工具开关（[SettingsKey.TOOL_CLOCK]）。 */
+    val toolPersonal: Boolean = true,
+    val toolPlanning: Boolean = true,
+    val toolWorkspace: Boolean = true,
+    val toolMonitor: Boolean = true,
     val toolClock: Boolean = true,
     /** 日程工具开关（[SettingsKey.TOOL_CALENDAR]）。 */
     val toolCalendar: Boolean = true,
@@ -364,6 +412,8 @@ data class SettingsValues(
     val proxyUrl: String = "",
     val customHeadersSet: Boolean = false,
     val netDiagStatus: String = "",
+    val remindersStatus: String = "",
+    val ownerArtifactsStatus: String = "",
     val netDiagTimeoutMs: Int = NetworkDiagnostics.TCP_TIMEOUT_MS,
     val mcpMaxToolPages: Int = 5,
     val mcpHeadersSet: Boolean = false,
@@ -378,6 +428,7 @@ data class SettingsValues(
     val summaryModel: String = "",
     val sandboxLevel: SandboxLevel = SandboxLevel.FULL,
     val toolMatrixDensity: Boolean = true,
+    val toolPowerMode: Boolean = true,
     val parallelToolCalls: Boolean = AgentPreferences.DEFAULT_PARALLEL_TOOL_CALLS,
     val maxAgentSteps: Int = StepBudgetGate.DEFAULT_MAX_STEPS,
     val idleSpinStopAfter: Int = AgentLoopPolicy.IDLE_SPIN_STOP_AFTER,
@@ -398,7 +449,76 @@ data class SettingsValues(
     val sideKeyLong: GestureAction = GestureAction.NONE,
     val activePromptPresetId: String = "",
     val promptPresetOptions: List<ChoiceOption> = emptyList(),
+    /** 当前手动档位，供 M3E 与终端共用同一 Choice 行。 */
+    val executionProfile: ExecutionProfile = ExecutionProfile.BALANCED,
+    /** 仅用于观察本次设置快照对应的资源准入结果；不会被 UI 修改。 */
+    val executionProfileSnapshot: ProfileSnapshot? = null,
+    val runtime: RuntimeSettings = RuntimeSettings(),
 )
+
+/**
+ * Read-only display model for the selected profile's current resource admission.
+ *
+ * This is deliberately separate from [SettingsValues.executionProfile]: the latter is
+ * the user's durable choice, while this value is an observation that can change with
+ * memory/storage/thermal conditions. A running task keeps its own pinned snapshot and
+ * must never be mutated by settings UI.
+ */
+data class ProfileSnapshotPresentation(
+    val profile: ExecutionProfile,
+    val strategyVersion: String,
+    val admissionMode: ProfileAdmissionMode,
+    val admissionReason: ProfileAdmissionReason,
+    val maxModelAttempts: Int,
+    val maxToolAttempts: Int,
+    val maxParallelTools: Int,
+    val maxCandidateBranches: Int,
+    val maxSearchDepth: Int,
+    val frontierMechanismsEnabled: Boolean,
+) {
+    /** Settings observes a prospective new task; an active run has a separate pinned value. */
+    val scope: ProfileSnapshotScope = ProfileSnapshotScope.NEXT_RUN_PREVIEW
+}
+
+enum class ProfileSnapshotScope { NEXT_RUN_PREVIEW }
+
+internal fun profileSnapshotPresentation(snapshot: ProfileSnapshot?): ProfileSnapshotPresentation? =
+    snapshot?.let {
+        ProfileSnapshotPresentation(
+            profile = it.profile,
+            strategyVersion = it.strategyVersion,
+            admissionMode = it.admission.mode,
+            admissionReason = it.admission.reason,
+            maxModelAttempts = it.maxModelAttempts,
+            maxToolAttempts = it.maxToolAttempts,
+            maxParallelTools = it.maxParallelTools,
+            maxCandidateBranches = it.maxCandidateBranches,
+            maxSearchDepth = it.maxSearchDepth,
+            frontierMechanismsEnabled = it.frontierMechanismsEnabled,
+        )
+    }
+
+data class RuntimeSettings(
+    val cliState: com.example.myapplication.agent.ExtensionState = com.example.myapplication.agent.ExtensionState.UNAVAILABLE,
+    val pythonState: com.example.myapplication.agent.ExtensionState = com.example.myapplication.agent.ExtensionState.UNAVAILABLE,
+    val runtimeMode: RuntimeMode = RuntimeMode.STANDARD,
+    val rootChannel: RootChannel = RootChannel.OFF,
+    val rootAvailable: Boolean = false,
+    val pythonExtensionEnabled: Boolean = AgentPreferences.DEFAULT_PYTHON_EXTENSION_ENABLED,
+    val cliExtensionEnabled: Boolean = AgentPreferences.DEFAULT_CLI_EXTENSION_ENABLED,
+    val backgroundTasksEnabled: Boolean = AgentPreferences.DEFAULT_BACKGROUND_TASKS_ENABLED,
+    val maxConcurrentTasks: Int = AgentPreferences.DEFAULT_MAX_CONCURRENT_TASKS,
+    val modelCallBudget: Int = AgentPreferences.DEFAULT_MODEL_CALL_BUDGET,
+    val modelRepeatLimit: Int = AgentPreferences.DEFAULT_MODEL_REPEAT_LIMIT,
+    val modelRunTimeoutSeconds: Int = AgentPreferences.DEFAULT_MODEL_RUN_TIMEOUT_SECONDS,
+    val backgroundNotificationsAvailable: Boolean = true,
+) {
+    val rootReady: Boolean get() = rootAvailable && rootChannel != RootChannel.OFF
+    val cliReady: Boolean get() = rootReady && cliState == com.example.myapplication.agent.ExtensionState.VERIFIED
+    val pythonReady: Boolean get() = rootReady && pythonState == com.example.myapplication.agent.ExtensionState.VERIFIED
+    val effectiveMode: RuntimeMode
+        get() = if (cliReady && cliExtensionEnabled) runtimeMode else RuntimeMode.STANDARD
+}
 
 /** 数值格式化：固定小数位后去掉末尾的 0 与小数点（0.70 → 0.7，1.00 → 1）。 */
 fun formatNumber(value: Float, decimals: Int): String {
@@ -543,11 +663,10 @@ fun validateSettingText(key: SettingsKey, raw: String): EndpointProblem? = when 
 }
 
 /**
- * 把快照展开成八张分区卡 / 八段终端。
- *
- * 顺序即 `docs/HANDOFF.md` §7 的顺序（该节随 0.0.0.292 扩容到 36 项），两套外壳都不许重排。
+ * 把快照展开成十二张分区卡 / 十二段终端，两套外壳共用同一顺序。
  */
-fun buildSettingsSections(values: SettingsValues): List<SettingSection> = PlatformCapabilities.filterSections(listOf(
+fun buildSettingsSections(values: SettingsValues, migrationAvailable: Boolean = true): List<SettingSection> =
+    PlatformCapabilities.filterSections(listOf(
     SettingSection(
         SettingsSectionId.CONNECTION,
         listOf(
@@ -688,87 +807,50 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = Platfo
                 ),
             ),
             SettingItem(
-                SettingsKey.NET_DIAG,
-                R.string.settings_row_net_diag,
-                R.string.settings_summary_net_diag,
-                SettingControl.Action(actionId = ACTION_NET_DIAG, statusLabel = values.netDiagStatus),
+                SettingsKey.STREAM,
+                R.string.settings_row_stream,
+                R.string.settings_summary_stream,
+                SettingControl.Toggle(values.stream),
             ),
             SettingItem(
-                SettingsKey.NET_DIAG_TIMEOUT_MS,
-                R.string.settings_row_net_diag_timeout,
-                R.string.settings_summary_net_diag_timeout,
+                SettingsKey.STREAM_EMIT_INTERVAL_MS,
+                R.string.settings_row_stream_interval,
+                R.string.settings_summary_stream_interval,
                 SettingControl.Number(
-                    values.netDiagTimeoutMs.toFloat(),
-                    DiagnosticTimeouts.MIN_MS.toFloat(),
-                    DiagnosticTimeouts.MAX_MS.toFloat(),
-                    NET_DIAG_TIMEOUT_STEP_MS,
+                    values.streamEmitIntervalMs.toFloat(),
+                    AgentPreferences.MinStreamEmitIntervalMs.toFloat(),
+                    AgentPreferences.MaxStreamEmitIntervalMs.toFloat(),
+                    STREAM_INTERVAL_STEP_MS,
                     decimals = 0,
                     unitRes = R.string.settings_unit_ms,
                 ),
+                enabled = values.stream,
             ),
             SettingItem(
-                SettingsKey.CONSOLE,
-                R.string.settings_row_console,
-                R.string.settings_summary_console,
-                SettingControl.Info(
-                    code = values.consoleCode,
-                    address = values.consoleAddress,
-                    copyText = consoleUrl(values.consoleAddress, values.consoleCode),
-                ),
-            ),
-        ),
-    ),
-    SettingSection(
-        SettingsSectionId.MCP,
-        listOf(
-            SettingItem(
-                SettingsKey.MCP_ENABLED,
-                R.string.settings_row_mcp_enabled,
-                R.string.settings_summary_mcp_enabled,
-                SettingControl.Toggle(values.mcpEnabled),
-            ),
-            SettingItem(
-                SettingsKey.MCP_ENDPOINT,
-                R.string.settings_row_mcp_endpoint,
-                R.string.settings_summary_mcp_endpoint,
-                SettingControl.Text(values.mcpEndpoint, secret = false),
-                enabled = values.mcpEnabled,
-            ),
-            SettingItem(
-                SettingsKey.MCP_MAX_TOOL_PAGES,
-                R.string.settings_row_mcp_max_pages,
-                R.string.settings_summary_mcp_max_pages,
+                SettingsKey.STREAM_EMIT_CHARS,
+                R.string.settings_row_stream_chars,
+                R.string.settings_summary_stream_chars,
                 SettingControl.Number(
-                    values.mcpMaxToolPages.toFloat(),
-                    MCP_PAGES_MIN,
-                    MCP_PAGES_MAX,
-                    1f,
+                    values.streamEmitChars.toFloat(),
+                    StreamingThrottle.MIN_STREAM_EMIT_CHARS.toFloat(),
+                    StreamingThrottle.MAX_STREAM_EMIT_CHARS.toFloat(),
+                    STREAM_CHARS_STEP,
                     decimals = 0,
+                    unitRes = R.string.settings_unit_chars,
                 ),
-                enabled = values.mcpEnabled,
-            ),
-            SettingItem(
-                SettingsKey.MCP_HEADERS,
-                R.string.settings_row_mcp_headers,
-                R.string.settings_summary_mcp_headers,
-                SettingControl.Text(
-                    display = if (values.mcpHeadersSet) MASKED_SECRET else UNMASKED_EMPTY,
-                    secret = true,
-                ),
-                enabled = values.mcpEnabled,
-            ),
-            SettingItem(
-                SettingsKey.MCP_DISABLED_TOOLS,
-                R.string.settings_row_mcp_disabled_tools,
-                R.string.settings_summary_mcp_disabled_tools,
-                SettingControl.Text(values.mcpDisabledToolsDisplay, secret = false),
-                enabled = values.mcpEnabled,
+                enabled = values.stream,
             ),
         ),
     ),
     SettingSection(
-        SettingsSectionId.GENERATION,
+        SettingsSectionId.MODELS_AGENT,
         listOf(
+            SettingItem(
+                SettingsKey.MODEL_REVIEW_OPEN,
+                R.string.settings_owner_model_review,
+                R.string.settings_summary_model_review,
+                SettingControl.Action(ACTION_MODEL_REVIEW, ""),
+            ),
             SettingItem(
                 SettingsKey.TEMPERATURE,
                 R.string.settings_row_temperature,
@@ -878,138 +960,34 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = Platfo
                 enabled = values.visionEnabled,
             ),
             SettingItem(
-                SettingsKey.STREAM_EMIT_INTERVAL_MS,
-                R.string.settings_row_stream_interval,
-                R.string.settings_summary_stream_interval,
-                SettingControl.Number(
-                    values.streamEmitIntervalMs.toFloat(),
-                    AgentPreferences.MinStreamEmitIntervalMs.toFloat(),
-                    AgentPreferences.MaxStreamEmitIntervalMs.toFloat(),
-                    STREAM_INTERVAL_STEP_MS,
-                    decimals = 0,
-                    unitRes = R.string.settings_unit_ms,
+                SettingsKey.ACTIVE_PROMPT_PRESET,
+                R.string.settings_row_prompt_preset,
+                R.string.settings_summary_prompt_preset,
+                SettingControl.Choice(
+                    values.activePromptPresetId,
+                    listOf(ChoiceOption("", R.string.settings_prompt_preset_none)) +
+                        values.promptPresetOptions,
                 ),
-                enabled = values.stream,
             ),
             SettingItem(
-                SettingsKey.STREAM_EMIT_CHARS,
-                R.string.settings_row_stream_chars,
-                R.string.settings_summary_stream_chars,
-                SettingControl.Number(
-                    values.streamEmitChars.toFloat(),
-                    StreamingThrottle.MIN_STREAM_EMIT_CHARS.toFloat(),
-                    StreamingThrottle.MAX_STREAM_EMIT_CHARS.toFloat(),
-                    STREAM_CHARS_STEP,
-                    decimals = 0,
-                    unitRes = R.string.settings_unit_chars,
-                ),
-                enabled = values.stream,
+                SettingsKey.SYSTEM_PROMPT,
+                R.string.settings_row_system_prompt,
+                R.string.settings_summary_system_prompt,
+                SettingControl.Text(values.systemPrompt, secret = false),
             ),
         ),
     ),
     SettingSection(
-        SettingsSectionId.CONTEXT,
+        SettingsSectionId.CONSOLE,
         listOf(
             SettingItem(
-                SettingsKey.CONTEXT_TURNS,
-                R.string.settings_row_context_turns,
-                R.string.settings_summary_context_turns,
-                SettingControl.Number(
-                    values.maxContextTurns.toFloat(),
-                    CONTEXT_TURNS_MIN,
-                    CONTEXT_TURNS_MAX,
-                    CONTEXT_TURNS_STEP,
-                    decimals = 0,
-                ),
-            ),
-            SettingItem(
-                SettingsKey.STREAM,
-                R.string.settings_row_stream,
-                R.string.settings_summary_stream,
-                SettingControl.Toggle(values.stream),
-            ),
-            SettingItem(
-                SettingsKey.FOLLOW_REPLY,
-                R.string.settings_row_follow_reply,
-                R.string.settings_summary_follow_reply,
-                SettingControl.Toggle(values.followReply),
-            ),
-            SettingItem(
-                SettingsKey.AUTO_COMPRESS,
-                R.string.settings_row_auto_compress,
-                R.string.settings_summary_auto_compress,
-                SettingControl.Toggle(values.autoCompress),
-            ),
-            SettingItem(
-                SettingsKey.COMPRESS_THRESHOLD,
-                R.string.settings_row_compress_threshold,
-                R.string.settings_summary_compress_threshold,
-                SettingControl.Number(
-                    values.compressThreshold,
-                    COMPRESS_MIN,
-                    COMPRESS_MAX,
-                    COMPRESS_STEP,
-                    decimals = 0,
-                    unitRes = R.string.settings_unit_percent,
-                    percent = true,
-                ),
-                enabled = values.autoCompress,
-            ),
-            SettingItem(
-                SettingsKey.CONTEXT_WINDOW_TOKENS,
-                R.string.settings_row_context_window,
-                R.string.settings_summary_context_window,
-                SettingControl.Choice(
-                    values.contextWindowTokens.toString(),
-                    listOf(
-                        ChoiceOption("8192", label = "8K"),
-                        ChoiceOption("16384", label = "16K"),
-                        ChoiceOption("32768", label = "32K"),
-                        ChoiceOption("65536", label = "64K"),
-                        ChoiceOption("131072", label = "128K"),
-                        ChoiceOption("262144", label = "256K"),
-                    ),
-                ),
-            ),
-            SettingItem(
-                SettingsKey.KEEP_LAST_TURNS,
-                R.string.settings_row_keep_last_turns,
-                R.string.settings_summary_keep_last_turns,
-                SettingControl.Number(
-                    values.keepLastTurns.toFloat(),
-                    KEEP_TURNS_MIN,
-                    KEEP_TURNS_MAX,
-                    1f,
-                    decimals = 0,
-                ),
-            ),
-            SettingItem(
-                SettingsKey.COMPACT_STRATEGY,
-                R.string.settings_row_compact_strategy,
-                R.string.settings_summary_compact_strategy,
-                SettingControl.Choice(
-                    values.compactStrategy,
-                    listOf(
-                        ChoiceOption("summary", R.string.settings_compact_summary),
-                        ChoiceOption("trim", R.string.settings_compact_trim),
-                    ),
-                ),
-                enabled = values.autoCompress,
-            ),
-            SettingItem(
-                SettingsKey.SUMMARY_MODEL,
-                R.string.settings_row_summary_model,
-                R.string.settings_summary_summary_model,
-                SettingControl.Text(values.summaryModel, secret = false),
-                enabled = values.autoCompress,
-            ),
-            SettingItem(
-                SettingsKey.SESSION_RETENTION_DAYS,
-                R.string.settings_row_session_retention,
-                R.string.settings_summary_session_retention,
-                SettingControl.Choice(
-                    SessionRetention.fromDays(values.sessionRetentionDays).days.toString(),
-                    SessionRetention.entries.map { ChoiceOption(it.days.toString(), it.labelRes) },
+                SettingsKey.CONSOLE,
+                R.string.settings_row_console,
+                R.string.settings_summary_console,
+                SettingControl.Info(
+                    code = values.consoleCode,
+                    address = values.consoleAddress,
+                    copyText = consoleUrl(values.consoleAddress, values.consoleCode),
                 ),
             ),
         ),
@@ -1055,6 +1033,18 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = Platfo
                 ),
             ),
             SettingItem(
+                SettingsKey.TOOL_WORKSPACE,
+                R.string.settings_row_tool_workspace,
+                R.string.settings_summary_tool_workspace,
+                control = SettingControl.Toggle(values.toolWorkspace),
+            ),
+            SettingItem(
+                SettingsKey.TOOL_MONITOR,
+                R.string.settings_row_tool_monitor,
+                R.string.settings_summary_tool_monitor,
+                control = SettingControl.Toggle(values.toolMonitor),
+            ),
+            SettingItem(
                 SettingsKey.TOOL_DEVICE_STATUS,
                 R.string.settings_row_tool_device_status,
                 control = SettingControl.Toggle(values.toolDeviceStatus),
@@ -1065,26 +1055,24 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = Platfo
                 control = SettingControl.Toggle(values.toolVibrate),
             ),
             SettingItem(
+                SettingsKey.TOOL_WEATHER,
+                R.string.settings_row_tool_weather,
+                control = SettingControl.Toggle(values.toolWeather),
+            ),
+            SettingItem(
                 SettingsKey.TOOL_WEB_SEARCH,
                 R.string.settings_row_tool_web_search,
                 control = SettingControl.Toggle(values.toolWebSearch),
             ),
             SettingItem(
-                SettingsKey.TOOL_CLOCK,
-                R.string.settings_row_tool_clock,
-                R.string.settings_summary_tool_clock,
-                control = SettingControl.Toggle(values.toolClock),
-            ),
-            SettingItem(
-                SettingsKey.TOOL_CALENDAR,
-                R.string.settings_row_tool_calendar,
-                R.string.settings_summary_tool_calendar,
-                control = SettingControl.Toggle(values.toolCalendar),
-            ),
-            SettingItem(
                 SettingsKey.TOOL_MATRIX_DENSITY,
                 R.string.settings_row_tool_matrix_density,
                 control = SettingControl.Toggle(values.toolMatrixDensity),
+            ),
+            SettingItem(
+                SettingsKey.TOOL_POWER_MODE,
+                R.string.settings_row_tool_power_mode,
+                control = SettingControl.Toggle(values.toolPowerMode),
             ),
             SettingItem(
                 SettingsKey.PARALLEL_TOOL_CALLS,
@@ -1190,16 +1178,235 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = Platfo
                 ),
                 enabled = values.subAgentEnabled,
             ),
+        ),
+    ),
+    SettingSection(
+        SettingsSectionId.REMINDERS,
+        listOf(
             SettingItem(
-                SettingsKey.DIAG_EXPORT,
-                R.string.settings_row_diag_export,
-                R.string.settings_summary_diag_export,
-                SettingControl.Action(
-                    actionId = ACTION_DIAG_EXPORT,
-                    statusLabel = values.diagExportStatus,
-                ),
+                SettingsKey.REMINDERS_MANAGE,
+                R.string.settings_row_reminders_manage,
+                R.string.settings_summary_reminders_manage,
+                control = SettingControl.Action(ACTION_REMINDERS, values.remindersStatus),
+            ),
+            SettingItem(
+                SettingsKey.TOOL_PERSONAL,
+                R.string.settings_row_tool_personal,
+                R.string.settings_summary_tool_personal,
+                control = SettingControl.Toggle(values.toolPersonal),
+            ),
+            SettingItem(
+                SettingsKey.TOOL_PLANNING,
+                R.string.settings_row_tool_planning,
+                R.string.settings_summary_tool_planning,
+                control = SettingControl.Toggle(values.toolPlanning),
+            ),
+            SettingItem(
+                SettingsKey.TOOL_CLOCK,
+                R.string.settings_row_tool_clock,
+                R.string.settings_summary_tool_clock,
+                control = SettingControl.Toggle(values.toolClock),
+            ),
+            SettingItem(
+                SettingsKey.TOOL_CALENDAR,
+                R.string.settings_row_tool_calendar,
+                R.string.settings_summary_tool_calendar,
+                control = SettingControl.Toggle(values.toolCalendar),
             ),
         ),
+    ),
+    SettingSection(
+        SettingsSectionId.MCP,
+        listOf(
+            SettingItem(
+                SettingsKey.MCP_ENABLED,
+                R.string.settings_row_mcp_enabled,
+                R.string.settings_summary_mcp_enabled,
+                SettingControl.Toggle(values.mcpEnabled),
+            ),
+            SettingItem(
+                SettingsKey.MCP_ENDPOINT,
+                R.string.settings_row_mcp_endpoint,
+                R.string.settings_summary_mcp_endpoint,
+                SettingControl.Text(values.mcpEndpoint, secret = false),
+                enabled = values.mcpEnabled,
+            ),
+            SettingItem(
+                SettingsKey.MCP_MAX_TOOL_PAGES,
+                R.string.settings_row_mcp_max_pages,
+                R.string.settings_summary_mcp_max_pages,
+                SettingControl.Number(
+                    values.mcpMaxToolPages.toFloat(),
+                    MCP_PAGES_MIN,
+                    MCP_PAGES_MAX,
+                    1f,
+                    decimals = 0,
+                ),
+                enabled = values.mcpEnabled,
+            ),
+            SettingItem(
+                SettingsKey.MCP_HEADERS,
+                R.string.settings_row_mcp_headers,
+                R.string.settings_summary_mcp_headers,
+                SettingControl.Text(
+                    display = if (values.mcpHeadersSet) MASKED_SECRET else UNMASKED_EMPTY,
+                    secret = true,
+                ),
+                enabled = values.mcpEnabled,
+            ),
+            SettingItem(
+                SettingsKey.MCP_DISABLED_TOOLS,
+                R.string.settings_row_mcp_disabled_tools,
+                R.string.settings_summary_mcp_disabled_tools,
+                SettingControl.Text(values.mcpDisabledToolsDisplay, secret = false),
+                enabled = values.mcpEnabled,
+            ),
+            SettingItem(
+                SettingsKey.EXTENSIONS_OPEN,
+                R.string.settings_row_extensions_open,
+                R.string.settings_summary_extensions_open,
+                SettingControl.Action(ACTION_EXTENSIONS, ""),
+            ),
+            SettingItem(
+                SettingsKey.PYTHON_EXTENSION,
+                R.string.settings_extension_python,
+                summaryRes = if (values.runtime.pythonReady) null else R.string.settings_extension_unavailable,
+                control = SettingControl.Toggle(values.runtime.pythonReady && values.runtime.pythonExtensionEnabled),
+                enabled = values.runtime.pythonReady,
+            ),
+            SettingItem(
+                SettingsKey.CLI_EXTENSION,
+                R.string.settings_extension_cli,
+                summaryRes = if (values.runtime.cliReady) null else R.string.settings_extension_unavailable,
+                control = SettingControl.Toggle(values.runtime.cliReady && values.runtime.cliExtensionEnabled),
+                enabled = values.runtime.cliReady,
+            ),
+        ),
+    ),
+    SettingSection(
+        SettingsSectionId.CONTEXT,
+        listOf(
+            SettingItem(
+                SettingsKey.MEMORY_ENABLED,
+                R.string.settings_row_memory_enabled,
+                R.string.settings_summary_memory_enabled,
+                SettingControl.Toggle(values.memoryEnabled),
+            ),
+            SettingItem(
+                SettingsKey.MEMORY_MANAGE,
+                R.string.settings_row_memory_manage,
+                R.string.settings_summary_memory_manage,
+                SettingControl.MemoryList(count = values.memoryEntryCount),
+            ),
+            SettingItem(
+                SettingsKey.CONTEXT_TURNS,
+                R.string.settings_row_context_turns,
+                R.string.settings_summary_context_turns,
+                SettingControl.Number(
+                    values.maxContextTurns.toFloat(),
+                    CONTEXT_TURNS_MIN,
+                    CONTEXT_TURNS_MAX,
+                    CONTEXT_TURNS_STEP,
+                    decimals = 0,
+                ),
+            ),
+            SettingItem(
+                SettingsKey.FOLLOW_REPLY,
+                R.string.settings_row_follow_reply,
+                R.string.settings_summary_follow_reply,
+                SettingControl.Toggle(values.followReply),
+            ),
+            SettingItem(
+                SettingsKey.AUTO_COMPRESS,
+                R.string.settings_row_auto_compress,
+                R.string.settings_summary_auto_compress,
+                SettingControl.Toggle(values.autoCompress),
+            ),
+            SettingItem(
+                SettingsKey.COMPRESS_THRESHOLD,
+                R.string.settings_row_compress_threshold,
+                R.string.settings_summary_compress_threshold,
+                SettingControl.Number(
+                    values.compressThreshold,
+                    COMPRESS_MIN,
+                    COMPRESS_MAX,
+                    COMPRESS_STEP,
+                    decimals = 0,
+                    unitRes = R.string.settings_unit_percent,
+                    percent = true,
+                ),
+                enabled = values.autoCompress,
+            ),
+            SettingItem(
+                SettingsKey.CONTEXT_WINDOW_TOKENS,
+                R.string.settings_row_context_window,
+                R.string.settings_summary_context_window,
+                SettingControl.Choice(
+                    values.contextWindowTokens.toString(),
+                    listOf(
+                        ChoiceOption("8192", label = "8K"),
+                        ChoiceOption("16384", label = "16K"),
+                        ChoiceOption("32768", label = "32K"),
+                        ChoiceOption("65536", label = "64K"),
+                        ChoiceOption("131072", label = "128K"),
+                        ChoiceOption("262144", label = "256K"),
+                    ),
+                ),
+            ),
+            SettingItem(
+                SettingsKey.KEEP_LAST_TURNS,
+                R.string.settings_row_keep_last_turns,
+                R.string.settings_summary_keep_last_turns,
+                SettingControl.Number(
+                    values.keepLastTurns.toFloat(),
+                    KEEP_TURNS_MIN,
+                    KEEP_TURNS_MAX,
+                    1f,
+                    decimals = 0,
+                ),
+            ),
+            SettingItem(
+                SettingsKey.COMPACT_STRATEGY,
+                R.string.settings_row_compact_strategy,
+                R.string.settings_summary_compact_strategy,
+                SettingControl.Choice(
+                    values.compactStrategy,
+                    listOf(
+                        ChoiceOption("summary", R.string.settings_compact_summary),
+                        ChoiceOption("trim", R.string.settings_compact_trim),
+                    ),
+                ),
+                enabled = values.autoCompress,
+            ),
+            SettingItem(
+                SettingsKey.SUMMARY_MODEL,
+                R.string.settings_row_summary_model,
+                R.string.settings_summary_summary_model,
+                SettingControl.Text(values.summaryModel, secret = false),
+                enabled = values.autoCompress,
+            ),
+            SettingItem(
+                SettingsKey.SESSION_RETENTION_DAYS,
+                R.string.settings_row_session_retention,
+                R.string.settings_summary_session_retention,
+                SettingControl.Choice(
+                    SessionRetention.fromDays(values.sessionRetentionDays).days.toString(),
+                    SessionRetention.entries.map { ChoiceOption(it.days.toString(), it.labelRes) },
+                ),
+            ),
+        ) + if (migrationAvailable) listOf(
+            SettingItem(
+                SettingsKey.LEGACY_HISTORY_MIGRATION,
+                R.string.settings_legacy_history_title,
+                control = SettingControl.Action(ACTION_LEGACY_HISTORY_MIGRATION, ""),
+            ),
+        ) else emptyList(),
+    ),
+    runtimeSection(
+        value = values.runtime,
+        executionProfile = values.executionProfile,
+        executionProfileSnapshot = values.executionProfileSnapshot,
+        ownerArtifactsStatus = values.ownerArtifactsStatus,
     ),
     SettingSection(
         SettingsSectionId.VOICE,
@@ -1446,50 +1653,178 @@ fun buildSettingsSections(values: SettingsValues): List<SettingSection> = Platfo
                 R.string.settings_summary_hardware_action,
                 SettingControl.Choice(values.sideKeyLong.storageKey, gestureActionOptions()),
             ),
+        ),
+    ),
+    SettingSection(
+        SettingsSectionId.DIAGNOSTICS,
+        listOf(
+            SettingItem(
+                SettingsKey.NET_DIAG,
+                R.string.settings_row_net_diag,
+                R.string.settings_summary_net_diag,
+                SettingControl.Action(actionId = ACTION_NET_DIAG, statusLabel = values.netDiagStatus),
+            ),
+            SettingItem(
+                SettingsKey.NET_DIAG_TIMEOUT_MS,
+                R.string.settings_row_net_diag_timeout,
+                R.string.settings_summary_net_diag_timeout,
+                SettingControl.Number(
+                    values.netDiagTimeoutMs.toFloat(),
+                    DiagnosticTimeouts.MIN_MS.toFloat(),
+                    DiagnosticTimeouts.MAX_MS.toFloat(),
+                    NET_DIAG_TIMEOUT_STEP_MS,
+                    decimals = 0,
+                    unitRes = R.string.settings_unit_ms,
+                ),
+            ),
+            SettingItem(
+                SettingsKey.DIAG_EXPORT,
+                R.string.settings_row_diag_export,
+                R.string.settings_summary_diag_export,
+                SettingControl.Action(
+                    actionId = ACTION_DIAG_EXPORT,
+                    statusLabel = values.diagExportStatus,
+                ),
+            ),
+            SettingItem(
+                SettingsKey.LOCAL_PTY_OPEN,
+                R.string.settings_owner_pty,
+                R.string.settings_summary_local_pty,
+                SettingControl.Action(ACTION_LOCAL_PTY, ""),
+            ),
+        ),
+    ),
+    SettingSection(
+        SettingsSectionId.ABOUT,
+        listOf(
             // 动作行：引导页只有首启才会自动出现，没有这条入口就再也看不到它
-            // （验它也得先清应用数据清掉连接配置，代价太大）
             SettingItem(
                 SettingsKey.ONBOARDING_REPLAY,
                 R.string.settings_row_replay_onboarding,
                 R.string.settings_summary_replay_onboarding,
                 SettingControl.Action(ACTION_REPLAY_ONBOARDING, ""),
             ),
-        ),
-    ),
-    SettingSection(
-        SettingsSectionId.MEMORY,
-        listOf(
             SettingItem(
-                SettingsKey.MEMORY_ENABLED,
-                R.string.settings_row_memory_enabled,
-                R.string.settings_summary_memory_enabled,
-                SettingControl.Toggle(values.memoryEnabled),
-            ),
-            SettingItem(
-                SettingsKey.MEMORY_MANAGE,
-                R.string.settings_row_memory_manage,
-                R.string.settings_summary_memory_manage,
-                SettingControl.MemoryList(count = values.memoryEntryCount),
-            ),
-            SettingItem(
-                SettingsKey.ACTIVE_PROMPT_PRESET,
-                R.string.settings_row_prompt_preset,
-                R.string.settings_summary_prompt_preset,
-                SettingControl.Choice(
-                    values.activePromptPresetId,
-                    listOf(ChoiceOption("", R.string.settings_prompt_preset_none)) +
-                        values.promptPresetOptions,
-                ),
-            ),
-            SettingItem(
-                SettingsKey.SYSTEM_PROMPT,
-                R.string.settings_row_system_prompt,
-                R.string.settings_summary_system_prompt,
-                SettingControl.Text(values.systemPrompt, secret = false),
+                SettingsKey.ABOUT,
+                R.string.settings_about,
+                control = SettingControl.Action(ACTION_ABOUT, com.example.myapplication.BuildConfig.VERSION_NAME),
             ),
         ),
     ),
 ), values.capabilities)
+
+private fun runtimeSection(
+    value: RuntimeSettings,
+    executionProfile: ExecutionProfile = ExecutionProfile.BALANCED,
+    executionProfileSnapshot: ProfileSnapshot? = null,
+    ownerArtifactsStatus: String = "",
+) = SettingSection(
+    SettingsSectionId.RUNTIME,
+    listOf(
+        SettingItem(
+            SettingsKey.EXECUTION_PROFILE,
+            R.string.settings_execution_profile,
+            R.string.settings_execution_profile_hint,
+            SettingControl.Choice(
+                executionProfile.storageId,
+                ExecutionProfile.entries.map { profile ->
+                    ChoiceOption(profile.storageId, executionProfileLabelRes(profile))
+                },
+            ),
+            // A blocked/paused resource admission does not disable the manual choice;
+            // it only affects the next run and is surfaced by the runtime snapshot.
+            enabled = true,
+            profileSnapshotPresentation = profileSnapshotPresentation(executionProfileSnapshot),
+        ),
+        SettingItem(
+            SettingsKey.RUNTIME_MODE, R.string.settings_runtime_mode, R.string.settings_runtime_mode_hint,
+            SettingControl.Choice(value.effectiveMode.name, buildList {
+                add(ChoiceOption(RuntimeMode.STANDARD.name, R.string.settings_runtime_standard))
+                if (value.cliReady && value.cliExtensionEnabled) {
+                    add(ChoiceOption(RuntimeMode.DETACHED.name, R.string.settings_runtime_detached))
+                }
+            }),
+        ),
+        SettingItem(
+            SettingsKey.ROOT_CHANNEL, R.string.settings_root_channel, R.string.settings_root_channel_hint,
+            SettingControl.Choice(value.rootChannel.name, listOf(
+                ChoiceOption(RootChannel.OFF.name, R.string.settings_status_off),
+                ChoiceOption(RootChannel.STRICT.name, R.string.settings_root_strict),
+                ChoiceOption(RootChannel.MAXIMUM.name, R.string.settings_root_maximum),
+            )),
+        ),
+        SettingItem(
+            SettingsKey.BACKGROUND_TASKS, R.string.settings_background_tasks,
+            summaryRes = if (value.backgroundNotificationsAvailable) R.string.settings_background_tasks_hint
+                else R.string.settings_background_denied,
+            control = SettingControl.Toggle(value.backgroundTasksEnabled),
+        ),
+        SettingItem(
+            SettingsKey.MAX_CONCURRENT_TASKS, R.string.settings_max_concurrent_tasks, R.string.settings_max_concurrent_tasks_hint,
+            SettingControl.Number(
+                value.maxConcurrentTasks.toFloat(),
+                AgentPreferences.MIN_MAX_CONCURRENT_TASKS.toFloat(),
+                AgentPreferences.MAX_MAX_CONCURRENT_TASKS.toFloat(),
+                step = 1f, decimals = 0,
+            ),
+        ),
+        SettingItem(
+            SettingsKey.MODEL_CALL_BUDGET, R.string.settings_model_call_budget, R.string.settings_model_call_budget_hint,
+            SettingControl.Number(
+                value.modelCallBudget.toFloat(),
+                AgentPreferences.MIN_MODEL_CALL_BUDGET.toFloat(),
+                AgentPreferences.MAX_MODEL_CALL_BUDGET.toFloat(),
+                step = 1f, decimals = 0,
+            ),
+        ),
+        SettingItem(
+            SettingsKey.MODEL_REPEAT_LIMIT, R.string.settings_model_repeat_limit, R.string.settings_model_repeat_limit_hint,
+            SettingControl.Number(
+                value.modelRepeatLimit.toFloat(),
+                AgentPreferences.MIN_MODEL_REPEAT_LIMIT.toFloat(),
+                AgentPreferences.MAX_MODEL_REPEAT_LIMIT.toFloat(),
+                step = 1f, decimals = 0,
+            ),
+        ),
+        SettingItem(
+            SettingsKey.MODEL_RUN_TIMEOUT_SECONDS, R.string.settings_model_run_timeout_seconds, R.string.settings_model_run_timeout_seconds_hint,
+            SettingControl.Number(
+                value.modelRunTimeoutSeconds.toFloat(),
+                AgentPreferences.MIN_MODEL_RUN_TIMEOUT_SECONDS.toFloat(),
+                AgentPreferences.MAX_MODEL_RUN_TIMEOUT_SECONDS.toFloat(),
+                step = 30f, decimals = 0, unitRes = R.string.settings_unit_seconds,
+            ),
+        ),
+        SettingItem(
+            SettingsKey.PROACTIVE_PROFILE, R.string.settings_proactive_profile,
+            summaryRes = R.string.settings_proactive_unavailable,
+            control = SettingControl.Toggle(false),
+            enabled = false,
+        ),
+        SettingItem(
+            SettingsKey.CURRENT_CAPABILITIES, R.string.settings_capabilities_title,
+            control = SettingControl.Action(ACTION_CURRENT_CAPABILITIES, ""),
+        ),
+        SettingItem(
+            SettingsKey.LOCAL_TASK_DETAILS, R.string.settings_task_details,
+            control = SettingControl.Action(ACTION_LOCAL_TASK_DETAILS, ""),
+        ),
+        SettingItem(
+            SettingsKey.OWNER_ARTIFACTS, R.string.settings_owner_artifacts,
+            control = SettingControl.Action(ACTION_OWNER_ARTIFACTS, ownerArtifactsStatus),
+        ),
+    ),
+)
+
+@StringRes
+private fun executionProfileLabelRes(profile: ExecutionProfile): Int = when (profile) {
+    ExecutionProfile.LITE -> R.string.settings_execution_profile_lite
+    ExecutionProfile.BALANCED -> R.string.settings_execution_profile_balanced
+    ExecutionProfile.HIGH -> R.string.settings_execution_profile_high
+    ExecutionProfile.ULTRA -> R.string.settings_execution_profile_ultra
+    ExecutionProfile.LAB -> R.string.settings_execution_profile_lab
+    ExecutionProfile.FRONTIER -> R.string.settings_execution_profile_frontier
+}
 
 /** 全部行（扁平化）：终端要一个不分区的总表，路由要按 key 找行。 */
 fun List<SettingSection>.allItems(): List<SettingItem> = flatMap { it.items }
@@ -1527,6 +1862,15 @@ private fun replyStyleLabel(style: ReplyStyle): Int = when (style) {
  * 是因为漏改一处时症状是"点了没反应"（最容易被当成手势失效查半天）。
  */
 const val ACTION_FETCH_MODELS: String = "fetch_models"
+const val ACTION_MODEL_REVIEW: String = "model_review"
+const val ACTION_EXTENSIONS: String = "extensions_open"
+const val ACTION_LOCAL_PTY: String = "local_pty"
+const val ACTION_ABOUT = "about"
+const val ACTION_LEGACY_HISTORY_MIGRATION = "legacy_history_migration"
+const val ACTION_OWNER_ARTIFACTS = "owner_artifacts"
+const val ACTION_CURRENT_CAPABILITIES = "current_capabilities"
+const val ACTION_LOCAL_TASK_DETAILS = "local_task_details"
+const val ACTION_REMINDERS: String = "reminders_manage"
 
 /** 诊断摘要导出（[SettingsKey.DIAG_EXPORT]）。 */
 const val ACTION_DIAG_EXPORT: String = "diag_export"

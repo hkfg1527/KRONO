@@ -18,6 +18,17 @@ package com.example.myapplication.agent
 internal object ConversationWindow {
 
     /**
+     * Bounded view used by nested agents. The main loop has a richer Folio projection, while
+     * nested agents must stay safe on small watches even when a tool keeps returning large
+     * payloads. These are request-side limits; the parent history remains the source record.
+     */
+    const val DEFAULT_SUBAGENT_MAX_MESSAGES = 64
+    const val DEFAULT_SUBAGENT_MAX_CHARS = 32 * 1024
+    private val PROTECTED_RECOVERY_MARKERS = listOf(
+        "UNKNOWN", "NOT_RUN", "tool_result_unknown", "recovery_required"
+    )
+
+    /**
      * 补齐回执的固定内容。
      *
      * 刻意用常量而不是 `JSONObject().apply { ... }.toString()`：纯 JVM 单测里 `org.json`
@@ -88,5 +99,174 @@ internal object ConversationWindow {
         while (fallback > 0 && messages[fallback].role == AgentRole.TOOL) fallback--
         if (messages[fallback].role != AgentRole.ASSISTANT) return emptyList()
         return messages.subList(fallback, messages.size).toList()
+    }
+
+    /**
+     * Keep the system prompt and original task, then select complete recent turns. Older
+     * turns are dropped as units so assistant/tool pairs cannot be split. A turn containing
+     * an UNKNOWN/NOT_RUN recovery receipt is retained even when it is outside the recent tail.
+     * [maxChars] is a compatibility name for a UTF-8 JSON byte cap over the child history
+     * messages as represented by [ChatMessage.toOpenAiMap]. It does not include the gateway
+     * envelope or tool schemas. Ordinary oversized turns are omitted as units. Recovery turns
+     * are never rewritten: if their complete call/receipt evidence cannot fit, fail closed.
+     * The source history is never mutated.
+     */
+    fun boundSubAgentHistory(
+        history: List<ChatMessage>,
+        maxMessages: Int = DEFAULT_SUBAGENT_MAX_MESSAGES,
+        maxChars: Int = DEFAULT_SUBAGENT_MAX_CHARS,
+    ): List<ChatMessage> {
+        if (history.isEmpty()) return emptyList()
+        require(maxMessages > 0) { "Child history message limit must be positive" }
+        require(maxChars > 0) { "Child history UTF-8 JSON byte budget must be positive" }
+        val sanitized = sanitizeForRequest(history)
+        if (sanitized.isEmpty()) return emptyList()
+
+        var systemIdx = -1
+        var userIdx = -1
+        for (idx in sanitized.indices) {
+            val role = sanitized[idx].role
+            if (systemIdx < 0 && role == AgentRole.SYSTEM) systemIdx = idx
+            if (userIdx < 0 && role == AgentRole.USER) userIdx = idx
+            if (systemIdx >= 0 && userIdx >= 0) break
+        }
+        val prefix = buildList {
+            if (systemIdx >= 0) add(sanitized[systemIdx])
+            if (userIdx >= 0 && userIdx != systemIdx) add(sanitized[userIdx])
+        }
+        val units = mutableListOf<List<ChatMessage>>()
+        var i = 0
+        while (i < sanitized.size) {
+            if (i == systemIdx || i == userIdx) {
+                i++
+                continue
+            }
+            val current = sanitized[i]
+            if (current.role == AgentRole.ASSISTANT && !current.toolCalls.isNullOrEmpty()) {
+                val unit = mutableListOf(current)
+                i++
+                while (i < sanitized.size && sanitized[i].role == AgentRole.TOOL) {
+                    if (i != systemIdx && i != userIdx) {
+                        unit += sanitized[i]
+                    }
+                    i++
+                }
+                units += unit
+            } else {
+                units += listOf(current)
+                i++
+            }
+        }
+        require(prefix.size <= maxMessages) {
+            "Required child system/task history exceeds the message limit"
+        }
+        val prefixCount = prefix.size
+        val prefixWeight = prefix.sumOf { messageJsonWeight(it) }
+        val maxBytes = maxChars.toLong()
+        require(jsonArrayBytes(prefixCount, prefixWeight) <= maxBytes) {
+            "Required child system/task history exceeds the UTF-8 JSON byte budget"
+        }
+
+        // Precompute each unit's JSON byte weight once so trimming runs in O(N) instead of
+        // re-serializing the whole candidate window on every iteration.
+        val unitWeights = LongArray(units.size) { index ->
+            units[index].sumOf { messageJsonWeight(it) }
+        }
+        val capacity = maxMessages - prefixCount
+        val selected = BooleanArray(units.size)
+        var selectedCount = 0
+        var selectedWeight = 0L
+        units.forEachIndexed { index, unit ->
+            if (unit.any { message ->
+                    message.role == AgentRole.TOOL &&
+                        PROTECTED_RECOVERY_MARKERS.any { marker ->
+                            message.content?.contains(marker, ignoreCase = true) == true
+                        }
+                }
+            ) {
+                selected[index] = true
+                selectedCount += unit.size
+                selectedWeight += unitWeights[index]
+            }
+        }
+        require(selectedCount <= capacity) {
+            "Required UNKNOWN/NOT_RUN recovery history exceeds the message limit"
+        }
+        require(jsonArrayBytes(prefixCount + selectedCount, prefixWeight + selectedWeight) <= maxBytes) {
+            "Required UNKNOWN/NOT_RUN recovery history exceeds the UTF-8 JSON byte budget"
+        }
+
+        for (index in units.indices.reversed()) {
+            if (selectedCount >= capacity) break
+            if (selected[index]) continue
+            val nextCount = selectedCount + units[index].size
+            if (nextCount > capacity) continue
+            val nextWeight = selectedWeight + unitWeights[index]
+            if (jsonArrayBytes(prefixCount + nextCount, prefixWeight + nextWeight) <= maxBytes) {
+                selected[index] = true
+                selectedCount = nextCount
+                selectedWeight = nextWeight
+            }
+        }
+        val result = ArrayList<ChatMessage>(prefixCount + selectedCount)
+        result.addAll(prefix)
+        for (index in units.indices) {
+            if (selected[index]) result.addAll(units[index])
+        }
+        check(result.size <= maxMessages && jsonArrayBytes(result.size, prefixWeight + selectedWeight) <= maxBytes) {
+            "Bounded child history violated configured limits"
+        }
+        return result
+    }
+
+    private fun messageJsonWeight(message: ChatMessage): Long = jsonUtf8Bytes(message.toOpenAiMap())
+
+    private fun jsonArrayBytes(elementCount: Int, elementWeightSum: Long): Long =
+        if (elementCount == 0) 2L else 2L + elementWeightSum + (elementCount - 1)
+
+    /** Count JSON bytes without org.json, whose Android unit-test implementation is a stub. */
+    private fun jsonUtf8Bytes(value: Any?): Long = when (value) {
+        null -> 4L // null
+        is Boolean -> if (value) 4L else 5L
+        is Number -> value.toString().toByteArray(Charsets.UTF_8).size.toLong()
+        is String -> jsonStringUtf8Bytes(value)
+        is Map<*, *> -> {
+            var count = 0
+            var sum = 0L
+            for ((key, item) in value.entries) {
+                sum += jsonStringUtf8Bytes(key.toString()) + 1L + jsonUtf8Bytes(item)
+                count++
+            }
+            if (count == 0) 2L else 2L + sum + (count - 1)
+        }
+        is Iterable<*> -> {
+            var count = 0
+            var sum = 0L
+            for (item in value) {
+                sum += jsonUtf8Bytes(item)
+                count++
+            }
+            if (count == 0) 2L else 2L + sum + (count - 1)
+        }
+        else -> error("Unsupported child history JSON value: ${value::class.java.name}")
+    }
+
+    private fun jsonStringUtf8Bytes(value: String): Long {
+        var bytes = 2L // opening and closing quotes
+        var index = 0
+        while (index < value.length) {
+            val codePoint = value.codePointAt(index)
+            bytes += when (codePoint) {
+                '"'.code, '\\'.code, '\b'.code, '\u000C'.code, '\n'.code, '\r'.code, '\t'.code -> 2L
+                in 0..0x1f -> 6L // \\u00XX
+                in 0xD800..0xDFFF -> 6L // Preserve malformed UTF-16 as a JSON unicode escape.
+                in 0..0x7f -> 1L
+                in 0..0x7ff -> 2L
+                in 0..0xffff -> 3L
+                else -> 4L
+            }
+            index += Character.charCount(codePoint)
+        }
+        return bytes
     }
 }

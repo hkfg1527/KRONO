@@ -134,4 +134,110 @@ class StreamAccumulatorTest {
         assertEquals("", accumulator.content)
         assertTrue(accumulator.toolCalls().isEmpty())
     }
+
+    @Test
+    fun contentAndReasoningCacheStringsUntilNewNonEmptyAppend() {
+        val accumulator = StreamAccumulator()
+        accumulator.applyAll(listOf(StreamDelta.Reasoning("想"), StreamDelta.Content("答")))
+        val r1 = accumulator.reasoning
+        val c1 = accumulator.content
+        assertTrue("无新增时 reasoning 必须复用缓存实例", accumulator.reasoning === r1)
+        assertTrue("无新增时 content 必须复用缓存实例", accumulator.content === c1)
+
+        accumulator.applyAll(listOf(StreamDelta.Reasoning(""), StreamDelta.Content("")))
+        assertTrue("空增量不得使缓存失效", accumulator.reasoning === r1)
+        assertTrue("空增量不得使缓存失效", accumulator.content === c1)
+
+        accumulator.applyAll(listOf(StreamDelta.Content("案")))
+        val c2 = accumulator.content
+        assertEquals("答案", c2)
+        assertTrue("更新后 content 再次读取复用新缓存", accumulator.content === c2)
+        assertTrue("更新 content 不应使 reasoning 缓存失效", accumulator.reasoning === r1)
+
+        accumulator.reset()
+        assertEquals("", accumulator.reasoning)
+        assertEquals("", accumulator.content)
+        assertEquals(null, accumulator.error)
+    }
+
+    @Test
+    fun terminalModelFailureDetectsRefusalFailedIncompleteAndBlockReasons() {
+        // Refusal deltas + done replace without duplicating
+        val refusal = StreamAccumulator()
+        refusal.applyAll(
+            listOf(
+                StreamDelta.Reasoning("thinking only"),
+                StreamDelta.Error("refusal", "I cannot ", terminal = false, onlyIfEmpty = true),
+                StreamDelta.Error("refusal", "comply.", terminal = false, onlyIfEmpty = true),
+                StreamDelta.Error("refusal", "I cannot comply.", terminal = true, onlyIfEmpty = true, replaceMessage = true),
+                StreamDelta.Finish("completed"),
+            )
+        )
+        val refusalMsg = terminalModelFailure(refusal)
+        assertTrue("refusal 不得变为空白成功: $refusalMsg", refusalMsg != null && refusalMsg.contains("I cannot comply."))
+        assertEquals(1, Regex(Regex.escape("I cannot comply.")).findAll(refusalMsg!!).count())
+
+        // response.failed fails even with partial text
+        val failed = StreamAccumulator()
+        failed.applyAll(
+            listOf(
+                StreamDelta.Content("partial"),
+                StreamDelta.Error("server_error", "upstream boom", terminal = true, onlyIfEmpty = false),
+                StreamDelta.Finish("failed"),
+            )
+        )
+        assertEquals("upstream boom", terminalModelFailure(failed))
+
+        // response.incomplete fails even with partial text
+        val incomplete = StreamAccumulator()
+        incomplete.applyAll(
+            listOf(
+                StreamDelta.Content("partial"),
+                StreamDelta.Error("incomplete", "模型响应未完成: max_output_tokens", terminal = true, onlyIfEmpty = false),
+                StreamDelta.Finish("incomplete"),
+            )
+        )
+        assertTrue(terminalModelFailure(incomplete)!!.contains("max_output_tokens"))
+
+        // Gemini block reasons fail only when there is no usable text/tool call
+        for (reason in listOf("SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION")) {
+            val blocked = StreamAccumulator()
+            blocked.applyAll(
+                listOf(
+                    StreamDelta.Finish(reason),
+                    StreamDelta.Error(reason, "模型响应被拦截: $reason", terminal = true, onlyIfEmpty = true),
+                )
+            )
+            assertTrue("$reason 空输出必须判失败", terminalModelFailure(blocked)?.contains(reason) == true)
+
+            val withText = StreamAccumulator()
+            withText.applyAll(
+                listOf(
+                    StreamDelta.Content("usable"),
+                    StreamDelta.Finish(reason),
+                    StreamDelta.Error(reason, "模型响应被拦截: $reason", terminal = true, onlyIfEmpty = true),
+                )
+            )
+            assertEquals("$reason 有可用正文时不覆盖正常结果", null, terminalModelFailure(withText))
+        }
+
+        // OpenAI content_filter with empty text fails
+        val filtered = StreamAccumulator()
+        filtered.applyDelta(StreamDelta.Finish("content_filter"))
+        assertTrue(terminalModelFailure(filtered) != null)
+
+        // Normal text and tool calls remain null
+        val okText = StreamAccumulator()
+        okText.applyAll(listOf(StreamDelta.Content("ok"), StreamDelta.Finish("stop")))
+        assertEquals(null, terminalModelFailure(okText))
+
+        val okTool = StreamAccumulator()
+        okTool.applyAll(
+            listOf(
+                StreamDelta.ToolCall(0, "c1", "get_device_status", "{}"),
+                StreamDelta.Finish("tool_calls"),
+            )
+        )
+        assertEquals(null, terminalModelFailure(okTool))
+    }
 }

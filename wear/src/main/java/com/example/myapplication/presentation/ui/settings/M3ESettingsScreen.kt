@@ -63,6 +63,11 @@ internal sealed interface M3ERoute {
     data class ModelNumber(val key: SettingsKey, val parentKey: SettingsKey) : M3ERoute
 }
 
+private class SectionScale {
+    var scale = 1f
+    var distance = 0f
+}
+
 internal fun initialRouteFor(initialSection: SettingsSectionId?): M3ERoute =
     if (initialSection == null) M3ERoute.Sections else M3ERoute.Section(initialSection)
 
@@ -91,16 +96,18 @@ fun M3ESettingsScreen(
     store: SettingsStore,
     onBack: () -> Unit,
     initialSection: SettingsSectionId? = null,
+    migrationAvailable: Boolean = false,
+    initialValues: SettingsValues? = null,
 ) {
     val context = LocalContext.current
-    var values by remember { mutableStateOf(store.snapshot()) }
-    val sections = remember(values) { buildSettingsSections(values) }
+    var values by remember(store) { mutableStateOf(initialValues ?: store.uiSnapshot()) }
+    val sections = remember(values, migrationAvailable) { buildSettingsSections(values, migrationAvailable) }
     var route by remember(initialSection) { mutableStateOf(initialRouteFor(initialSection)) }
     val sectionsState = rememberTransformingLazyColumnState()
     val sectionScrollStates = remember { mutableMapOf<SettingsSectionId, TransformingLazyColumnState>() }
     val sectionCoordinates = remember { mutableMapOf<SettingsSectionId, LayoutCoordinates>() }
     val sectionOrigins = remember { mutableMapOf<SettingsSectionId, PillMorphOrigin>() }
-    val sectionScaleMetrics = remember { mutableMapOf<SettingsSectionId, Pair<Float, Float>>() }
+    val sectionScaleMetrics = remember { mutableMapOf<SettingsSectionId, SectionScale>() }
     var hasVisitedSections by remember { mutableStateOf(false) }
     val pullProgress = remember { mutableFloatStateOf(0f) }
     var pillOrigin by remember { mutableStateOf<PillMorphOrigin?>(null) }
@@ -121,7 +128,7 @@ fun M3ESettingsScreen(
                     center.x + width / 2f, center.y + height / 2f,
                 ),
                 visualScale = scale,
-                startEdgeAlpha = SilkyMotions.edgeAlpha(sectionScaleMetrics[sectionId]?.second ?: 0f, SilkyMotions.M3e),
+                startEdgeAlpha = SilkyMotions.edgeAlpha(sectionScaleMetrics[sectionId]?.distance ?: 0f, SilkyMotions.M3e),
             )
         } else {
             pillOrigin?.takeIf { it.sectionId == sectionId } ?: cached
@@ -129,12 +136,34 @@ fun M3ESettingsScreen(
     }
 
     fun refresh() {
-        values = store.snapshot()
+        values = store.uiSnapshot()
     }
+    val requestBackgroundTaskChange = rememberBackgroundTaskToggle(store) { refresh() }
 
-    LaunchedEffect(route) {
-        if (route != M3ERoute.Sections) hasVisitedSections = true
-        refresh()
+    LaunchedEffect(store, route) {
+        val current = route
+        if (current != M3ERoute.Sections) hasVisitedSections = true
+        // Local edits refresh at their write sites. Only these destinations need
+        // fresh runtime observations or profile edits made outside SettingsStore.
+        when (current) {
+            is M3ERoute.Section -> {
+                if (current.id == SettingsSectionId.RUNTIME ||
+                    current.id == SettingsSectionId.CONNECTION ||
+                    current.id == SettingsSectionId.CONSOLE
+                ) refresh()
+                if (current.id == SettingsSectionId.DIAGNOSTICS ||
+                    current.id == SettingsSectionId.REMINDERS ||
+                    current.id == SettingsSectionId.RUNTIME
+                ) {
+                    // Refresh moved action labels via full read until SettingsStore updates its section filter.
+                    store.refreshActionLabels(null)
+                    values = store.withActionLabels(values)
+                }
+            }
+            is M3ERoute.Detail -> if (current.key == SettingsKey.EXECUTION_PROFILE ||
+                current.key == SettingsKey.CONSOLE) refresh()
+            else -> Unit
+        }
     }
 
     DisposableEffect(Unit) {
@@ -211,8 +240,12 @@ fun M3ESettingsScreen(
                         listState = sectionListState,
                         pillController = pillController,
                         onToggle = { key, on ->
-                            store.applyToggle(key, on)
-                            refresh()
+                            if (key == SettingsKey.BACKGROUND_TASKS) {
+                                requestBackgroundTaskChange(on)
+                            } else {
+                                store.applyToggle(key, on)
+                                refresh()
+                            }
                         },
                         onOpenDetail = {
                             // 「重看新手引导」没有可看的详情页：点下去是一条就地命令，
@@ -321,9 +354,25 @@ fun M3ESettingsScreen(
                                     onOpenModelNumber = { numberKey ->
                                         route = M3ERoute.ModelNumber(numberKey, SettingsKey.MODEL)
                                     },
+                                    onRunNetDiag = {
+                                        val out = store.runNetworkDiagnostics()
+                                        refresh()
+                                        out
+                                    },
                                     onBack = back,
                                 )
                             }
+
+                            SettingsKey.EXECUTION_PROFILE -> ExecutionProfileChoicePage(
+                                item = item,
+                                control = control,
+                                onPick = { picked ->
+                                    store.applyChoice(item.key, picked)
+                                    refresh()
+                                    back()
+                                },
+                                onBack = back,
+                            )
 
                             else -> M3EChoicePage(
                                 item = item,
@@ -342,6 +391,9 @@ fun M3ESettingsScreen(
                                                 AccentPreset.entries.firstOrNull { it.name == picked }
                                                     ?.let { applyAccentPreset(context, it) }
                                             }
+                                            store.applyChoice(item.key, picked)
+                                        }
+                                        SettingsKey.PROVIDER_PROFILE -> {
                                             store.applyChoice(item.key, picked)
                                         }
                                         else -> store.applyChoice(item.key, picked)
@@ -393,6 +445,25 @@ fun M3ESettingsScreen(
                         // 动作行按 [SettingControl.Action.actionId] 分发：数据层（SettingsSpec）说明
                         // "这一行是什么动作"，外壳只决定"怎么跑"。加新动作是加一条分支，不是改行样式。
                         is SettingControl.Action -> when (control.actionId) {
+                            ACTION_MODEL_REVIEW -> OwnerToolsPage(
+                                onBack = back,
+                                initialPage = OwnerToolEntry.MODELS,
+                            )
+                            ACTION_EXTENSIONS -> OwnerToolsPage(
+                                onBack = back,
+                                initialPage = OwnerToolEntry.EXTENSIONS,
+                            )
+                            ACTION_LOCAL_PTY -> OwnerToolsPage(
+                                onBack = back,
+                                initialPage = OwnerToolEntry.TERMINAL,
+                            )
+                            ACTION_ABOUT -> AboutPage(onBack = back)
+                            ACTION_LEGACY_HISTORY_MIGRATION -> LegacyHistoryMaintenancePage(onBack = back)
+                            ACTION_OWNER_ARTIFACTS -> OwnerArtifactsPage(onBack = back)
+                            ACTION_CURRENT_CAPABILITIES -> CurrentCapabilitiesPage(onBack = back)
+                            ACTION_LOCAL_TASK_DETAILS -> LocalTaskDetailsPage(onBack = back)
+                            ACTION_REMINDERS -> RemindersPage(onBack = back)
+
                             ACTION_DIAG_EXPORT -> M3EDiagExportPage(
                                 item = item,
                                 onExport = {
@@ -504,7 +575,7 @@ private fun M3ESectionsPage(
     state: TransformingLazyColumnState,
     sectionCoordinates: MutableMap<SettingsSectionId, LayoutCoordinates>,
     sectionOrigins: MutableMap<SettingsSectionId, PillMorphOrigin>,
-    sectionScaleMetrics: MutableMap<SettingsSectionId, Pair<Float, Float>>,
+    sectionScaleMetrics: MutableMap<SettingsSectionId, SectionScale>,
     playEnter: Boolean,
     pullProgress: MutableFloatState,
     pillController: PillMorphController,
@@ -541,6 +612,7 @@ private fun M3ESectionsPage(
                 val (badgeBg, badgeTint, accentRing) = resolveMonetColors(visual.tonalRole)
                 val titleText = stringResource(section.titleRes)
                 val subtitleText = sectionSubtitle(section.id, values)
+                val showCount = !type.stackedValue && density.fontScale < 1.15f
                 val countText = remember(section) { consolidatedM3eItems(section).size.toString() }
                 val countBadge: @Composable () -> Unit = {
                     Box(
@@ -561,6 +633,7 @@ private fun M3ESectionsPage(
                 val surfaceColor = MaterialTheme.colorScheme.surfaceContainer
                 val isSuppressed = pillController.isMorphing && pillController.activeSectionId == section.id
 
+                val metrics = remember(section.id) { sectionScaleMetrics.getOrPut(section.id) { SectionScale() } }
                 // 恢复 CircleFit + CrownFlare 双模曲线，同时实时记录该行的可见缩放与边缘透明度以保 1:1 变形衔接
                 SettingsRowFrame(
                     index = index + 1,
@@ -568,7 +641,8 @@ private fun M3ESectionsPage(
                     fit = true,
                     playEnter = playEnter,
                     onScaleSampled = { scale, normDist ->
-                        sectionScaleMetrics[section.id] = scale to normDist
+                        metrics.scale = scale
+                        metrics.distance = normDist
                     },
                 ) {
                     val snapshotOrigin = PillMorphOrigin(
@@ -582,12 +656,12 @@ private fun M3ESectionsPage(
                         badgeBg = badgeBg,
                         badgeTint = badgeTint,
                         subtitle = subtitleText,
-                        countText = if (type.stackedValue) "" else countText,
+                        countText = if (showCount) countText else "",
                         titleStartOffsetPx = titleStartOffsetPx,
                         cardCornerRadiusPx = cardCornerRadiusPx,
-                        visualScale = sectionScaleMetrics[section.id]?.first ?: 1f,
+                        visualScale = metrics.scale,
                         startEdgeAlpha = SilkyMotions.edgeAlpha(
-                            sectionScaleMetrics[section.id]?.second ?: 0f,
+                            metrics.distance,
                             motion,
                         ),
                     )
@@ -596,7 +670,7 @@ private fun M3ESectionsPage(
                         title = titleText,
                         value = "",
                         subtitle = subtitleText,
-                        titleMaxLines = type.titleMaxLines,
+                        titleMaxLines = maxOf(2, type.titleMaxLines),
                         titleStyle = cardTitleStyle,
                         containerColor = surfaceColor,
                         leading = {
@@ -606,7 +680,7 @@ private fun M3ESectionsPage(
                                 tint = badgeTint,
                             )
                         },
-                        trailing = if (type.stackedValue) null else countBadge,
+                        trailing = if (showCount) countBadge else null,
                         onClick = {
                             val origin = pillController.liveOriginProvider?.invoke(section.id) ?: snapshotOrigin
                             onOpen(section.id, origin)
@@ -736,13 +810,17 @@ internal enum class MonetTonalRole {
 internal enum class SectionIcon {
     DEFAULT,
     CONNECTION,
-    MCP,
-    GENERATION,
-    CONTEXT,
+    MODELS_AGENT,
+    CONSOLE,
     TOOLS,
+    REMINDERS,
+    MCP,
+    CONTEXT,
+    RUNTIME,
     VOICE,
     APPEARANCE,
-    MEMORY,
+    DIAGNOSTICS,
+    ABOUT,
 }
 
 /** 分区卡片的视觉规格：图标 + Monet 色调角色。 */
@@ -751,16 +829,20 @@ internal data class SectionVisualSpec(
     val tonalRole: MonetTonalRole = MonetTonalRole.DEFAULT,
 )
 
-/** 8 个设置分区各自的独立图标与莫奈色阶映射。 */
+/** 12 个设置分区各自的独立图标与莫奈色阶映射。 */
 internal fun sectionVisualSpec(id: SettingsSectionId): SectionVisualSpec = when (id) {
     SettingsSectionId.CONNECTION -> SectionVisualSpec(SectionIcon.CONNECTION, MonetTonalRole.PRIMARY)
-    SettingsSectionId.MCP -> SectionVisualSpec(SectionIcon.MCP, MonetTonalRole.SECONDARY)
-    SettingsSectionId.GENERATION -> SectionVisualSpec(SectionIcon.GENERATION, MonetTonalRole.TERTIARY)
+    SettingsSectionId.MODELS_AGENT -> SectionVisualSpec(SectionIcon.MODELS_AGENT, MonetTonalRole.SECONDARY)
+    SettingsSectionId.CONSOLE -> SectionVisualSpec(SectionIcon.CONSOLE, MonetTonalRole.TERTIARY)
+    SettingsSectionId.TOOLS -> SectionVisualSpec(SectionIcon.TOOLS, MonetTonalRole.PRIMARY)
+    SettingsSectionId.REMINDERS -> SectionVisualSpec(SectionIcon.REMINDERS, MonetTonalRole.SECONDARY)
+    SettingsSectionId.MCP -> SectionVisualSpec(SectionIcon.MCP, MonetTonalRole.TERTIARY)
     SettingsSectionId.CONTEXT -> SectionVisualSpec(SectionIcon.CONTEXT, MonetTonalRole.PRIMARY)
-    SettingsSectionId.TOOLS -> SectionVisualSpec(SectionIcon.TOOLS, MonetTonalRole.SECONDARY)
+    SettingsSectionId.RUNTIME -> SectionVisualSpec(SectionIcon.RUNTIME, MonetTonalRole.SECONDARY)
     SettingsSectionId.VOICE -> SectionVisualSpec(SectionIcon.VOICE, MonetTonalRole.TERTIARY)
     SettingsSectionId.APPEARANCE -> SectionVisualSpec(SectionIcon.APPEARANCE, MonetTonalRole.PRIMARY)
-    SettingsSectionId.MEMORY -> SectionVisualSpec(SectionIcon.MEMORY, MonetTonalRole.SECONDARY)
+    SettingsSectionId.DIAGNOSTICS -> SectionVisualSpec(SectionIcon.DIAGNOSTICS, MonetTonalRole.SECONDARY)
+    SettingsSectionId.ABOUT -> SectionVisualSpec(SectionIcon.ABOUT, MonetTonalRole.TERTIARY)
 }
 
 @Composable
@@ -786,12 +868,23 @@ private fun resolveMonetColors(role: MonetTonalRole): Triple<Color, Color, Color
 private fun sectionSubtitle(id: SettingsSectionId, values: SettingsValues): String = when (id) {
     SettingsSectionId.CONNECTION -> values.modelAliases[values.modelName.lowercase()]
         ?: values.modelName.ifBlank { stringResource(R.string.settings_value_empty) }
-    SettingsSectionId.MCP -> stringResource(if (values.mcpEnabled) R.string.settings_status_on else R.string.settings_status_off)
-    SettingsSectionId.GENERATION -> "T=${formatNumber(values.temperature, 1)} · ${values.reasoningEffort.name}"
-    SettingsSectionId.CONTEXT -> stringResource(R.string.settings_turn_count, values.maxContextTurns)
+    SettingsSectionId.MODELS_AGENT -> "T=${formatNumber(values.temperature, 1)} · ${values.reasoningEffort.name}"
+    SettingsSectionId.CONSOLE -> values.consoleAddress.ifBlank { stringResource(R.string.settings_console_not_running) }
     // 分母由真实开关行数决定（toolsToggleSummary），不许在这里手写 4 个字段 + 字面量：
     // 0.0.0.323 加第 5 个开关时，手写版本会继续显示 "x/4"，静默说错话。
     SettingsSectionId.TOOLS -> toolsToggleSummary(buildSettingsSections(values), stringResource(R.string.settings_active_label))
+    SettingsSectionId.REMINDERS -> values.remindersStatus.toIntOrNull()
+        ?.let { stringResource(R.string.settings_section_items, it) }
+        .orEmpty()
+    SettingsSectionId.MCP -> stringResource(if (values.mcpEnabled) R.string.settings_status_on else R.string.settings_status_off)
+    SettingsSectionId.CONTEXT -> "${stringResource(R.string.settings_turn_count, values.maxContextTurns)} · ${stringResource(R.string.settings_section_items, values.memoryEntryCount)}"
+    SettingsSectionId.RUNTIME -> stringResource(
+        if (values.runtime.effectiveMode == com.example.myapplication.agent.RuntimeMode.DETACHED) {
+            R.string.settings_runtime_detached
+        } else {
+            R.string.settings_runtime_standard
+        },
+    )
     SettingsSectionId.VOICE -> when {
         values.asr && values.autoSpeak -> stringResource(R.string.settings_voice_both)
         values.asr -> stringResource(R.string.settings_row_asr)
@@ -799,7 +892,8 @@ private fun sectionSubtitle(id: SettingsSectionId, values: SettingsValues): Stri
         else -> stringResource(R.string.settings_status_off)
     }
     SettingsSectionId.APPEARANCE -> "${values.fontScaleTier.percent} · ${values.accentPreset}"
-    SettingsSectionId.MEMORY -> stringResource(R.string.settings_section_items, values.memoryEntryCount)
+    SettingsSectionId.DIAGNOSTICS -> values.netDiagStatus
+    SettingsSectionId.ABOUT -> com.example.myapplication.BuildConfig.VERSION_NAME
 }
 
 @Composable
@@ -865,8 +959,8 @@ internal fun sectionIconVector(icon: SectionIcon): ImageVector = ImageVector.Bui
                 arcTo(3f, 3f, 0f, true, true, 15f, 12f)
             }
         }
-        SectionIcon.GENERATION -> {
-            // Spark / AI generation star
+        SectionIcon.MODELS_AGENT -> {
+            // Spark / multi-model agent star glyph
             path(stroke = stroke, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
                 moveTo(12f, 2.5f)
                 lineTo(14.4f, 9.6f)
@@ -877,6 +971,34 @@ internal fun sectionIconVector(icon: SectionIcon): ImageVector = ImageVector.Bui
                 lineTo(2.5f, 12f)
                 lineTo(9.6f, 9.6f)
                 close()
+            }
+        }
+        SectionIcon.CONSOLE -> {
+            // Browser / LAN console window glyph
+            path(stroke = stroke, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(4f, 6f)
+                lineTo(20f, 6f)
+                lineTo(20f, 18f)
+                lineTo(4f, 18f)
+                close()
+                moveTo(4f, 10f)
+                lineTo(20f, 10f)
+                moveTo(8f, 14f)
+                lineTo(12f, 14f)
+            }
+        }
+        SectionIcon.REMINDERS -> {
+            // Bell / reminder glyph
+            path(stroke = stroke, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(18f, 16f)
+                lineTo(6f, 16f)
+                lineTo(7.5f, 13.5f)
+                lineTo(7.5f, 10f)
+                arcTo(4.5f, 4.5f, 0f, true, true, 16.5f, 10f)
+                lineTo(16.5f, 13.5f)
+                close()
+                moveTo(10f, 19f)
+                arcTo(2f, 2f, 0f, false, false, 14f, 19f)
             }
         }
         SectionIcon.CONTEXT -> {
@@ -945,15 +1067,42 @@ internal fun sectionIconVector(icon: SectionIcon): ImageVector = ImageVector.Bui
                 lineTo(17f, 16f)
             }
         }
-        SectionIcon.MEMORY -> {
-            // Bookmark / persistent memory glyph
+        SectionIcon.RUNTIME -> {
             path(stroke = stroke, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
-                moveTo(6f, 4f)
-                lineTo(18f, 4f)
-                lineTo(18f, 20f)
-                lineTo(12f, 16f)
-                lineTo(6f, 20f)
+                moveTo(20f, 12f)
+                arcTo(8f, 8f, 0f, true, true, 4f, 12f)
+                arcTo(8f, 8f, 0f, true, true, 20f, 12f)
+                moveTo(10f, 8.5f)
+                lineTo(15.5f, 12f)
+                lineTo(10f, 15.5f)
                 close()
+            }
+        }
+        SectionIcon.DIAGNOSTICS -> {
+            // Terminal prompt glyph (>_)
+            path(stroke = stroke, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(4f, 6f)
+                lineTo(20f, 6f)
+                lineTo(20f, 18f)
+                lineTo(4f, 18f)
+                close()
+                moveTo(7.5f, 10f)
+                lineTo(10.5f, 12.5f)
+                lineTo(7.5f, 15f)
+                moveTo(12.5f, 15f)
+                lineTo(16.5f, 15f)
+            }
+        }
+        SectionIcon.ABOUT -> {
+            // Info circle glyph
+            path(stroke = stroke, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(21f, 12f)
+                arcTo(9f, 9f, 0f, true, true, 3f, 12f)
+                arcTo(9f, 9f, 0f, true, true, 21f, 12f)
+                moveTo(12f, 11f)
+                lineTo(12f, 16f)
+                moveTo(12f, 7.5f)
+                lineTo(12f, 8f)
             }
         }
     }

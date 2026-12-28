@@ -20,4 +20,7 @@
     <string name="wearchat_attachment_remove_image_cd">删除第 %1$d 张图片</string>
     <string name="wearchat_attachment_gallery_unavailable">当前手表无可用系统相册</string>
     <string name="wearchat_attachment_phone_push_empty">暂无手机推图，请先在手机网页控制台上传图片</string>
+    <string name="wearchat_notice_approval_details_exceed">审批详情超出显示上限。请停止任务以拒绝。</string>
+    <string name="wearchat_notice_stored_images_limited">部分图片本体超过本机存储上限，仅保留图片数量。</string>
+    <string name="wearchat_notice_runtime_projection_limited">手表显示的是限长预览，原始会话未修改。</string>
 </resources>

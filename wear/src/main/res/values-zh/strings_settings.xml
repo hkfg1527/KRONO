@@ -179,11 +179,13 @@
 
     <!-- ===== 分区 ===== -->
     <string name="settings_title">设置</string>
-    <string name="settings_section_connection">连接</string>
-    <string name="settings_section_mcp">MCP</string>
-    <string name="settings_section_generation">生成</string>
-    <string name="settings_section_context">上下文</string>
-    <string name="settings_section_tools">工具与安全</string>
+    <string name="settings_section_connection">模型与连接</string>
+    <string name="settings_section_models_agent">多模型与智能体</string>
+    <string name="settings_section_console">网页控制台</string>
+    <string name="settings_section_mcp">MCP 与扩展</string>
+    <string name="settings_section_reminders">提醒与日常</string>
+    <string name="settings_section_context">上下文与记忆</string>
+    <string name="settings_section_tools">工具与权限</string>
     <string name="settings_review_level">安全审查等级</string>
     <string name="settings_review_always_hint">当前全部确认。切到风险确认后按等级审查。</string>
     <string name="settings_review_never_hint">当前跳过普通审批。请先改为风险确认。</string>
@@ -196,9 +198,10 @@
     <string name="settings_review_always">全部确认</string>
     <string name="settings_review_risk">风险确认</string>
     <string name="settings_review_never">已关闭普通审批</string>
-    <string name="settings_section_voice">语音</string>
-    <string name="settings_section_appearance">外观与触感</string>
-    <string name="settings_section_memory">记忆与提示词</string>
+    <string name="settings_section_voice">语音与交互</string>
+    <string name="settings_section_appearance">外观与显示</string>
+    <string name="settings_section_diagnostics">诊断与终端</string>
+    <string name="settings_section_about">关于与安全</string>
 
     <string name="settings_section_items">%1$d 项</string>
 
@@ -224,7 +227,8 @@
     <string name="settings_row_compress_threshold">压缩阈值</string>
     <string name="settings_row_tool_device_status">设备状态</string>
     <string name="settings_row_tool_vibrate">振动</string>
-    <string name="settings_row_tool_web_search">联网搜索</string>
+    <string name="settings_row_tool_weather">时间与日期计算</string>
+    <string name="settings_row_tool_web_search">搜索与网页阅读</string>
     <string name="settings_row_asr">语音输入</string>
     <string name="settings_row_auto_speak">自动播报</string>
     <string name="settings_row_tts_rate">播报语速</string>
@@ -297,11 +301,10 @@
     <string name="settings_text_error_scheme">必须以 http:// 或 https:// 开头</string>
     <string name="settings_text_error_host">缺少主机名</string>
     <string name="settings_action_save">保存</string>
-    <string name="settings_terminal_hint_save">回车保存 · 返回键取消</string>
 
     <!-- ===== 网页控制台入口 ===== -->
     <string name="settings_row_console">网页控制台</string>
-    <string name="settings_summary_console">手机扫码直接打开，或点地址复制链接</string>
+    <string name="settings_summary_console">点地址即可复制，再用同一 Wi-Fi 的手机浏览器打开</string>
     <string name="settings_console_not_running">未运行</string>
     <string name="settings_console_code_label">访问码</string>
     <string name="settings_console_copied">已复制</string>
@@ -309,7 +312,7 @@
     <string name="settings_console_code_missing">尚未生成</string>
 
     <!-- ===== 文本项提示 ===== -->
-    <string name="settings_text_web_hint">长文本建议在网页控制台改（设置 → 连接）</string>
+    <string name="settings_text_web_hint">长文本建议在网页控制台改（设置 → 网页控制台）</string>
     <string name="settings_text_chars">%1$d 字符</string>
 
     <!-- ===== 密钥清空二次确认 ===== -->
@@ -340,9 +343,9 @@
     <string name="settings_row_font_scale">字号缩放</string>
     <string name="settings_summary_font_scale">整体缩放手表界面字号</string>
     <string name="settings_row_accent_preset">强调色</string>
-    <string name="settings_summary_accent_preset">默认黑白灰，可切换固定预设色或系统动态取色</string>
-    <string name="settings_accent_mono">黑白灰</string>
+    <string name="settings_summary_accent_preset">动态取色或固定预设色</string>
     <string name="settings_accent_monet">动态取色</string>
+    <string name="settings_accent_mono">黑白灰</string>
     <string name="settings_row_memory_manage">记忆条目管理</string>
     <string name="settings_summary_memory_manage">查看、增删或清空长期记忆</string>
     <string name="settings_action_run">执行</string>
@@ -352,6 +355,14 @@
     <string name="settings_memory_clear">清空记忆</string>
     <string name="settings_memory_clear_confirm">确认清空？</string>
     <string name="settings_memory_delete">删除</string>
+    <string name="settings_memory_edit">编辑</string>
+    <string name="settings_memory_save">保存</string>
+    <string name="settings_memory_cancel">取消</string>
+    <string name="settings_memory_save_failed">保存失败，请重试</string>
+    <string name="settings_memory_entry_expand">展开完整记忆</string>
+    <string name="settings_memory_entry_collapse">收起记忆</string>
+    <string name="settings_memory_entry_expanded_state">已展开</string>
+    <string name="settings_memory_entry_collapsed_state">已收起</string>
     <string name="settings_provider_add_from_current">新增为供应商档案</string>
     <string name="settings_provider_name_hint">供应商名称</string>
     <string name="settings_provider_delete">删除</string>
@@ -385,7 +396,7 @@
     <string name="settings_summary_tool_calendar">打开手表日历的新建界面并预填内容；在日历里确认保存后才真正落库</string>
 
     <string name="settings_row_diag_export">导出诊断包</string>
-    <string name="settings_summary_diag_export">把版本、机型、SDK、内存、当前模型与最近应用内日志写成文本，存进应用私有目录</string>
+    <string name="settings_summary_diag_export">把版本、机型、SDK、内存、当前模型与最近日志占位写成文本，存进应用私有目录</string>
     <string name="settings_diag_export_written">已写入</string>
     <string name="settings_diag_export_failed">导出失败</string>
 
@@ -437,6 +448,8 @@
     <string name="settings_net_diag_ok">全部 %1$d 项正常</string>
     <string name="settings_net_diag_issues">%2$d 项中 %1$d 项异常</string>
     <string name="settings_net_diag_failed">自检失败</string>
+    <string name="settings_net_diag_expand">展开完整报告</string>
+    <string name="settings_net_diag_collapse">收起报告</string>
 
     <string name="settings_row_mcp_max_pages">MCP 工具分页</string>
     <string name="settings_summary_mcp_max_pages">每次拉取远端工具清单的最大翻页数</string>
@@ -473,7 +486,18 @@
     <string name="settings_sandbox_readonly">只读</string>
     <string name="settings_sandbox_workspace">工作区</string>
     <string name="settings_sandbox_full">全权限</string>
-    <string name="settings_row_tool_matrix_density">点阵密度工具</string>
+    <string name="settings_row_tool_matrix_density">应用点阵间距</string>
+    <string name="settings_row_tool_power_mode">应用省电偏好</string>
+    <string name="settings_row_tool_personal">个人事务</string>
+    <string name="settings_summary_tool_personal">待办、购物、笔记和记账，保存在手表上</string>
+    <string name="settings_row_tool_planning">任务计划</string>
+    <string name="settings_summary_tool_planning">为 Agent 保存步骤并跟踪完成情况</string>
+    <string name="settings_row_reminders_manage">提醒管理</string>
+    <string name="settings_summary_reminders_manage">查看、取消或稍后处理本机提醒</string>
+    <string name="settings_row_tool_workspace">文件工作区</string>
+    <string name="settings_summary_tool_workspace">允许读写、搜索、比较和校验私有文件</string>
+    <string name="settings_row_tool_monitor">资源监测</string>
+    <string name="settings_summary_tool_monitor">内存、存储和 CPU 采样，Root 可用时增加诊断</string>
     <string name="settings_row_parallel_tools">并行工具调用</string>
     <string name="settings_summary_parallel_tools">允许模型在单轮内同时调用多个工具</string>
     <string name="settings_row_max_agent_steps">单轮最大步数</string>
@@ -519,4 +543,53 @@
     <string name="settings_row_prompt_preset">提示词预设</string>
     <string name="settings_summary_prompt_preset">附加到系统提示词中的角色模板</string>
     <string name="settings_prompt_preset_none">不使用预设</string>
+
+    <string name="settings_section_runtime">运行与分离内核</string>
+    <string name="settings_row_extensions_open">扩展包导入</string>
+    <string name="settings_summary_extensions_open">校验并导入 Python Lite 或 CLI 扩展包</string>
+    <string name="settings_summary_model_review">用两个已保存的 HTTPS 档案轮流评审</string>
+    <string name="settings_summary_local_pty">运行 PTY 自检或打开受限本机终端</string>
+    <string name="settings_runtime_mode">运行模式</string>
+    <string name="settings_runtime_mode_hint">标准模式在手表内运行。分离模式需通过 Root 验证并启用 CLI 扩展。</string>
+    <string name="settings_runtime_standard">标准</string>
+    <string name="settings_runtime_connecting">运行时连接中或暂不可用</string>
+    <string name="settings_runtime_detached">分离（重启后生效）</string>
+    <string name="settings_execution_profile">执行档位</string>
+    <string name="settings_execution_profile_hint">为新任务手动选择资源与能力预算。LAB 和 FRONTIER 始终保持实验隔离。</string>
+    <string name="settings_execution_profile_lite">轻量</string>
+    <string name="settings_execution_profile_balanced">均衡</string>
+    <string name="settings_execution_profile_high">高性能</string>
+    <string name="settings_execution_profile_ultra">极高</string>
+    <string name="settings_execution_profile_lab">LAB（实验）</string>
+    <string name="settings_execution_profile_frontier">FRONTIER（隔离）</string>
+    <string name="settings_root_channel">Root 通道</string>
+    <string name="settings_root_channel_hint">选读写模式会请求 Root 授权。危险操作仍需审查。</string>
+    <string name="settings_root_strict">读写 · 严格</string>
+    <string name="settings_root_maximum">读写 · 最大</string>
+    <string name="settings_extension_unavailable">未检测到已验证的扩展，暂不可用</string>
+    <string name="settings_extension_python">精简 Python</string>
+    <string name="settings_extension_cli">CLI 守护</string>
+    <string name="settings_background_tasks">任务状态通知</string>
+    <string name="settings_background_tasks_hint">开启后，常驻通知显示运行中与待审批任务数。这只控制状态显示，不改变任务是否继续运行。</string>
+    <string name="settings_background_denied">任务状态通知未开启。请在系统设置中允许通知，常驻通知才会显示任务数量。</string>
+    <string name="settings_max_concurrent_tasks">并发任务上限</string>
+    <string name="settings_max_concurrent_tasks_hint">限制同时运行的任务数。内存紧张时建议只运行一个。</string>
+    <string name="settings_model_call_budget">子模型请求上限</string>
+    <string name="settings_model_call_budget_hint">同一任务的所有子代理共享次数，网络重试也计入。</string>
+    <string name="settings_model_repeat_limit">连续相同请求上限</string>
+    <string name="settings_model_repeat_limit_hint">限制子模型连续发送相同请求的次数。设为 1 时只发一次。</string>
+    <string name="settings_model_run_timeout_seconds">子代理总时限</string>
+    <string name="settings_model_run_timeout_seconds_hint">从首次调用子代理起计时，后续调用、审批等待和重试共享时限。</string>
+    <string name="settings_proactive_profile">主动画像</string>
+    <string name="settings_proactive_unavailable">功能尚未实现，暂不可用。</string>
+    <string name="settings_about">关于</string>
+    <string name="settings_about_author">作者</string>
+    <string name="settings_about_license">MIT 开源协议</string>
+    <string name="settings_about_disclaimer">免责声明</string>
+    <string name="settings_about_accuracy">AI 可能误判或生成错误信息。请独立核实重要结论。</string>
+    <string name="settings_about_privacy">请求内容可能发送到你配置的模型或工具服务。请确认其隐私政策，避免提交敏感信息。</string>
+    <string name="settings_about_risks">工具和 Root 操作可能更改系统、损坏设备或造成数据丢失。请备份数据，仅在有权限的设备上执行已核实的操作。</string>
+    <string name="settings_about_cost">模型和网络服务可能产生费用。请自行管理密钥、授权与额度，并遵守适用法律和服务条款。</string>
+    <string name="settings_about_warranty">本软件按原样提供，不作任何担保。在适用法律允许的范围内，作者及版权持有人不承担因使用本软件而产生的损失或责任。</string>
+    <string name="settings_runtime_reply_timeout">操作结果未确认，没有重发。请先查看当前会话或审批。</string>
 </resources>

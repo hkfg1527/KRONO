@@ -140,6 +140,10 @@ class ConsoleUiMaterial3ContractTest {
             "compactStrategy",
             "summaryModel",
             "maxAgentSteps",
+            "modelCallBudget",
+            "modelRepeatLimit",
+            "modelRunTimeoutSeconds",
+            "maxConcurrentTasks",
             "toolRulesJson",
             "mcpHeadersJson",
             "mcpDisabledToolsJson",
@@ -210,6 +214,10 @@ class ConsoleUiMaterial3ContractTest {
         assertTrue("MCP config must bind mcpDisabledToolsJson", js.contains("mcpDisabledToolsJson"))
         assertTrue("MCP config must bind mcpHeadersJson", js.contains("mcpHeadersJson"))
         assertTrue("Agent execution must expose maxAgentSteps", js.contains("maxAgentSteps"))
+        assertTrue(js.contains("id: 'modelCallBudget', type: 'slider'"))
+        assertTrue(js.contains("id: 'modelRepeatLimit', type: 'slider'"))
+        assertTrue(js.contains("id: 'modelRunTimeoutSeconds', type: 'slider'"))
+        assertTrue(js.contains("id: 'maxConcurrentTasks', type: 'slider'"))
 
         // 5. Phone Image Upload / Push to Watch
         assertTrue(

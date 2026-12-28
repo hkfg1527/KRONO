@@ -21,11 +21,15 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.swipe
 import androidx.test.core.app.ApplicationProvider
 import com.example.myapplication.R
+import com.example.myapplication.appearance.SettingsStyle
 import com.example.myapplication.agent.AgentPreferences
 import com.example.myapplication.presentation.ui.OnboardingPager
+import com.example.myapplication.presentation.ui.settings.applySettingsStyle
 import com.example.myapplication.voice.VoiceInputManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,11 +39,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * Android 11（API 30）非 Wear OS 普通安卓手表冷启动、引导、文字输入与返回冒烟测试。
  */
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [30], qualifiers = "zh-rCN-w192dp-h192dp-round")
 class NonWearStartupAndInputTest {
 
@@ -52,6 +58,7 @@ class NonWearStartupAndInputTest {
         val prefs = AgentPreferences(app)
         prefs.hasCompletedOnboarding = false
         prefs.animationsEnabled = false
+        applySettingsStyle(app, SettingsStyle.M3E)
 
         val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         assertTrue(
@@ -104,6 +111,7 @@ class NonWearStartupAndInputTest {
         val prefs = AgentPreferences(app)
         prefs.hasCompletedOnboarding = false
         prefs.animationsEnabled = false
+        applySettingsStyle(app, SettingsStyle.M3E)
 
         composeRule.activityRule.scenario.recreate()
         composeRule.waitForIdle()
@@ -128,17 +136,25 @@ class NonWearStartupAndInputTest {
         composeRule.waitForIdle()
         // 抽屉在非圆屏上也是 TransformingLazyColumn，滚到底部索引以暴露「系统设置」
         val settingsLabel = app.getString(R.string.ui_drawer_settings)
-        if (composeRule.onAllNodesWithText(settingsLabel).fetchSemanticsNodes().isEmpty()) {
-            composeRule.onAllNodes(hasScrollToIndexAction()).onLast().performScrollToIndex(4)
-            composeRule.waitForIdle()
-        }
-        composeRule.onNodeWithText(settingsLabel).assertIsDisplayed().performClick()
+        composeRule.onAllNodes(hasScrollToIndexAction()).onLast().performScrollToIndex(4)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(settingsLabel).assertIsDisplayed().performTouchInput { click() }
+        composeRule.mainClock.advanceTimeBy(1_000L)
         composeRule.waitForIdle()
         assertFalse("进入设置页后 Activity 不得退出", composeRule.activity.isFinishing)
-        composeRule.onAllNodesWithTag("top_clock_flat_text").onFirst().assertIsDisplayed()
+        val settingsTitle = app.getString(R.string.settings_title)
+        val settingsIsVisible = try {
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodesWithText(settingsTitle).fetchSemanticsNodes().isNotEmpty()
+            }
+            true
+        } catch (_: androidx.compose.ui.test.ComposeTimeoutException) {
+            false
+        }
         assertTrue(
-            "进入设置页后抽屉应已关闭",
-            composeRule.onAllNodesWithText(app.getString(R.string.ui_drawer_title)).fetchSemanticsNodes().isEmpty()
+            "设置页未显示标题; visible=$settingsIsVisible; semantics=${composeRule.onRoot().printToString()}",
+            settingsIsVisible,
         )
+        composeRule.onAllNodesWithTag("top_clock_flat_text").onFirst().assertIsDisplayed()
     }
 }

@@ -42,8 +42,8 @@ class ScreenMetricsSourceGuardTest {
      * LocalConfiguration 的**显式白名单**：只允许出现在下面这些文件里，一条一条都写着为什么。
      *
      * 这条与上一个用例互补：上一个按"读尺寸的写法"抓（screenWidthDp / screenHeightDp / containerSize），
-     * 这一个按"谁 import 了 LocalConfiguration"抓 —— 光靠写法覆盖不到"有人换个字段名又读了一遍配置"，
-     * 按 import 抓才能把口子焊死。任何新增文件读 LocalConfiguration 都会在这里红。
+     * 这一个按"谁 import 了 LocalConfiguration"抓。尺寸读取由第一个用例单独封锁；
+     * 这里也允许明确列出的 locale-only 读取，避免把本地化误判成屏幕尺寸真源。
      */
     @Test
     fun localConfigurationIsOnlyReadWhereTheAllowlistSaysSo() {
@@ -52,7 +52,7 @@ class ScreenMetricsSourceGuardTest {
             .map { moduleRelative(it) }
             .sorted()
         assertEquals(
-            "LocalConfiguration 的白名单只能有这两条；新增一条就必须在这里写清为什么它不是第二条真源。",
+            "LocalConfiguration 的白名单必须显式列出屏幕尺寸真源、主题缓存键和 locale-only 读取。",
             AllowlistedLocalConfigurationReaders,
             actual,
         )
@@ -129,9 +129,16 @@ class ScreenMetricsSourceGuardTest {
          * - theme/WearMaterialTheme.kt：只把 configuration 当作 remember 的 **key**（动态取色 / M3 配色随配置
          *   变化重算），从不读 screenWidthDp / screenHeightDp —— 它拿不到任何尺寸口径，所以不构成第二真源。
          *   真要动它得连带 M3 动态配色的缓存键，超出本次"屏幕尺寸单真源"的范围。
+         * - settings/CurrentCapabilitiesPage.kt、settings/M3EDetailPages.kt、settings/RemindersPage.kt、
+         *   settings/ToolRulesPage.kt：只读取 configuration.locales 选择本地化文案；尺寸读取仍由上一个
+         *   用例约束为只能发生在 metrics/ScreenMetricsProvider.kt。
          */
         val AllowlistedLocalConfigurationReaders = listOf(
             "metrics/ScreenMetricsProvider.kt",
+            "settings/CurrentCapabilitiesPage.kt",
+            "settings/M3EDetailPages.kt",
+            "settings/RemindersPage.kt",
+            "settings/ToolRulesPage.kt",
             "theme/WearMaterialTheme.kt",
         )
 

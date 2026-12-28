@@ -1,6 +1,8 @@
 package com.example.myapplication.presentation
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.lifecycle.lifecycleScope
@@ -24,7 +26,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.view.WindowCompat
 import com.example.myapplication.agent.AgentDispatcher
-import com.example.myapplication.agent.AgentPreferences
+import com.example.myapplication.agent.RuntimeDependencies
 import com.example.myapplication.agent.AgentRepository
 import com.example.myapplication.agent.AgentToolRegistry
 import com.example.myapplication.agent.GestureAction
@@ -33,6 +35,7 @@ import com.example.myapplication.agent.GestureBindings
 import com.example.myapplication.agent.GestureEvent
 import com.example.myapplication.agent.GestureRequestQueue
 import com.example.myapplication.agent.remote.ConsoleService
+import com.example.myapplication.agent.toolbox.ReminderReceiver
 import com.example.myapplication.presentation.theme.MyApplicationTheme
 import com.example.myapplication.presentation.ui.chat.KronoApp
 
@@ -293,10 +296,10 @@ class MainActivity : ComponentActivity() {
     private var externalPromptSeq = 0L
     private val externalPromptState = mutableStateOf<ExternalPrompt?>(null)
 
-    private val preferences by lazy { AgentPreferences(applicationContext) }
+    private val preferences by lazy { RuntimeDependencies.from(application).preferences }
     private val toolRegistry by lazy {
         val appContext = applicationContext
-        AgentToolRegistry(appContext).apply {
+        RuntimeDependencies.from(application).uiToolRegistry.apply {
             // 闹钟/倒计时要把 intent 交给系统时钟应用：startActivity 必须在主线程，
             // 通过 WeakReference<ComponentActivity> + ApplicationContext 兜底，避免配置重建后 toolRegistry 泄漏旧 Activity。
             onLaunchIntent = { intent -> IntentLaunchBridge.launch(appContext, intent) }
@@ -310,10 +313,7 @@ class MainActivity : ComponentActivity() {
     private val chatViewModel: ChatViewModel by viewModels {
         ChatViewModel.factory(
             application = application,
-            gateway = AgentRepository(
-                dispatcher = AgentDispatcher(applicationContext, toolRegistry, preferences),
-                preferences = preferences
-            )
+            runtime = RuntimeDependencies.from(application).runtime
         )
     }
 
@@ -400,8 +400,19 @@ class MainActivity : ComponentActivity() {
         }
         handleIntent(intent)
         // 监听失败（端口全占）时 start() 不抛异常、port 保持 -1，App 照常可用
-        // 走前台服务：Activity 销毁不再带走控制台
-        ConsoleService.start(this)
+        // 走前台服务：Activity 销毁不再带走控制台；用户显式停止后不再自动拉起
+        if (ConsoleService.shouldAutoStart(this)) {
+            ConsoleService.start(this)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                ReminderReceiver.createReminderStore(applicationContext).rescheduleAll()
+            }
+        }
     }
 
     /**
@@ -492,7 +503,9 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         val apiKey = intent?.getStringExtra("api_key")
         if (!apiKey.isNullOrBlank()) {
-            preferences.apiKey = apiKey
+            // External intents may carry untrusted extras. API keys are accepted only through
+            // the in-app settings flow and are never persisted from another package.
+            intent.removeExtra("api_key")
         }
         // 安全等级不接受外部 intent 注入：本 Activity 是 exported 的 LAUNCHER，
         // 任何应用都能发 -e security_mode EXPERT，而 EXPERT 等于危险操作自动放行，

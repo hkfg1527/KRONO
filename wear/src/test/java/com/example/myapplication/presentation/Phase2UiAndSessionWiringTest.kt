@@ -83,6 +83,7 @@ class Phase2UiAndSessionWiringTest {
                 compressThreshold = 0.8f,
                 toolDeviceStatus = true,
                 toolVibrate = false,
+                toolWeather = true,
                 toolWebSearch = true,
                 asr = true,
                 autoSpeak = false,

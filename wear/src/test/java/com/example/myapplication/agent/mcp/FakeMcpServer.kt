@@ -22,9 +22,20 @@ internal class FakeMcpServer : NanoHTTPD(0) {
 
     val methods: MutableList<String> = Collections.synchronizedList(mutableListOf<String>())
 
+    @Volatile
+    var lastHostHeader: String? = null
+
     /** 响应走 text/event-stream 而不是裸 JSON：验证 SSE 传输。 */
     @Volatile
     var useSse: Boolean = false
+
+    /** 响应使用 HTTP/1.1 chunked 编码：验证传输层不依赖 Content-Length。 */
+    @Volatile
+    var useChunkedResponse: Boolean = false
+
+    /** 覆盖响应体内容，用于响应上限与截断测试。 */
+    @Volatile
+    var responseBodyOverride: String? = null
 
     /** tools/call 前的人为延迟，用来验证读超时。 */
     @Volatile
@@ -50,6 +61,8 @@ internal class FakeMcpServer : NanoHTTPD(0) {
 
     override fun serve(session: NanoHTTPD.IHTTPSession): NanoHTTPD.Response {
         requestCount.incrementAndGet()
+        lastHostHeader = session.headers["host"]
+        responseBodyOverride?.let { return respond(200, "application/json", it) }
         redirectLocation?.let { location ->
             val redirected = NanoHTTPD.newFixedLengthResponse(
                 NanoHTTPD.Response.Status.REDIRECT,
@@ -126,12 +139,16 @@ internal class FakeMcpServer : NanoHTTPD(0) {
             202 -> NanoHTTPD.Response.Status.ACCEPTED
             else -> NanoHTTPD.Response.Status.BAD_REQUEST
         }
-        val response = NanoHTTPD.newFixedLengthResponse(
-            nanoStatus,
-            mime,
-            ByteArrayInputStream(bytes),
-            bytes.size.toLong()
-        )
+        val response = if (useChunkedResponse) {
+            NanoHTTPD.newChunkedResponse(nanoStatus, mime, ByteArrayInputStream(bytes))
+        } else {
+            NanoHTTPD.newFixedLengthResponse(
+                nanoStatus,
+                mime,
+                ByteArrayInputStream(bytes),
+                bytes.size.toLong()
+            )
+        }
         response.addHeader("Mcp-Session-Id", "fake-session-1")
         return response
     }

@@ -1,5 +1,7 @@
 package com.example.myapplication.agent
 
+import com.example.myapplication.agent.toolbox.DailyPages
+
 import com.example.myapplication.presentation.ErrorMessage
 
 import android.content.Context
@@ -7,14 +9,39 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.content.IntentFilter
-import android.os.BatteryManager
 import android.os.Build
 import android.util.Log
 import com.example.myapplication.R
 import com.example.myapplication.agent.net.NetworkGate
+import com.example.myapplication.agent.broker.BrokerProfile
+import com.example.myapplication.agent.broker.ModelAccessFailure
+import com.example.myapplication.agent.broker.ProfileModelTransport
+import com.example.myapplication.agent.broker.TaskModelAccess
+import com.example.myapplication.agent.broker.TaskModelOptIn
+import com.example.myapplication.agent.workspace.TaskWorkspaceContext
+import com.example.myapplication.agent.context.dispatch.DispatchContextProjection
+import com.example.myapplication.agent.context.dispatch.FolioEvidenceScanLimitException
+import com.example.myapplication.agent.context.dispatch.FolioEvidenceSelector
+import com.example.myapplication.agent.runtime.HarnessEvent
+import com.example.myapplication.agent.runtime.HarnessEventKind
+import com.example.myapplication.agent.runtime.HarnessEventLog
+import com.example.myapplication.agent.runtime.HarnessStopReason
+import com.example.myapplication.agent.runtime.HarnessToolOutcome
+import com.example.myapplication.agent.runtime.InvocationObservation
+import com.example.myapplication.agent.runtime.DurableHarnessEventRecorder
+import com.example.myapplication.agent.runtime.AgentRunIdentity
+import com.example.myapplication.agent.runtime.DelegationIdentity
+import com.example.myapplication.agent.runtime.RunLoopLimits
+import com.example.myapplication.agent.runtime.RunLoopPolicy
+import com.example.myapplication.agent.runtime.RunLoopSnapshot
+import com.example.myapplication.agent.runtime.RunStopReason
+import com.example.myapplication.agent.runtime.ToolInvocationContextElement
+import com.example.myapplication.agent.profile.ExecutionProfileContext
+import com.example.myapplication.agent.profile.ProfileSnapshot
+import com.example.myapplication.agent.broker.ModelUpstream
+import com.example.myapplication.agent.broker.ReviewStatus
+import com.example.myapplication.agent.broker.withReviewReport
 import com.example.myapplication.presentation.ui.settings.DiagnosticLogBuffer
-import com.example.myapplication.agent.contract.AgentMemory
 import com.example.myapplication.agent.contract.ConversationBlock
 import com.example.myapplication.agent.contract.RiskAssessment
 import com.example.myapplication.agent.contract.RiskLevel
@@ -24,21 +51,31 @@ import com.example.myapplication.agent.privilege.PrivilegeManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.IOException
+import java.io.InputStream
 import java.io.InputStreamReader
-import java.io.OutputStreamWriter
+import java.io.OutputStream
+import java.io.Reader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.charset.CodingErrorAction
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 
 /**
  * 穿戴原生交错流 Agent 调度引擎
@@ -47,21 +84,33 @@ import java.util.concurrent.atomic.AtomicLong
  * 3. 动态三级安全护栏审查 (硬黑名单、严格确认 3s 倒计时锁、风险后果说明) + AI 风险等级分级闸门
  * 4. 彻底免疫孤立 tool_call 导致的 HTTP 400 自愈中枢
  */
-class AgentDispatcher(
+class AgentDispatcher internal constructor(
     private val context: Context,
     private val toolRegistry: AgentToolRegistry,
     private val preferences: AgentPreferences,
     /**
      * 特权层：run_shell 与自写工具都从这里拿到 root / Shizuku / 本进程三条后端。
-     * 默认就地建一个，MainActivity 无需改接线即可获得真实权限执行链。
+     * 同进程的控制台和任务复用一个后端会话。
      */
-    private val privilege: PrivilegeManager = PrivilegeManager(context)
+    private val privilege: PrivilegeManager,
+    private val brokerTransport: ModelUpstream,
 ) {
+    constructor(context: Context, toolRegistry: AgentToolRegistry, preferences: AgentPreferences,
+        privilege: PrivilegeManager = RuntimeDependencies.from(context).privilege,
+    ) : this(context, toolRegistry, preferences, privilege, ProfileModelTransport::send)
+
     private val TAG = "AgentDispatcher"
-    private val memory = AgentMemory(context)
+    private val memory = RuntimeDependencies.from(context).memory
+
+    /** Narrow, metadata-only lifecycle ledger for the top-level API loop. */
+    internal val harnessEventLog = HarnessEventLog()
+    /** Parent invocation IDs whose direct child tool was durably closed before dispatch. */
+    private val preDispatchCancelledDelegations = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private val historyLock = Any()
     private val sessionGeneration = AtomicLong(0L)
+    /** Monotonic content revision guarded by [historyLock], stable across read-only model turns. */
+    private var historyRevision: Long = 0L
 
     /**
      * 会话系统提示词的装配闸门：记忆集合变了才重装（见 [SessionSystemPrompt]）。
@@ -75,14 +124,9 @@ class AgentDispatcher(
             )
             memoryPromptRevision(
                 enabled = preferences.memoryEnabled,
-                notes = memory.longTermNotes,
+                notes = if (preferences.memoryEnabled) memory.longTermNotes else "",
                 replyStyle = preferences.replyStyle,
                 customSystemPrompt = preferences.customSystemPrompt,
-                structuredNotes = if (preferences.memoryEnabled) {
-                    memory.listEntries().joinToString("\n") { "${it.id}:${it.updatedAt}:${it.content}" }
-                } else {
-                    ""
-                },
                 activePreset = "${preferences.activePromptPresetId.trim()}:$activePresetPrompt"
             )
         },
@@ -94,7 +138,12 @@ class AgentDispatcher(
     private inline fun mutateTurnHistory(turnGeneration: Long, block: () -> Unit): Boolean =
         synchronized(historyLock) {
             if (sessionGeneration.get() != turnGeneration) return@synchronized false
+            val previousSize = conversationHistory.size
+            val previousTail = conversationHistory.lastOrNull()
             block()
+            if (conversationHistory.size != previousSize || conversationHistory.lastOrNull() !== previousTail) {
+                historyRevision++
+            }
             true
         }
 
@@ -130,14 +179,159 @@ class AgentDispatcher(
         if (conn != null) activeConnections.remove(conn)
     }
 
-    private fun newSubAgentRunner(): SubAgentRunner = SubAgentRunner(
-        requestTurn = { history, tools -> requestSubAgentTurn(history, tools) },
-        executeTool = { call -> executeSubAgentTool(call) },
-        availableTools = { toolRegistry.getToolDefinitions() },
-        isCancelled = { isCancelled },
-        idleSpinStopAfter = preferences.subagentIdleSpinLimit,
-        subagentMaxDepth = preferences.subagentMaxDepth
+    private val activeModelAccess = AtomicReference<TaskModelAccess?>(null)
+
+    // The expiry callback and owner detach are serialized: a late watchdog from one
+    // send cannot disconnect a successor started on the same dispatcher.
+    private val modelLifecycleLock = Any()
+
+    private fun detachModelAccess(): TaskModelAccess? =
+        synchronized(modelLifecycleLock) { activeModelAccess.getAndSet(null) }
+
+    private class TaskBudgetElement(
+        val budget: TaskBudget,
+        val shareMainModelCalls: Boolean,
+        // Main turns have a separate absolute deadline. Child admission keeps
+        // its existing first-child-start timing and reads TaskBudget.deadlineMs.
+        val shareMainModelTime: Boolean = false,
+    ) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<TaskBudgetElement>
+    }
+
+    private class RunIdentityElement(val identity: AgentRunIdentity) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<RunIdentityElement>
+    }
+
+    /** Durable Harness sink for nested-agent tool calls, scoped to one task. */
+    private fun interface HarnessToolRecorder {
+        fun record(
+            kind: HarnessEventKind,
+            toolName: String,
+            outcome: HarnessToolOutcome?,
+            invocationId: String,
+            delegation: DelegationIdentity?,
+        )
+
+        operator fun invoke(
+            kind: HarnessEventKind,
+            toolName: String,
+            outcome: HarnessToolOutcome?,
+            invocationId: String,
+        ) = record(kind, toolName, outcome, invocationId, null)
+
+        operator fun invoke(
+            kind: HarnessEventKind,
+            toolName: String,
+            outcome: HarnessToolOutcome?,
+            invocationId: String,
+            delegation: DelegationIdentity?,
+        ) = record(kind, toolName, outcome, invocationId, delegation)
+    }
+
+    private class HarnessToolRecorderElement(
+        val record: HarnessToolRecorder,
+    ) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<HarnessToolRecorderElement>
+    }
+
+    private fun newTaskBudget(
+        maxModelCalls: Int = preferences.modelCallBudget,
+        profileSnapshot: ProfileSnapshot? = null,
+    ) = TaskBudget(
+        tools = TaskBudgetCounter(
+            minOf(preferences.maxAgentSteps, profileSnapshot?.maxToolAttempts ?: preferences.maxAgentSteps),
+            minLimit = 0,
+        ),
+        subModelCalls = ModelCallBudget(
+            minOf(maxModelCalls, profileSnapshot?.maxModelAttempts ?: maxModelCalls),
+            preferences.modelRepeatLimit,
+            minLimit = 0,
+        ),
+        modelRunTimeoutSeconds = preferences.modelRunTimeoutSeconds,
+        clockMs = android.os.SystemClock::elapsedRealtime
     )
+
+    private suspend fun sharedMainModelBudget(): TaskBudget? =
+        coroutineContext[TaskBudgetElement]?.takeIf { it.shareMainModelCalls }?.budget
+
+    private suspend fun parallelToolCallsAllowed(): Boolean =
+        preferences.parallelToolCalls &&
+            (coroutineContext[ExecutionProfileContext]?.snapshot?.maxParallelTools
+                ?: ProfileSnapshot.MAX_TOOL_CONCURRENCY) > 1
+
+    private suspend fun mainModelRemainingMs(): Int =
+        coroutineContext[TaskBudgetElement]
+            ?.takeIf { it.shareMainModelTime }
+            ?.budget
+            ?.requireMainModelTime()
+            ?: Int.MAX_VALUE
+
+    private fun configuredModelAccess(optIn: TaskModelOptIn, budget: TaskBudget,
+        onDispatched: () -> Unit = {},
+    ): TaskModelAccess {
+        val saved = preferences.providerProfiles().profiles.associateBy { it.id }
+        val profiles = optIn.profileIds.map { id ->
+            val profile = saved[id] ?: throw ModelAccessFailure("model_not_allowed", 400)
+            val keys = (listOf(profile.apiKey) + profile.apiKeys).map(String::trim)
+                .filter(String::isNotEmpty).distinct()
+            BrokerProfile(profile.id, profile.modelName, profile.baseUrl, keys,
+                profile.apiProtocol.trim().lowercase(Locale.ROOT)).also {
+                val route = runCatching { ProfileModelTransport.reviewRoute(it) }.getOrNull()
+                if (route == null || (optIn.localReview != null && optIn.localReview.expected[id] != route)) {
+                    throw ModelAccessFailure("model_not_allowed", 400)
+                }
+            }
+        }
+        return TaskModelAccess(
+            profiles = profiles, budget = budget, isCancelled = { isCancelled },
+            retries = minOf(preferences.requestRetries, optIn.localReview?.retries ?: Int.MAX_VALUE),
+            retryDelayMs = preferences.retryBackoffMs.toLong(),
+            onDispatched = onDispatched,
+            transport = { profile, request, key, timeout, attempt ->
+                if (preferences.wifiOnlyRequests && !hasWifiNetwork()) {
+                    throw ModelAccessFailure("wifi_required", 503)
+                }
+                brokerTransport(profile, request, key, timeout, attempt)
+            }
+        )
+    }
+
+    private suspend fun newSubAgentRunner(
+        taskBudget: TaskBudget,
+        runIdentity: AgentRunIdentity,
+        parentInvocationId: String? = null,
+    ): SubAgentRunner {
+        taskBudget.remainingModelMs() // arm the shared absolute clock at child admission
+        val availableTools = { toolRegistry.getToolDefinitions() }
+        val recordToolHarness = coroutineContext[HarnessToolRecorderElement]?.record
+        val delegationIdentity = parentInvocationId?.let {
+            DelegationIdentity.create(runIdentity.runId, it)
+        }
+        var subAgentTurnOrdinal = 0
+        var subAgentCallOrdinal = 0
+        return SubAgentRunner(
+            requestTurn = { history, tools ->
+                subAgentTurnOrdinal += 1
+                subAgentCallOrdinal = 0
+                requestSubAgentTurn(history, tools, taskBudget)
+            },
+            clock = taskBudget.clockMs,
+            executeTool = { call ->
+                val callOrdinal = subAgentCallOrdinal++
+                executeSubAgentTool(
+                    call, taskBudget, runIdentity, subAgentTurnOrdinal, callOrdinal,
+                    recordToolHarness, delegationIdentity,
+                )
+            },
+            availableTools = { toolRegistry.activeDefinitions(baseDefinitions = availableTools()) },
+            isCancelled = { isCancelled },
+            idleSpinStopAfter = preferences.subagentIdleSpinLimit,
+            subagentMaxDepth = preferences.subagentMaxDepth,
+            taskToolBudget = taskBudget.tools,
+            sharedRemainingMs = taskBudget::remainingModelMs,
+            sharedToolClaim = taskBudget.toolDispatch::claim,
+        )
+    }
 
     @Volatile
     private var lastPromptTokens: Int = 0
@@ -159,17 +353,28 @@ class AgentDispatcher(
         // 工具层要读自写工具账本与记住清单，也要能执行特权命令：在这里一次接好线
         toolRegistry.bindPreferences(preferences)
         toolRegistry.bindShellRunner(PrivilegeShellRunner(privilege))
+        toolRegistry.bindAuditLogStore(RuntimeDependencies.from(context).auditLogStore)
         // 记忆仓储同一个实例交给工具层：remember_fact 写的就是下面系统头读到的那份
         toolRegistry.bindMemory(memory)
         // run_subagent 的执行体要用网络层 + 工具执行层，只有调度器具备：把嵌套循环接到工具层上
-        toolRegistry.bindSubAgentRunner { task, focus, parentDepth ->
-            newSubAgentRunner().run(
+        val bindSubAgent: suspend (String, String?, Int, String?) -> JSONObject = { task, focus, parentDepth, parentInvocationId ->
+            // 直接从注册表发起的独立任务也要限制工具与模型请求。
+            val profileSnapshot = coroutineContext[ExecutionProfileContext]?.snapshot
+            val taskBudget = coroutineContext[TaskBudgetElement]?.budget
+                ?: newTaskBudget(profileSnapshot = profileSnapshot)
+            val systemPrompt = buildSubAgentSystemPrompt()
+            newSubAgentRunner(
+                taskBudget,
+                coroutineContext[RunIdentityElement]?.identity ?: AgentRunIdentity.create(ownerEpoch = 0L),
+                parentInvocationId,
+            ).run(
                 parentDepth = parentDepth,
-                systemPrompt = buildSubAgentSystemPrompt(),
+                systemPrompt = systemPrompt,
                 task = task,
                 focus = focus
             ).toJson()
         }
+        toolRegistry.bindSubAgentRunnerWithIdentity(bindSubAgent)
         initSystemMessage()
     }
 
@@ -179,8 +384,18 @@ class AgentDispatcher(
      * 光置 `isCancelled` 不够：流式/非流式/子代理/风险说明的 read 都阻塞在 socket 上，
      * 这里同步断开全部在途 HttpURLConnection，让所有阻塞读立刻退出。
      */
+    internal fun closeSession() {
+        detachModelAccess()?.close()
+        toolRegistry.closeShellSession()
+    }
+
     fun cancelCurrentExecution() {
         isCancelled = true
+        detachModelAccess()?.close()
+        disconnectModelConnections()
+    }
+
+    private fun disconnectModelConnections() {
         runCatching { activeConnection?.disconnect() }
         activeConnection = null
         val snapshot = synchronized(activeConnections) { activeConnections.toList() }
@@ -193,41 +408,20 @@ class AgentDispatcher(
     }
 
     private fun buildDynamicTelemetryBlock(): String {
-        val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss EEEE", Locale.getDefault()).format(Date())
-        val batteryLevel = runCatching {
-            val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-            val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
-            val isCharging = (intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1) == BatteryManager.BATTERY_STATUS_CHARGING
-            if (level != -1 && scale != -1) {
-                "${(level * 100 / scale.toFloat()).toInt()}% (${if (isCharging) "充电中" else "放电中"})"
-            } else "未知"
-        }.getOrDefault("未知")
-
-        // 剪贴板遥测已删除（ISSUES E6）：Android 10+ 只有在持有窗口焦点（或是默认输入法/助手）时
-        // 才拿得到 primaryClip，而这里只在系统提示词构建时（Activity 的 onCreate 阶段、
-        // 窗口尚未获得焦点）读一次，那一行的值结构上永远是「空」——留一段恒空的假遥测
-        // 只会让模型误以为它知道剪贴板。
         val isWatch = runCatching {
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)
         }.getOrDefault(false)
-        val hasWearableLib = runCatching {
+        val hasWearableLibrary = runCatching {
             context.packageManager.systemSharedLibraryNames?.contains("com.google.android.wearable") == true
         }.getOrDefault(false)
         val isRound = runCatching { context.resources.configuration.isScreenRound }.getOrDefault(true)
         val hostShape = HostDeviceDescription.format(
             isWatch = isWatch,
-            hasWearableLibrary = hasWearableLib,
+            hasWearableLibrary = hasWearableLibrary,
             isRound = isRound,
             sdkInt = Build.VERSION.SDK_INT,
         )
-        return """
-        [宿主物理环境与实时感知 Telemetry]:
-        - 当前精准系统时刻: $nowStr
-        - 宿主设备物理形态: $hostShape
-        - 电池遥测状态: $batteryLevel
-        在回答主人关于时间、日期或电量时，直接引用上述客观事实，无需重复反问。
-        """.trimIndent()
+        return "宿主环境：$hostShape。时间、电量与设备状态属于实时易变信息，需要准确值时请按需调用本轮工具查询，不要预设静态快照。"
     }
 
     /** 身份 / 能力 / 纪律 / 边界四段放在资源里（values 与 values-zh 各一份），长记忆头与遥测固定在最前面。 */
@@ -265,6 +459,7 @@ class AgentDispatcher(
             sessionGeneration.incrementAndGet()
             conversationHistory.clear()
             sessionPrompt.sync(conversationHistory, force = true)
+            historyRevision++
         }
     }
 
@@ -276,22 +471,27 @@ class AgentDispatcher(
      * [SessionSystemPrompt.sync] 直接返回 false，不做任何字符串拼装。
      */
     private fun syncSystemMessageWithMemory() {
-        if (withHistoryLock { sessionPrompt.sync(conversationHistory) }) {
+        if (withHistoryLock {
+                sessionPrompt.sync(conversationHistory).also { changed ->
+                    if (changed) historyRevision++
+                }
+            }) {
             Log.i(TAG, "长期记忆已变化，重建系统提示词")
         }
     }
 
     internal fun syncSystemPromptNowForTest() = syncSystemMessageWithMemory()
 
-    /** 清空长期记忆（长笔记 + 结构化条目）并按新会话重建系统头。 */
+    /** 清空长期记忆和待确认候选，按新会话重建系统头。 */
     fun clearLongTermMemory() {
         memory.clearLongTermMemory()
         initSystemMessage()
     }
 
-    fun getMemoryFactCount(): Int = memory.facts().size + memory.listEntries().size
+    fun getMemoryFactCount(): Int = memory.listEntries().size
 
-    fun getRegisteredTools(): List<ToolDefinition> = toolRegistry.getToolDefinitions()
+    fun getRegisteredTools(): List<ToolDefinition> =
+        toolRegistry.currentModelDefinitions(resolveEffectiveSettings().capabilities.supportsToolCall)
 
     fun getConversationHistory(): List<ChatMessage> = withHistoryLock { conversationHistory.toList() }
 
@@ -305,6 +505,7 @@ class AgentDispatcher(
                 conversationHistory.addAll(history)
                 sessionPrompt.invalidate()
             }
+            historyRevision++
         }
     }
 
@@ -320,21 +521,90 @@ class AgentDispatcher(
         prompt = prompt,
         existingBlocks = existingBlocks,
         imageDataUrls = emptyList(),
+        onStateUpdate = onStateUpdate,
+    )
+
+    /** Compatibility overload retained for callers that pass image data positionally. */
+    suspend fun executeUserPrompt(
+        prompt: String,
+        existingBlocks: List<ConversationBlock> = emptyList(),
+        imageDataUrls: List<String>,
+        onStateUpdate: (AgentExecutionState) -> Unit,
+    ) = executeUserPrompt(
+        prompt = prompt,
+        existingBlocks = existingBlocks,
+        imageDataUrls = imageDataUrls,
+        runIdentity = null,
         onStateUpdate = onStateUpdate
+    )
+
+    /** Identity-aware overload for runs that do not include image attachments. */
+    suspend fun executeUserPrompt(
+        prompt: String,
+        existingBlocks: List<ConversationBlock> = emptyList(),
+        runIdentity: AgentRunIdentity,
+        onStateUpdate: (AgentExecutionState) -> Unit,
+    ) = executeUserPrompt(
+        prompt = prompt,
+        existingBlocks = existingBlocks,
+        imageDataUrls = emptyList(),
+        runIdentity = runIdentity,
+        onStateUpdate = onStateUpdate,
+        invocationObserver = {},
+    )
+
+    /** Observer-aware identity overload; kept separate so old trailing-lambda calls remain source compatible. */
+    suspend fun executeUserPrompt(
+        prompt: String,
+        existingBlocks: List<ConversationBlock> = emptyList(),
+        runIdentity: AgentRunIdentity,
+        onStateUpdate: (AgentExecutionState) -> Unit,
+        invocationObserver: (InvocationObservation) -> Unit,
+    ) = executeUserPrompt(
+        prompt = prompt,
+        existingBlocks = existingBlocks,
+        imageDataUrls = emptyList(),
+        runIdentity = runIdentity,
+        onStateUpdate = onStateUpdate,
+        invocationObserver = invocationObserver,
     )
 
     suspend fun executeUserPrompt(
         prompt: String,
         existingBlocks: List<ConversationBlock> = emptyList(),
-        imageDataUrls: List<String> = emptyList(),
-        onStateUpdate: (AgentExecutionState) -> Unit
+        imageDataUrls: List<String>,
+        runIdentity: AgentRunIdentity?,
+        onStateUpdate: (AgentExecutionState) -> Unit,
+        invocationObserver: (InvocationObservation) -> Unit = {},
     ) = withContext(Dispatchers.IO) {
         isCancelled = false
+        val identity = runIdentity ?: AgentRunIdentity.create(ownerEpoch = 0L)
+        val harnessTaskId = identity.requestId
+        // HarnessEventLog keeps a process-local cursor across runs. Start a recorder at the
+        // current ring cursor so its contiguous-source contract remains valid while the durable
+        // store scopes identities by runId.
+        val harnessEventRecorder = RuntimeDependencies.from(context)
+            .createHarnessEventRecorder(harnessEventLog.checkpoint().nextCursor)
+        var terminalEvent: HarnessEvent? = null
+        fun harness(kind: HarnessEventKind, reason: HarnessStopReason? = null, code: String? = null) {
+            // Tool names and model-derived labels are untrusted. Keep the event ledger
+            // metadata-only and satisfy its bounded detail-code contract without ever
+            // allowing arbitrary model text to abort the execution loop.
+            val safeCode = code?.takeIf { HARNESS_DETAIL_CODE.matches(it) } ?: code?.let { "invalid_code" }
+            val event = harnessEventLog.append(harnessTaskId, kind, reason, safeCode,
+                runId = identity.runId, ownerEpoch = identity.ownerEpoch)
+            harnessEventRecorder.record(event)
+            if (kind == HarnessEventKind.TASK_STOPPED || kind == HarnessEventKind.TASK_FAILED) {
+                terminalEvent = event
+            }
+        }
+        harness(HarnessEventKind.TASK_STARTED)
         val attachedCount = imageDataUrls.size
         val initialBlocks = existingBlocks.toMutableList().apply {
             add(
                 ConversationBlock.Text(
-                    id = UUID.randomUUID().toString(),
+                    // The durable user turn and its terminal checkpoint share one opaque ID.
+                    id = harnessTaskId,
                     content = prompt,
                     isUser = true,
                     imageCount = attachedCount
@@ -367,10 +637,38 @@ class AgentDispatcher(
                 errorMessage = attachmentError,
                 conversationBlocks = initialBlocks + errorBlock
             )
-            onStateUpdate(state)
+            harness(HarnessEventKind.TASK_FAILED, HarnessStopReason.ERROR, "invalid_image_attachment")
+            onStateUpdate(state.copy(terminalEvent = terminalEvent))
             return@withContext
         }
 
+        val optIn = coroutineContext[TaskModelOptIn]
+        if (optIn != null) {
+            val controlledUpdate: (AgentExecutionState) -> Unit = { update ->
+                if (update.isFinished && terminalEvent == null) {
+                    val failed = update.errorMessage != null
+                    harness(
+                        if (failed) HarnessEventKind.TASK_FAILED else HarnessEventKind.TASK_STOPPED,
+                        if (failed) HarnessStopReason.ERROR else HarnessStopReason.COMPLETED,
+                        if (failed) "controlled_task_failed" else "controlled_task_completed",
+                    )
+                }
+                onStateUpdate(if (update.isFinished) update.copy(terminalEvent = terminalEvent) else update)
+            }
+            try {
+                when {
+                    optIn.loopback -> controlledUpdate(
+                        controlledTaskResult(state, CONTROLLED_TASK_UNAVAILABLE, failed = true),
+                    )
+                    optIn.localReview != null -> executeOwnerReview(prompt, optIn, state, controlledUpdate)
+                    else -> executeControlledTask(optIn, state, controlledUpdate)
+                }
+            } catch (cancelled: CancellationException) {
+                harness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.CANCELLED, "cancelled")
+                throw cancelled
+            }
+            return@withContext
+        }
         if (preferences.apiKey.isBlank()) {
             val errorBlock = ConversationBlock.Text(
                 id = UUID.randomUUID().toString(),
@@ -382,7 +680,8 @@ class AgentDispatcher(
                 errorMessage = "未配置 API Key",
                 conversationBlocks = initialBlocks + errorBlock
             )
-            onStateUpdate(state)
+            harness(HarnessEventKind.TASK_FAILED, HarnessStopReason.ERROR, "missing_api_key")
+            onStateUpdate(state.copy(terminalEvent = terminalEvent))
             return@withContext
         }
 
@@ -396,6 +695,7 @@ class AgentDispatcher(
                 imageCount = attachedCount
             )
             conversationHistory.add(msg)
+            historyRevision++
             Triple(gen, idx, msg)
         }
 
@@ -404,13 +704,185 @@ class AgentDispatcher(
         // 切模型 / 忘掉清单则在第一次请求之前生效，于是本任务的第一个请求就用新模型。
         gestureRuntime.applyDrained(GestureRequestQueue.drain())
 
-        executeInterleavedApiLoop(
-            initialState = state,
-            turnGeneration = turnGeneration,
-            userTurnIndex = userTurnIndex,
-            pendingUserMessage = pendingUserMessage,
-            onStateUpdate = onStateUpdate
+        val profileSnapshot = coroutineContext[ExecutionProfileContext]?.snapshot
+        val taskBudget = newTaskBudget(profileSnapshot = profileSnapshot)
+        // 主模型、重试、风险旁白和子代理必须共用同一个物理调用额度；否则
+        // modelCallBudget 只限制子代理，普通多轮主循环仍可无限开新连接。
+        val recordDurableToolHarness = HarnessToolRecorder { kind, toolName, outcome, invocationId, delegation ->
+                val safeCode = toolName.takeIf { HARNESS_DETAIL_CODE.matches(it) } ?: "invalid_code"
+                val event = harnessEventLog.append(
+                    taskId = harnessTaskId,
+                    kind = kind,
+                    detailCode = safeCode,
+                    toolOutcome = outcome,
+                    invocationId = invocationId,
+                    runId = identity.runId,
+                    ownerEpoch = identity.ownerEpoch,
+                    delegationId = delegation?.delegationId,
+                    parentInvocationId = delegation?.parentInvocationId,
+                )
+                val storedHarnessEvent = harnessEventRecorder.record(event)
+                val receiptCursor = if (kind == HarnessEventKind.TOOL_RESULT_RECORDED) {
+                    RuntimeDependencies.from(context).auditLogStore
+                        .findToolInvocation(identity.runId, invocationId)
+                        .getOrNull()
+                        ?.receipt
+                        ?.receiptCursor
+                } else null
+                invocationObserver(
+                    InvocationObservation(
+                        runId = identity.runId,
+                        requestId = identity.requestId,
+                        ownerEpoch = identity.ownerEpoch,
+                        invocationId = invocationId,
+                        toolName = toolName,
+                        phase = if (kind == HarnessEventKind.TOOL_REQUESTED) {
+                            InvocationObservation.Phase.REQUESTED
+                        } else {
+                            InvocationObservation.Phase.RESULT_RECORDED
+                        },
+                        outcome = outcome,
+                        harnessStoreCursor = storedHarnessEvent.cursor,
+                        receiptCursor = receiptCursor,
+                    ),
+                )
+            }
+        withContext(
+            TaskBudgetElement(taskBudget, shareMainModelCalls = true, shareMainModelTime = true) +
+                RunIdentityElement(identity) + HarnessToolRecorderElement(recordDurableToolHarness)
+        ) {
+            executeInterleavedApiLoop(
+                initialState = state,
+                turnGeneration = turnGeneration,
+                userTurnIndex = userTurnIndex,
+                pendingUserMessage = pendingUserMessage,
+                taskBudget = taskBudget,
+                runIdentity = identity,
+                recordHarness = ::harness,
+                recordToolHarness = recordDurableToolHarness,
+                onStateUpdate = { update ->
+                    onStateUpdate(if (update.isFinished) update.copy(terminalEvent = terminalEvent) else update)
+                }
+            )
+        }
+    }
+
+    private val CONTROLLED_TASK_UNAVAILABLE = "受控任务未完成：本地执行或模型授权不可用。"
+
+    // No installed archive, model output, IPC input or prompt can choose a worker.
+    // This branch accepts only a compiled, owner-bound peer and never opens a listener.
+    private suspend fun executeControlledTask(
+        optIn: TaskModelOptIn,
+        state: AgentExecutionState,
+        onStateUpdate: (AgentExecutionState) -> Unit
+    ) {
+        val worker = optIn.controlledWorker
+        val workspace = coroutineContext[TaskWorkspaceContext]?.lease
+        if (worker == null || workspace == null) {
+            onStateUpdate(controlledTaskResult(state, CONTROLLED_TASK_UNAVAILABLE, failed = true))
+            return
+        }
+        val budget = newTaskBudget(profileSnapshot = coroutineContext[ExecutionProfileContext]?.snapshot)
+        var access: TaskModelAccess? = null
+        val finished = try {
+            val created = configuredModelAccess(optIn, budget)
+            access = created
+            synchronized(modelLifecycleLock) {
+                if (isCancelled || !activeModelAccess.compareAndSet(null, created)) {
+                    throw CancellationException("cancelled")
+                }
+            }
+            created.activate(loopback = false) {
+                synchronized(modelLifecycleLock) {
+                    if (activeModelAccess.get() === created) disconnectModelConnections()
+                }
+            }
+            coroutineContext.ensureActive()
+            created.handoffToControlledWorker(workspace, worker)
+            coroutineContext.ensureActive()
+            if (isCancelled) throw CancellationException("cancelled")
+            true
+        } catch (cancelled: CancellationException) {
+            // An expired lease cancels the peer, not the owner task. A user stop,
+            // on the other hand, cancels the actual owner and must stay cancelled.
+            coroutineContext.ensureActive()
+            if (isCancelled) throw cancelled
+            false
+        } catch (_: Exception) {
+            false
+        } finally {
+            access?.let {
+                synchronized(modelLifecycleLock) { activeModelAccess.compareAndSet(it, null) }
+                it.close()
+            }
+        }
+        onStateUpdate(controlledTaskResult(state, if (finished) "受控任务已完成。" else CONTROLLED_TASK_UNAVAILABLE,
+            failed = !finished).copy(modelAttempts = budget.dispatches.snapshot()))
+    }
+
+    private fun controlledTaskResult(
+        state: AgentExecutionState, message: String, failed: Boolean
+    ): AgentExecutionState = state.copy(
+        isThinking = false, isFinished = true, errorMessage = message.takeIf { failed },
+        conversationBlocks = state.conversationBlocks +
+            ConversationBlock.Text(id = UUID.randomUUID().toString(), content = message)
+    )
+
+    /** This owner-only branch never writes either the prompt or quotations to model history. */
+    private suspend fun executeOwnerReview(prompt: String, optIn: TaskModelOptIn, seed: AgentExecutionState,
+        onStateUpdate: (AgentExecutionState) -> Unit,
+    ) {
+        val review = checkNotNull(optIn.localReview)
+        val progress = checkNotNull(optIn.reviewProgress)
+        val profileSnapshot = coroutineContext[ExecutionProfileContext]?.snapshot
+        val budget = newTaskBudget(
+            minOf(preferences.modelCallBudget, review.maxCalls),
+            profileSnapshot = profileSnapshot,
         )
+        var access: TaskModelAccess? = null
+        fun emit(block: ConversationBlock.Text, failed: Boolean = false) {
+            val done = !block.isStreaming
+            onStateUpdate(seed.copy(isThinking = !done, isFinished = done,
+                errorMessage = block.content.lineSequence().firstOrNull().takeIf { failed },
+                modelAttempts = if (done) budget.dispatches.snapshot() else null,
+                conversationBlocks = seed.conversationBlocks.withReviewReport(block)))
+        }
+        if (optIn.requireWorkspace && coroutineContext[TaskWorkspaceContext] == null) {
+            emit(progress.workspaceUnavailable(), failed = true)
+            return
+        }
+        emit(progress.snapshot())
+        try {
+            val opened = configuredModelAccess(optIn, budget) {
+                emit(progress.dispatched())
+            }
+            access = opened
+            synchronized(modelLifecycleLock) {
+                if (isCancelled || !activeModelAccess.compareAndSet(null, opened)) throw CancellationException("cancelled")
+            }
+            opened.activate(loopback = false, onExpiry = {})
+            val reviews = opened.collaborate(prompt, review.reviewers, review.rounds) { answer ->
+                val label = opened.scrub(review.labels[answer.profileId].orEmpty())
+                emit(progress.accept(label, answer.text))
+            }
+            val summary = review.synthesizer?.let { opened.synthesizeReview(prompt, it, reviews) }
+            coroutineContext.ensureActive()
+            if (isCancelled) throw CancellationException("cancelled")
+            emit(progress.finish(ReviewStatus.COMPLETED, summary))
+        } catch (cancelled: CancellationException) {
+            // Runtime owns stop/cancellation and snapshots the same typed progress.
+            throw cancelled
+        } catch (failure: Exception) {
+            val limited = failure is ModelCallRejected &&
+                failure.errorType in setOf(StepBudgetGate.ERROR_MODEL_CALL_BUDGET_EXCEEDED,
+                    StepBudgetGate.ERROR_MODEL_REPEAT_LIMIT_EXCEEDED)
+            emit(progress.finishFailure(limited), failed = true)
+        } finally {
+            access?.let {
+                synchronized(modelLifecycleLock) { activeModelAccess.compareAndSet(it, null) }
+                it.close()
+            }
+        }
     }
 
     /**
@@ -429,25 +901,137 @@ class AgentDispatcher(
         turnGeneration: Long,
         userTurnIndex: Int,
         pendingUserMessage: ChatMessage,
+        taskBudget: TaskBudget,
+        runIdentity: AgentRunIdentity,
+        recordHarness: (HarnessEventKind, HarnessStopReason?, String?) -> Unit,
+        recordToolHarness: HarnessToolRecorder,
         onStateUpdate: (AgentExecutionState) -> Unit
     ) {
         var currentState = initialState
         val blocks = currentState.conversationBlocks.toMutableList()
+        val receipts = ToolTurnReceipts()
+        fun publish(state: AgentExecutionState) {
+            val summary = if (state.isFinished) receipts.incompleteSummary() else null
+            val receiptState = if (state.isFinished) state.copy(modelAttempts = taskBudget.dispatches.snapshot()) else state
+            if (summary == null) onStateUpdate(receiptState)
+            else onStateUpdate(receiptState.copy(
+                errorMessage = state.errorMessage ?: "有工具未完成或结果未确认",
+                // Keep the durable receipt summary adjacent to the tool turn,
+                // while preserving the terminal assistant explanation as the
+                // last conversational block. Appending the summary after a
+                // stop explanation made the UI and callers mistake the status
+                // card for the final answer.
+                conversationBlocks = listOf(
+                    ConversationBlock.Text("tool-receipts:$turnGeneration", summary)
+                ) + state.conversationBlocks,
+            ))
+        }
         // 轮数由步数预算硬熔断闸门与取消 / 无工具 / 异常 / 空转检测共同收敛
         var turn = 0
         var consecutiveToolTurns = 0
         var energyHintInjected = false
         var spinNudgeSignature: String? = null
         val spinDetector = IdleSpinDetector(preferences.idleSpinStopAfter)
+        val initialProfileToolLimit = coroutineContext[ExecutionProfileContext]?.snapshot?.maxToolAttempts
+        val initialMaxSteps = minOf(
+            preferences.maxAgentSteps,
+            initialProfileToolLimit ?: preferences.maxAgentSteps,
+        ).coerceAtLeast(0)
+        val clockNowAtStart = taskBudget.clockMs()
+        val remainingMainMs = taskBudget.remainingMainModelMs()
+        val deadlineAtMs = if (clockNowAtStart >= 0L && remainingMainMs > Long.MAX_VALUE - clockNowAtStart) {
+            Long.MAX_VALUE
+        } else {
+            clockNowAtStart + remainingMainMs
+        }
+        val runLoopPolicy = RunLoopPolicy(
+            limits = RunLoopLimits(
+                maxSteps = initialMaxSteps,
+                deadlineAtMs = deadlineAtMs,
+                idleSpinLimit = preferences.idleSpinStopAfter,
+            ),
+            idleSpinDetector = spinDetector,
+        )
+        fun recordNotRunInvocations(calls: List<ToolCall>, firstCallOrdinal: Int = 0) {
+            calls.forEachIndexed { index, pendingCall ->
+                val invocationId = durableInvocationId(
+                    runIdentity,
+                    turn,
+                    firstCallOrdinal + index,
+                    pendingCall,
+                )
+                recordToolHarness(HarnessEventKind.TOOL_REQUESTED, pendingCall.name, null, invocationId)
+                recordToolHarness(
+                    HarnessEventKind.TOOL_RESULT_RECORDED,
+                    pendingCall.name,
+                    HarnessToolOutcome.NOT_RUN,
+                    invocationId,
+                )
+                receipts.record(pendingCall.name, ToolTurnReceipts.Outcome.NOT_RUN)
+            }
+        }
 
         while (!isCancelled && sessionGeneration.get() == turnGeneration) {
-            val maxSteps = StepBudgetGate.clampMaxSteps(preferences.maxAgentSteps)
-            if (StepBudgetGate.check(turn, maxSteps) == StepBudgetDecision.HALT) {
-                val haltText = StepBudgetGate.haltMessage(turn, maxSteps)
-                Log.w(TAG, haltText)
-                blocks.add(ConversationBlock.Text(id = UUID.randomUUID().toString(), content = haltText))
-                mutateTurnHistory(turnGeneration) {
-                    conversationHistory.add(ChatMessage(role = AgentRole.ASSISTANT, content = haltText))
+            val profileToolLimit = coroutineContext[ExecutionProfileContext]?.snapshot?.maxToolAttempts
+            val configuredMaxSteps = minOf(preferences.maxAgentSteps, profileToolLimit ?: preferences.maxAgentSteps)
+            val maxSteps = configuredMaxSteps.coerceAtLeast(0)
+            val loopDecision = runLoopPolicy.evaluateBeforeStep(
+                RunLoopSnapshot(
+                    stepsUsed = turn,
+                    consecutiveFailures = runLoopPolicy.consecutiveFailures,
+                    idleSpinRepeats = runLoopPolicy.idleSpinRepeats,
+                    cancelled = isCancelled,
+                    budgetExhausted = maxSteps == 0 ||
+                        (maxSteps != initialMaxSteps && StepBudgetGate.check(turn, maxSteps) == StepBudgetDecision.HALT),
+                    nowMs = taskBudget.clockMs(),
+                )
+            )
+            if (!loopDecision.shouldContinue) {
+                val (harnessStop, detailCode, haltText) = when (loopDecision.stopReason) {
+                    RunStopReason.CANCELLED -> Triple(HarnessStopReason.CANCELLED, "cancelled", null)
+                    RunStopReason.DEADLINE_EXCEEDED -> Triple(
+                        HarnessStopReason.BUDGET_EXHAUSTED,
+                        RunStopReason.DEADLINE_EXCEEDED.wire,
+                        "已超过本次任务时限",
+                    )
+                    RunStopReason.BUDGET_EXHAUSTED -> Triple(
+                        HarnessStopReason.BUDGET_EXHAUSTED,
+                        StepBudgetGate.ERROR_TOOL_BUDGET_EXCEEDED,
+                        if (maxSteps == 0) "已达到最大步数限制 (0/0)" else StepBudgetGate.haltMessage(turn, maxSteps),
+                    )
+                    RunStopReason.IDLE_SPIN -> Triple(
+                        HarnessStopReason.DUPLICATE_SPIN,
+                        "duplicate_spin",
+                        "同一调用已连续重复 ${preferences.idleSpinStopAfter} 次，已自动停止以避免空转。",
+                    )
+                    RunStopReason.REPEAT_FAILURE -> Triple(
+                        HarnessStopReason.ERROR,
+                        RunStopReason.REPEAT_FAILURE.wire,
+                        "连续工具失败次数已达上限 (${runLoopPolicy.consecutiveFailures}/${runLoopPolicy.effectiveMaxConsecutiveFailures})，已停止。",
+                    )
+                    RunStopReason.APPROVAL_REQUIRED -> Triple(
+                        HarnessStopReason.APPROVAL_REQUIRED,
+                        RunStopReason.APPROVAL_REQUIRED.wire,
+                        null,
+                    )
+                    RunStopReason.VERIFICATION_FAILED -> Triple(
+                        HarnessStopReason.ERROR,
+                        RunStopReason.VERIFICATION_FAILED.wire,
+                        null,
+                    )
+                    RunStopReason.COMPLETED, null -> Triple(
+                        HarnessStopReason.COMPLETED,
+                        RunStopReason.COMPLETED.wire,
+                        null,
+                    )
+                }
+                recordHarness(HarnessEventKind.TASK_STOPPED, harnessStop, detailCode)
+                if (haltText != null) {
+                    Log.w(TAG, haltText)
+                    blocks.add(ConversationBlock.Text(id = UUID.randomUUID().toString(), content = haltText))
+                    mutateTurnHistory(turnGeneration) {
+                        conversationHistory.add(ChatMessage(role = AgentRole.ASSISTANT, content = haltText))
+                    }
                 }
                 currentState = currentState.copy(
                     isThinking = false,
@@ -455,21 +1039,24 @@ class AgentDispatcher(
                     isFinished = true,
                     conversationBlocks = blocks.toList()
                 )
-                onStateUpdate(currentState)
+                publish(currentState)
                 return
             }
 
             turn += 1
 
+            recordHarness(HarnessEventKind.MODEL_TURN_STARTED, null, "turn_$turn")
+
             currentState = currentState.copy(isThinking = true)
-            onStateUpdate(currentState)
+            publish(currentState)
 
             val turnResult = streamChatCompletions(
                 blocks = blocks,
+                runIdentity = runIdentity,
                 currentStateProvider = { currentState },
                 onStateUpdate = { newState ->
                     currentState = newState
-                    onStateUpdate(currentState)
+                    publish(currentState)
                 }
             )
 
@@ -490,15 +1077,17 @@ class AgentDispatcher(
 
                 val ex = turnResult.exceptionOrNull()
                 if (isCancelled || ex is CancellationException) {
+                    recordHarness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.CANCELLED, "model_cancelled")
                     currentState = currentState.copy(
                         isThinking = false,
                         isExecutingTool = false,
                         isFinished = true
                     )
-                    onStateUpdate(currentState)
+                    publish(currentState)
                     return
                 }
                 val err = ex?.message ?: "网络通信异常"
+                recordHarness(HarnessEventKind.TASK_FAILED, HarnessStopReason.ERROR, "model_request_failed")
                 Log.e(TAG, "API 调用失败 (第 $turn 轮): $err")
                 // 只说人话：err 里是 provider 的原始 JSON，绝不进气泡（映射规则见 ErrorMessage）
                 val errorBlock = ConversationBlock.Text(
@@ -511,7 +1100,7 @@ class AgentDispatcher(
                     errorMessage = err,
                     conversationBlocks = blocks + errorBlock
                 )
-                onStateUpdate(currentState)
+                publish(currentState)
                 return
             }
 
@@ -521,13 +1110,14 @@ class AgentDispatcher(
             }
             val content = modelTurn.content
             val reasoningText = modelTurn.reasoning.takeIf { it.isNotBlank() }
-            val currentCalls = modelTurn.toolCalls
+            val normalizedCalls = taskBudget.toolDispatch.normalize(modelTurn.toolCalls)
+            val currentCalls = normalizedCalls.calls
 
             // 检查是否有工具调用
             if (currentCalls.isNotEmpty()) {
 
                 val currentSignature = AgentLoopPolicy.signatureOf(currentCalls)
-                val spin = spinDetector.observe(currentSignature)
+                val spin = runLoopPolicy.recordStep(currentSignature)
                 if (spin == IdleSpinDecision.CONTINUE) {
                     spinNudgeSignature = null
                 }
@@ -548,6 +1138,8 @@ class AgentDispatcher(
                 }
 
                 if (spin == IdleSpinDecision.STOP) {
+                    recordNotRunInvocations(currentCalls)
+                    recordHarness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.DUPLICATE_SPIN, "duplicate_spin")
                     Log.w(
                         TAG,
                         "空转收口：同一份调用连续重复 " + preferences.idleSpinStopAfter + " 次"
@@ -569,30 +1161,55 @@ class AgentDispatcher(
                         isFinished = true,
                         conversationBlocks = blocks.toList()
                     )
-                    onStateUpdate(currentState)
+                    publish(currentState)
                     return
                 }
 
                 // 遍历执行工具
-                for (call in currentCalls) {
+                var budgetExhausted = false
+                var budgetHaltText: String? = null
+                for ((callIndex, call) in currentCalls.withIndex()) {
                     // 手势 / 侧键绑定的整批动作在这里落地：drain 是取走语义，同一批每个动作只执行一次，
                     // 于是长按停止不会连带把下一个任务在开头就打断；切模型 / 忘掉清单也在这里真正执行，
                     // 否则按键只是把动作投进一个没人消费的队列（假开关）。先执行其余动作、再判终止，
                     // 理由见 GestureRuntime.applyDrained。
                     val gestures = gestureRuntime.applyDrained(GestureRequestQueue.drain())
                     if (isCancelled || gestures.stopTurn || sessionGeneration.get() != turnGeneration) {
-                        handleCancelledTools(currentCalls, turnGeneration)
+                        val pendingCalls = currentCalls.drop(callIndex)
+                        recordNotRunInvocations(pendingCalls, firstCallOrdinal = callIndex)
+                        recordHarness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.CANCELLED, "tool_cancelled")
+                        handleCancelledTools(pendingCalls, turnGeneration)
                         currentState = currentState.copy(
                             isThinking = false,
                             isExecutingTool = false,
                             isFinished = true
                         )
-                        onStateUpdate(currentState)
+                        publish(currentState)
                         return
                     }
 
+                    val invocationId = durableInvocationId(runIdentity, turn, callIndex, call)
+                    recordToolHarness(HarnessEventKind.TOOL_REQUESTED, call.name, null, invocationId)
+                    val duplicate = taskBudget.toolDispatch.claim(call,
+                        ambiguousId = call.id in normalizedCalls.conflictingIds,
+                        syntheticId = modelTurn.syntheticToolIds)
+                    if (duplicate != null) {
+                        recordHarness(HarnessEventKind.TOOL_REQUESTED, null, "duplicate_call")
+                        recordToolHarness(
+                            HarnessEventKind.TOOL_RESULT_RECORDED,
+                            call.name,
+                            HarnessToolOutcome.DECLINED,
+                            invocationId,
+                        )
+                        receipts.record(call.name, ToolTurnReceipts.Outcome.DECLINED)
+                        toolRegistry.recordDenial(call)
+                        mutateTurnHistory(turnGeneration) {
+                            conversationHistory.add(call.notExecuted(ToolDispatchLedger.refusal(duplicate)))
+                        }
+                        continue
+                    }
                     // 安全审查评估
-                    val risk = guardrail.assessTool(call.name, call.arguments, preferences.securityMode)
+                    val risk = guardrail.assessTool(toolRegistry.policyName(call), call.arguments, preferences.securityMode)
                     // 特权工具（run_shell / 自写工具 / define_tool）绕开通用分级闸门，走下面的强制审批链
                     val forcedApproval = toolRegistry.requiresApprovalAlways(call.name)
                     val shellCommand = toolRegistry.shellCommandOf(call)
@@ -608,6 +1225,14 @@ class AgentDispatcher(
                     // A. 致命黑名单硬拦截：只对普通工具生效。
                     // 特权 shell 工具的危险命令一律走审批页——命令原文要给人看见并当场决定，不能被静默拦死。
                     if (!forcedApproval && risk.isHardBlocked) {
+                        recordToolHarness(
+                            HarnessEventKind.TOOL_RESULT_RECORDED,
+                            call.name,
+                            HarnessToolOutcome.DECLINED,
+                            invocationId,
+                        )
+                        receipts.record(call.name, ToolTurnReceipts.Outcome.DECLINED)
+                        toolRegistry.recordDenial(call)
                         val blockedMsg = "致命指令已被安全护栏拦截：${risk.riskSummary}"
                         val toolBlock = ConversationBlock.ToolCall(
                             id = UUID.randomUUID().toString(),
@@ -618,12 +1243,10 @@ class AgentDispatcher(
                         )
                         blocks.add(toolBlock)
                         mutateTurnHistory(turnGeneration) {
-                            conversationHistory.add(
-                                ChatMessage(role = AgentRole.TOOL, content = blockedMsg, toolCallId = call.id, name = call.name)
-                            )
+                            conversationHistory.add(call.notExecuted(blockedMsg))
                         }
                         currentState = currentState.copy(conversationBlocks = blocks.toList())
-                        onStateUpdate(currentState)
+                        publish(currentState)
                         continue
                     }
 
@@ -636,6 +1259,14 @@ class AgentDispatcher(
                         SandboxGate.blockMessage(preferences.sandboxLevel, ShellPolicy.dangerOf(command))
                     }
                     if (sandboxBlock != null) {
+                        recordToolHarness(
+                            HarnessEventKind.TOOL_RESULT_RECORDED,
+                            call.name,
+                            HarnessToolOutcome.DECLINED,
+                            invocationId,
+                        )
+                        receipts.record(call.name, ToolTurnReceipts.Outcome.DECLINED)
+                        toolRegistry.recordDenial(call)
                         val blockBlock = ConversationBlock.ToolCall(
                             id = UUID.randomUUID().toString(),
                             toolName = call.name,
@@ -645,17 +1276,29 @@ class AgentDispatcher(
                         )
                         blocks.add(blockBlock)
                         mutateTurnHistory(turnGeneration) {
-                            conversationHistory.add(
-                                ChatMessage(role = AgentRole.TOOL, content = sandboxBlock, toolCallId = call.id, name = call.name)
-                            )
+                            conversationHistory.add(call.notExecuted(sandboxBlock))
                         }
                         currentState = currentState.copy(conversationBlocks = blocks.toList())
-                        onStateUpdate(currentState)
+                        publish(currentState)
                         continue
                     }
 
-                    val toolRule = toolRegistry.resolveToolApproval(call.name)
+                    val preparedPolicy = toolRegistry.preparedToolPolicy(call)
+                    val toolRule = ToolPermissionRule.valueOf(preparedPolicy.rule)
+                    // A durable intent must exist before an approval surface is shown. The
+                    // permit is consumed exactly once by the identity-aware execution path;
+                    // it binds this call to the current run/request/owner epoch and prevents a
+                    // process restart or duplicate model turn from replaying the side effect.
+                    var durablePermit: PreparedToolInvocationPermit? = null
                     if (toolRule == ToolPermissionRule.DENY) {
+                        recordToolHarness(
+                            HarnessEventKind.TOOL_RESULT_RECORDED,
+                            call.name,
+                            HarnessToolOutcome.DECLINED,
+                            invocationId,
+                        )
+                        receipts.record(call.name, ToolTurnReceipts.Outcome.DECLINED)
+                        toolRegistry.recordDenial(call)
                         val denyMsg = "工具 [${call.name}] 已被权限规则拒绝"
                         val denyBlock = ConversationBlock.ToolCall(
                             id = UUID.randomUUID().toString(),
@@ -666,12 +1309,39 @@ class AgentDispatcher(
                         )
                         blocks.add(denyBlock)
                         mutateTurnHistory(turnGeneration) {
-                            conversationHistory.add(
-                                ChatMessage(role = AgentRole.TOOL, content = denyMsg, toolCallId = call.id, name = call.name)
-                            )
+                            conversationHistory.add(call.notExecuted(denyMsg))
                         }
                         currentState = currentState.copy(conversationBlocks = blocks.toList())
-                        onStateUpdate(currentState)
+                        publish(currentState)
+                        continue
+                    }
+
+                    if (budgetExhausted || taskBudget.tools.isExhausted) {
+                        recordHarness(HarnessEventKind.TOOL_REQUESTED, null, StepBudgetGate.ERROR_TOOL_BUDGET_EXCEEDED)
+                        recordToolHarness(
+                            HarnessEventKind.TOOL_RESULT_RECORDED,
+                            call.name,
+                            HarnessToolOutcome.NOT_RUN,
+                            invocationId,
+                        )
+                        receipts.record(call.name, ToolTurnReceipts.Outcome.NOT_RUN)
+                        val haltMsg = StepBudgetGate.haltMessage(taskBudget.tools.used, taskBudget.tools.limit)
+                        budgetExhausted = true
+                        budgetHaltText = haltMsg
+                        val budgetJson = toolBudgetRefusalJson(haltMsg)
+                        val budgetBlock = ConversationBlock.ToolCall(
+                            id = UUID.randomUUID().toString(),
+                            toolName = call.name,
+                            argsJson = call.arguments,
+                            resultSummary = haltMsg,
+                            isExecuting = false
+                        )
+                        blocks.add(budgetBlock)
+                        mutateTurnHistory(turnGeneration) {
+                            conversationHistory.add(call.notExecuted(budgetJson))
+                        }
+                        currentState = currentState.copy(conversationBlocks = blocks.toList())
+                        publish(currentState)
                         continue
                     }
 
@@ -691,9 +1361,15 @@ class AgentDispatcher(
                             autoAllowNote = "权限规则直接放行"
                         }
 
+                        toolRule == ToolPermissionRule.ASK && shellCommand == null -> {
+                            evaluatedRisk = if (forcedApproval) forcedApprovalRisk(call.name) else risk
+                            gate = ApprovalGate.Decision.REQUIRE_APPROVAL
+                            autoAllowNote = null
+                        }
+
                         shellCommand != null -> {
                             val baseRisk = ShellPolicy.assess(shellCommand, preferences.securityMode)
-                            val remembered = ShellPolicy.isRemembered(
+                            val remembered = call.name != "root_diagnose" && ShellPolicy.isRemembered(
                                 shellCommand,
                                 preferences.rememberedShellCommandList()
                             )
@@ -759,18 +1435,143 @@ class AgentDispatcher(
                     }
 
                     if (gate == ApprovalGate.Decision.REQUIRE_APPROVAL) {
+                        val preparation = toolRegistry.prepareToolInvocation(
+                            call = call,
+                            prepared = preparedPolicy,
+                            runIdentity = runIdentity,
+                            invocationId = invocationId,
+                            approvalRef = invocationId,
+                        )
+                        if (preparation is ToolInvocationPreparation.Ready) {
+                            durablePermit = preparation.permit
+                        } else {
+                            val failure = when (preparation) {
+                                ToolInvocationPreparation.Unresolved -> "tool_result_unknown"
+                                ToolInvocationPreparation.JournalUnavailable -> "tool_execution_journal_unavailable"
+                                ToolInvocationPreparation.Conflict -> "tool_invocation_conflict"
+                                is ToolInvocationPreparation.PreviouslyRecorded ->
+                                    if (preparation.state.receipt?.outcome == ToolInvocationOutcome.UNKNOWN) {
+                                        // An earlier UNKNOWN terminal receipt is still recovery
+                                        // evidence. Preserve it instead of relabeling the call as
+                                        // a clean NOT_RUN duplicate.
+                                        "tool_result_unknown"
+                                    } else {
+                                        "tool_invocation_already_recorded"
+                                    }
+                                is ToolInvocationPreparation.Rejected -> preparation.errorType
+                                else -> "tool_execution_journal_unavailable"
+                            }
+                            recordToolHarness(
+                                HarnessEventKind.TOOL_RESULT_RECORDED,
+                                call.name,
+                                if (failure == "tool_result_unknown") HarnessToolOutcome.UNKNOWN else HarnessToolOutcome.NOT_RUN,
+                                invocationId,
+                            )
+                            receipts.record(
+                                call.name,
+                                if (failure == "tool_result_unknown") ToolTurnReceipts.Outcome.UNKNOWN
+                                else ToolTurnReceipts.Outcome.NOT_RUN,
+                            )
+                            mutateTurnHistory(turnGeneration) {
+                                conversationHistory.add(call.notExecuted(
+                                    JSONObject().put("status", "error").put("error_type", failure)
+                                        .put("message", "持久执行意图未准备完成，工具没有执行。").toString()
+                                ))
+                            }
+                            continue
+                        }
                         // 触发审批态与红瀑光相变
+                        val approvalRisk = approvalDetails(call, evaluatedRisk)
                         currentState = currentState.copy(
                             approvalVisualState = ApprovalVisualState.PENDING_CASCADE,
-                            pendingRiskAssessment = evaluatedRisk
+                            pendingRiskAssessment = approvalRisk
                         )
-                        onStateUpdate(currentState)
+                        publish(currentState)
                         // 审批回调缺失时**一律拒绝**：曾经默认放行（?: true），而 ChatViewModel
                         // 在 onCleared 里会把它置空 —— 于是 ViewModel 被回收的瞬间，
                         // 正在排队的审批点直接自动通过，含破坏性命令。安全闸门的默认值必须是"关"。
-                        val allowed = onRequireConfirmation?.invoke(call.name, actionDesc, evaluatedRisk) ?: false
+                        val allowed = try {
+                            onRequireConfirmation?.invoke(call.name, actionDesc, approvalRisk) ?: false
+                        } catch (cancelled: CancellationException) {
+                            // Cancellation can arrive while the approval surface is awaiting a
+                            // decision. Close the currently requested invocation before letting
+                            // structured cancellation escape; otherwise the audit ledger has a
+                            // TOOL_REQUESTED without a terminal receipt.
+                            val durableClosed = durablePermit?.let {
+                                toolRegistry.completePreparedToolInvocation(
+                                    it,
+                                    ToolInvocationOutcome.NOT_RUN,
+                                    "approval-cancelled",
+                                )
+                            } ?: true
+                            val cancellationOutcome = if (durableClosed) {
+                                HarnessToolOutcome.NOT_RUN
+                            } else {
+                                HarnessToolOutcome.UNKNOWN
+                            }
+                            val cancellationReceiptOutcome = if (durableClosed) {
+                                ToolTurnReceipts.Outcome.NOT_RUN
+                            } else {
+                                ToolTurnReceipts.Outcome.UNKNOWN
+                            }
+                            recordToolHarness(
+                                HarnessEventKind.TOOL_RESULT_RECORDED,
+                                call.name,
+                                cancellationOutcome,
+                                invocationId,
+                            )
+                            receipts.record(call.name, cancellationReceiptOutcome)
+                            if (!durableClosed) {
+                                recordHarness(
+                                    HarnessEventKind.TASK_FAILED,
+                                    HarnessStopReason.RECOVERY_REQUIRED,
+                                    "tool_receipt_write_failed",
+                                )
+                            }
+                            val pendingCalls = currentCalls.drop(callIndex + 1)
+                            recordNotRunInvocations(pendingCalls, firstCallOrdinal = callIndex + 1)
+                            handleCancelledTools(currentCalls.drop(callIndex), turnGeneration)
+                            recordHarness(
+                                HarnessEventKind.TASK_STOPPED,
+                                HarnessStopReason.CANCELLED,
+                                "approval_cancelled",
+                            )
+                            throw cancelled
+                        }
                         if (isCancelled || sessionGeneration.get() != turnGeneration) {
-                            handleCancelledTools(currentCalls, turnGeneration)
+                            // The approval surface may return after Stop or a new session has
+                            // invalidated this turn.  The intent was already durable, so close it
+                            // before leaving; otherwise recovery sees an unresolved invocation
+                            // even though no dispatch crossed the executor boundary.  If the
+                            // terminal write fails, expose UNKNOWN so the caller cannot mistake
+                            // this for a confirmed NOT_RUN outcome.
+                            val durableClosed = durablePermit?.let {
+                                toolRegistry.completePreparedToolInvocation(
+                                    it,
+                                    ToolInvocationOutcome.NOT_RUN,
+                                    "approval-cancelled-before-dispatch",
+                                )
+                            } ?: true
+                            val cancellationOutcome = if (durableClosed) {
+                                HarnessToolOutcome.NOT_RUN
+                            } else {
+                                HarnessToolOutcome.UNKNOWN
+                            }
+                            val cancellationReceiptOutcome = if (durableClosed) {
+                                ToolTurnReceipts.Outcome.NOT_RUN
+                            } else {
+                                ToolTurnReceipts.Outcome.UNKNOWN
+                            }
+                            recordToolHarness(
+                                HarnessEventKind.TOOL_RESULT_RECORDED,
+                                call.name,
+                                cancellationOutcome,
+                                invocationId,
+                            )
+                            receipts.record(call.name, cancellationReceiptOutcome)
+                            recordNotRunInvocations(currentCalls.drop(callIndex + 1), firstCallOrdinal = callIndex + 1)
+                            recordHarness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.CANCELLED, "approval_cancelled")
+                            handleCancelledTools(currentCalls.drop(callIndex), turnGeneration)
                             currentState = currentState.copy(
                                 approvalVisualState = ApprovalVisualState.NONE,
                                 pendingRiskAssessment = null,
@@ -778,7 +1579,7 @@ class AgentDispatcher(
                                 isExecutingTool = false,
                                 isFinished = true
                             )
-                            onStateUpdate(currentState)
+                            publish(currentState)
                             return
                         }
 
@@ -788,28 +1589,90 @@ class AgentDispatcher(
                                 approvalVisualState = ApprovalVisualState.APPROVED_GREEN,
                                 pendingRiskAssessment = null
                             )
-                            onStateUpdate(currentState)
+                            publish(currentState)
                         } else {
                             // 拒绝退潮：轻量退场后立即落地拒绝气泡
-                            currentState = currentState.copy(
-                                approvalVisualState = ApprovalVisualState.REJECTED_EBB,
-                                pendingRiskAssessment = null
+                            // Persist the rejection receipt before the visual ebb animation.
+                            // A real coroutine cancellation during the delay must not erase the
+                            // already-decided DENY outcome.
+                            val durableClosed = durablePermit?.let {
+                                toolRegistry.completePreparedToolInvocation(
+                                    it,
+                                    ToolInvocationOutcome.DECLINED,
+                                    "user-declined",
+                                )
+                            } ?: true
+                            val rejectionOutcome = if (durableClosed) {
+                                HarnessToolOutcome.DECLINED
+                            } else {
+                                HarnessToolOutcome.UNKNOWN
+                            }
+                            val rejectionReceiptOutcome = if (durableClosed) {
+                                ToolTurnReceipts.Outcome.DECLINED
+                            } else {
+                                ToolTurnReceipts.Outcome.UNKNOWN
+                            }
+                            recordToolHarness(
+                                HarnessEventKind.TOOL_RESULT_RECORDED,
+                                call.name,
+                                rejectionOutcome,
+                                invocationId,
                             )
-                            onStateUpdate(currentState)
-                            delay(60)
-                            currentState = currentState.copy(approvalVisualState = ApprovalVisualState.NONE)
-                            onStateUpdate(currentState)
-
+                            receipts.record(call.name, rejectionReceiptOutcome)
+                            if (!durableClosed) {
+                                recordHarness(
+                                    HarnessEventKind.TASK_FAILED,
+                                    HarnessStopReason.RECOVERY_REQUIRED,
+                                    "tool_receipt_write_failed",
+                                )
+                                val recoveryJson = JSONObject().apply {
+                                    put("status", "error")
+                                    put("error_type", "tool_result_unknown")
+                                    put("message", "拒绝结果未能持久化，需恢复核对。")
+                                }.toString()
+                                mutateTurnHistory(turnGeneration) {
+                                    conversationHistory.add(call.notExecuted(recoveryJson))
+                                }
+                                currentState = currentState.copy(
+                                    approvalVisualState = ApprovalVisualState.NONE,
+                                    pendingRiskAssessment = null,
+                                    isThinking = false,
+                                    isExecutingTool = false,
+                                    isFinished = true,
+                                    errorMessage = "tool_result_unknown",
+                                )
+                                publish(currentState)
+                                return
+                            }
+                            toolRegistry.recordDenial(call)
                             val rejectJson = JSONObject().apply {
                                 put("status", "rejected")
                                 put("message", "主人已在手腕端拒绝执行此操作")
                             }.toString()
-
                             mutateTurnHistory(turnGeneration) {
-                                conversationHistory.add(
-                                    ChatMessage(role = AgentRole.TOOL, content = rejectJson, toolCallId = call.id, name = call.name)
-                                )
+                                conversationHistory.add(call.notExecuted(rejectJson))
                             }
+
+                            currentState = currentState.copy(
+                                approvalVisualState = ApprovalVisualState.REJECTED_EBB,
+                                pendingRiskAssessment = null
+                            )
+                            publish(currentState)
+                            try {
+                                delay(60)
+                            } catch (cancelled: CancellationException) {
+                                val pendingCalls = currentCalls.drop(callIndex + 1)
+                                recordNotRunInvocations(pendingCalls, firstCallOrdinal = callIndex + 1)
+                                handleCancelledTools(pendingCalls, turnGeneration)
+                                recordHarness(
+                                    HarnessEventKind.TASK_STOPPED,
+                                    HarnessStopReason.CANCELLED,
+                                    "approval_rejected_cancelled",
+                                )
+                                throw cancelled
+                            }
+                            currentState = currentState.copy(approvalVisualState = ApprovalVisualState.NONE)
+                            publish(currentState)
                             val toolBlock = ConversationBlock.ToolCall(
                                 id = UUID.randomUUID().toString(),
                                 toolName = call.name,
@@ -819,12 +1682,67 @@ class AgentDispatcher(
                             )
                             blocks.add(toolBlock)
                             currentState = currentState.copy(conversationBlocks = blocks.toList())
-                            onStateUpdate(currentState)
+                            publish(currentState)
                             continue
                         }
                     }
 
-                    // C. 真实执行工具并生成【工具小胶囊】
+                    // C. 真实执行工具并生成【工具小胶囊】（执行前原子扣减父子共享额度）
+                    if (!taskBudget.tools.tryConsume()) {
+                        val durableClosed = durablePermit?.let {
+                            toolRegistry.completePreparedToolInvocation(
+                                it,
+                                ToolInvocationOutcome.NOT_RUN,
+                                "tool-budget-exhausted",
+                            )
+                        } ?: true
+                        val budgetOutcome = if (durableClosed) {
+                            HarnessToolOutcome.NOT_RUN
+                        } else {
+                            HarnessToolOutcome.UNKNOWN
+                        }
+                        val budgetReceiptOutcome = if (durableClosed) {
+                            ToolTurnReceipts.Outcome.NOT_RUN
+                        } else {
+                            ToolTurnReceipts.Outcome.UNKNOWN
+                        }
+                        receipts.record(call.name, budgetReceiptOutcome)
+                        recordToolHarness(
+                            HarnessEventKind.TOOL_RESULT_RECORDED,
+                            call.name,
+                            budgetOutcome,
+                            invocationId,
+                        )
+                        if (!durableClosed) {
+                            recordHarness(
+                                HarnessEventKind.TASK_FAILED,
+                                HarnessStopReason.RECOVERY_REQUIRED,
+                                "tool_receipt_write_failed",
+                            )
+                        }
+                        val haltMsg = StepBudgetGate.haltMessage(taskBudget.tools.used, taskBudget.tools.limit)
+                        budgetExhausted = true
+                        budgetHaltText = haltMsg
+                        val budgetJson = toolBudgetRefusalJson(haltMsg)
+                        val budgetBlock = ConversationBlock.ToolCall(
+                            id = UUID.randomUUID().toString(),
+                            toolName = call.name,
+                            argsJson = call.arguments,
+                            resultSummary = haltMsg,
+                            isExecuting = false
+                        )
+                        blocks.add(budgetBlock)
+                        mutateTurnHistory(turnGeneration) {
+                            conversationHistory.add(call.notExecuted(budgetJson))
+                        }
+                        currentState = currentState.copy(
+                            approvalVisualState = ApprovalVisualState.NONE,
+                            conversationBlocks = blocks.toList()
+                        )
+                        publish(currentState)
+                        continue
+                    }
+
                     val toolBlockId = UUID.randomUUID().toString()
                     val executingBlock = ConversationBlock.ToolCall(
                         id = toolBlockId,
@@ -838,33 +1756,112 @@ class AgentDispatcher(
                         isExecutingTool = true,
                         conversationBlocks = blocks.toList()
                     )
-                    onStateUpdate(currentState)
+                    publish(currentState)
 
                     val result = try {
-                        toolRegistry.executeTool(call)
+                        withContext(ToolInvocationContextElement(invocationId)) {
+                            durablePermit?.let { permit ->
+                                toolRegistry.executePreparedTool(call, preparedPolicy, permit)
+                            } ?: toolRegistry.executePreparedTool(
+                                call,
+                                preparedPolicy,
+                                runIdentity,
+                                invocationId,
+                                approvalRef = invocationId,
+                            )
+                        }
+                    } catch (cancelled: CancellationException) {
+                        // The child marks only a cancellation after its durable intent was
+                        // closed before dispatch. Do not infer this from an older NOT_RUN
+                        // event in the shared run log: a dispatched sibling may be UNKNOWN.
+                        if (preDispatchCancelledDelegations.remove(invocationId)) {
+                            recordToolHarness(
+                                HarnessEventKind.TOOL_RESULT_RECORDED,
+                                call.name,
+                                HarnessToolOutcome.NOT_RUN,
+                                invocationId,
+                            )
+                            receipts.record(call.name, ToolTurnReceipts.Outcome.NOT_RUN)
+                            val pendingCalls = currentCalls.drop(callIndex + 1)
+                            recordNotRunInvocations(pendingCalls, firstCallOrdinal = callIndex + 1)
+                            handleCancelledTools(pendingCalls, turnGeneration)
+                            recordHarness(
+                                HarnessEventKind.TASK_STOPPED,
+                                HarnessStopReason.CANCELLED,
+                                "subagent_tool_cancelled_before_dispatch",
+                            )
+                            currentState = currentState.copy(
+                                isThinking = false,
+                                isExecutingTool = false,
+                                isFinished = true,
+                            )
+                            publish(currentState)
+                            return
+                        }
+                        recordToolHarness(
+                            HarnessEventKind.TOOL_RESULT_RECORDED,
+                            call.name,
+                            HarnessToolOutcome.UNKNOWN,
+                            invocationId,
+                        )
+                        receipts.record(call.name, ToolTurnReceipts.Outcome.UNKNOWN)
+                        mutateTurnHistory(turnGeneration) {
+                            conversationHistory.add(ChatMessage(AgentRole.TOOL,
+                                content = "{\"status\":\"error\",\"error_type\":\"tool_result_unknown\"}",
+                                toolCallId = call.id, name = call.name, toolError = true))
+                        }
+                        val pendingCalls = currentCalls.drop(callIndex + 1)
+                        recordNotRunInvocations(pendingCalls, firstCallOrdinal = callIndex + 1)
+                        handleCancelledTools(pendingCalls, turnGeneration)
+                        recordHarness(
+                            HarnessEventKind.TASK_FAILED,
+                            HarnessStopReason.RECOVERY_REQUIRED,
+                            "tool_result_unknown",
+                        )
+                        throw cancelled
                     } catch (e: Exception) {
-                        Log.e(TAG, "工具执行异常自愈处理: ${e.message}", e)
+                        Log.e(TAG, "工具执行异常: " + e.javaClass.simpleName)
                         ToolResult(
                             toolCallId = call.id,
                             toolName = call.name,
                             output = JSONObject().apply {
                                 put("status", "error")
-                                put("error_type", e.javaClass.simpleName)
-                                put("message", e.message ?: "执行故障")
-                                put("recovery_hint", "请根据错误提示调整入参重试或直接向主人汇报。")
-                            }.toString()
+                                put("error_type", "tool_result_unknown")
+                                put("message", "未收到完整工具回执，不能确认结果。")
+                            }.toString(),
+                            isError = true,
                         )
                     }
 
+                    val receipt = receipts.receipt(result)
+                    when (receipt) {
+                        ToolTurnReceipts.Outcome.REPORTED_OK -> runLoopPolicy.recordToolOutcome(failed = false)
+                        ToolTurnReceipts.Outcome.FAILED -> runLoopPolicy.recordToolOutcome(failed = true)
+                        ToolTurnReceipts.Outcome.DECLINED,
+                        ToolTurnReceipts.Outcome.UNKNOWN,
+                        ToolTurnReceipts.Outcome.NOT_RUN -> Unit
+                    }
+                    recordToolHarness(
+                        HarnessEventKind.TOOL_RESULT_RECORDED,
+                        call.name,
+                        when (receipt) {
+                            ToolTurnReceipts.Outcome.REPORTED_OK -> HarnessToolOutcome.REPORTED_OK
+                            ToolTurnReceipts.Outcome.FAILED -> HarnessToolOutcome.FAILED
+                            ToolTurnReceipts.Outcome.DECLINED -> HarnessToolOutcome.DECLINED
+                            ToolTurnReceipts.Outcome.UNKNOWN -> HarnessToolOutcome.UNKNOWN
+                            ToolTurnReceipts.Outcome.NOT_RUN -> HarnessToolOutcome.NOT_RUN
+                        },
+                        invocationId,
+                    )
                     // 清洗并提取精炼摘要
-                    val summaryText = extractToolSummary(call.name, result.output)
+                    val summaryText = extractToolSummary(toolRegistry.policyName(call), result.output)
                     val completedBlockIdx = blocks.indexOfFirst { it.id == toolBlockId }
                     if (completedBlockIdx != -1) {
                         blocks[completedBlockIdx] = ConversationBlock.ToolCall(
                             id = toolBlockId,
                             toolName = call.name,
                             argsJson = call.arguments,
-                            resultSummary = listOfNotNull(autoAllowNote, summaryText)
+                            resultSummary = listOfNotNull(receipt.takeUnless { it == ToolTurnReceipts.Outcome.REPORTED_OK }?.label, summaryText, autoAllowNote)
                                 .joinToString(" · "),
                             isExecuting = false
                         )
@@ -876,7 +1873,8 @@ class AgentDispatcher(
                                 role = AgentRole.TOOL,
                                 content = result.output,
                                 toolCallId = result.toolCallId,
-                                name = result.toolName
+                                name = result.toolName,
+                                toolError = result.isError || receipt != ToolTurnReceipts.Outcome.REPORTED_OK,
                             )
                         )
                     }
@@ -886,7 +1884,45 @@ class AgentDispatcher(
                         approvalVisualState = ApprovalVisualState.NONE,
                         conversationBlocks = blocks.toList()
                     )
-                    onStateUpdate(currentState)
+                    publish(currentState)
+                    if (receipt == ToolTurnReceipts.Outcome.UNKNOWN) {
+                        val remainder = currentCalls.dropWhile { it.id != call.id }.drop(1)
+                        // Keep skipped calls tied to the same durable run/turn/call identity as
+                        // every other dispatcher path. A random UUID here breaks replay/audit
+                        // correlation precisely when UNKNOWN requires recovery.
+                        recordNotRunInvocations(remainder, firstCallOrdinal = callIndex + 1)
+                        handleNotRunTools(remainder, turnGeneration)
+                        recordHarness(HarnessEventKind.TASK_FAILED, HarnessStopReason.RECOVERY_REQUIRED, "tool_result_unknown")
+                        publish(currentState.copy(isThinking = false, isExecutingTool = false, isFinished = true))
+                        return
+                    }
+                    if (call.name == SubAgentPolicy.TOOL_NAME &&
+                        result.output.contains(StepBudgetGate.ERROR_TOOL_BUDGET_EXCEEDED)
+                    ) {
+                        budgetExhausted = true
+                        budgetHaltText = StepBudgetGate.haltMessage(taskBudget.tools.used, taskBudget.tools.limit)
+                    }
+                }
+
+                if (budgetExhausted) {
+                    recordHarness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.BUDGET_EXHAUSTED, StepBudgetGate.ERROR_TOOL_BUDGET_EXCEEDED)
+                    val haltText = budgetHaltText ?: StepBudgetGate.haltMessage(
+                        taskBudget.tools.used,
+                        taskBudget.tools.limit
+                    )
+                    Log.w(TAG, haltText)
+                    blocks.add(ConversationBlock.Text(id = UUID.randomUUID().toString(), content = haltText))
+                    mutateTurnHistory(turnGeneration) {
+                        conversationHistory.add(ChatMessage(role = AgentRole.ASSISTANT, content = haltText))
+                    }
+                    currentState = currentState.copy(
+                        isThinking = false,
+                        isExecutingTool = false,
+                        isFinished = true,
+                        conversationBlocks = blocks.toList()
+                    )
+                    publish(currentState)
+                    return
                 }
 
                 if (spin == IdleSpinDecision.NUDGE && spinNudgeSignature != currentSignature) {
@@ -921,8 +1957,15 @@ class AgentDispatcher(
                 // 进入下一轮，将工具结果喂给模型二次反思与自主决策
                 delay(150)
             } else {
-                // 模型自主判定任务结束，无后续工具
-                Log.d(TAG, "第 $turn 轮：Agent 自主判定长任务完成收口")
+                // A final assistant message ends generation. It cannot turn a failed
+                // tool result into a verified success or authorize another attempt.
+                val completion = runLoopPolicy.complete(verificationOk = runLoopPolicy.consecutiveFailures == 0)
+                if (completion.stopReason == RunStopReason.VERIFICATION_FAILED) {
+                    recordHarness(HarnessEventKind.TASK_FAILED, HarnessStopReason.ERROR, RunStopReason.VERIFICATION_FAILED.wire)
+                } else {
+                    recordHarness(HarnessEventKind.TASK_STOPPED, HarnessStopReason.COMPLETED, RunStopReason.COMPLETED.wire)
+                }
+                Log.d(TAG, "第 $turn 轮：模型结束本次任务")
                 mutateTurnHistory(turnGeneration) {
                     conversationHistory.add(
                         ChatMessage(
@@ -940,7 +1983,7 @@ class AgentDispatcher(
                     isExecutingTool = false,
                     isFinished = true
                 )
-                onStateUpdate(currentState)
+                publish(currentState)
                 return
             }
         }
@@ -950,7 +1993,12 @@ class AgentDispatcher(
             isExecutingTool = false,
             isFinished = true
         )
-        onStateUpdate(currentState)
+        recordHarness(
+            HarnessEventKind.TASK_STOPPED,
+            if (isCancelled) HarnessStopReason.CANCELLED else HarnessStopReason.RECOVERY_REQUIRED,
+            if (isCancelled) "cancelled" else "loop_ended"
+        )
+        publish(currentState)
     }
 
     /**
@@ -997,24 +2045,99 @@ class AgentDispatcher(
         )
     }
 
+    /** Show the target on the watch without echoing the file body or URL query. */
+    private fun approvalDetails(call: ToolCall, risk: RiskAssessment): RiskAssessment {
+        val name = toolRegistry.policyName(call)
+        val args = call.parseArgs()
+        fun target(field: String) = args.optString(field).filterNot { it.isISOControl() }.take(96)
+        val detail = when (name) {
+            "fs.write" -> "写入或替换 " + target("path")
+            "fs.edit" -> "编辑 " + target("path")
+            "fs_copy" -> "复制 " + target("path") + " 到 " + target("target")
+            "fs_append" -> "追加到 " + target("path")
+            "web_fetch" -> "读取网页 " + runCatching { java.net.URI(args.optString("url")).host }.getOrNull().orEmpty()
+            "memory_forget" -> "删除长期记忆 " + target("id")
+            "memory_update" -> "修订长期记忆 " + target("id")
+            "copy_to_clipboard" -> "将文字复制到手表剪贴板"
+            "personal", "plan" -> {
+                val area = if (name == "plan") "任务计划" else "个人清单"
+                val action = when (args.optString("action")) {
+                    "add" -> "添加"
+                    "complete" -> "完成"
+                    "remove" -> "删除"
+                    "reopen" -> "重新打开"
+                    else -> "查询"
+                }
+                "$area · $action " + target("list") + " " + target("id").ifBlank { target("text").take(32) }
+            }
+            in DailyPages.routes -> "请求打开 " + (DailyPages.target(name, args.optString("page"))?.label ?: "未知页面")
+            "calendar_view" -> "打开日历 " + target("date")
+            "reminder" -> {
+                val action = when (args.optString("action")) {
+                    "add" -> "创建"
+                    "update" -> "修改"
+                    "cancel" -> "取消"
+                    "snooze" -> "稍后提醒"
+                    else -> "查询"
+                }
+                val id = target("id").take(24)
+                val label = if (args.optString("action") == "snooze") id else target("title").ifBlank { id }
+                "定时提醒 · $action $label"
+            }
+            ShellPolicy.TOOL_RUN_SHELL -> when (args.optString("action", "exec").trim()) {
+                "list" -> "查看后台命令任务列表"
+                "poll" -> "查看后台任务输出 " + target("job_id").take(24)
+                "stop" -> "停止后台任务 " + target("job_id").take(24)
+                else -> return risk
+            }
+            else -> return risk
+        }
+        val impact = when (name) {
+            "web_fetch" -> "将向网站发送请求，网页内容可能不可靠"
+            "memory_forget", "memory_update" -> "更改将影响后续对话，原内容可能无法恢复"
+            "copy_to_clipboard" -> "会覆盖手表剪贴板中的现有内容"
+            in DailyPages.routes -> "将切换到系统界面，后续操作由你确认"
+            "calendar_view" -> "将切换到手表日历"
+            "personal", "plan" -> "操作仅针对手表上的本地记录"
+            "reminder" -> "将变更本机持久化提醒与系统定时通知"
+            ShellPolicy.TOOL_RUN_SHELL -> "将查看或停止本进程内已登记的后台命令任务"
+            else -> "将更改应用工作区中的文件"
+        }
+        return risk.copy(riskSummary = detail, whatItDoes = detail, worstCase = impact, rememberable = false)
+    }
+
     private fun extractToolSummary(toolName: String, outputJson: String): String {
         return try {
             val json = JSONObject(outputJson)
+            if (json.optString("status") in setOf("rejected", "error", "failed", "http_error", "wifi_only")) {
+                return json.optString("message", "执行失败").take(160)
+            }
             when (toolName) {
-                "get_device_status" -> {
-                    val pct = if (json.isNull("battery_level_percent")) "未知" else "${json.optInt("battery_level_percent")}%"
-                    val temp = if (json.isNull("battery_temperature_celsius")) null else "${json.optDouble("battery_temperature_celsius")}℃"
-                    if (temp != null) "电量 $pct · 温度 $temp" else "电量 $pct"
-                }
-                "web_search" -> "已检索 ${json.optInt("results_count", 1)} 条互联网最新事实"
-                "vibrate_device" -> when (json.optString("status")) {
-                    "success" -> "触觉反馈已触发"
-                    "unavailable" -> "设备无振动马达"
-                    else -> "振动触发失败"
-                }
+                "get_device_status" -> listOfNotNull(
+                    if (json.isNull("battery_level_percent")) null else "电量 ${json.optInt("battery_level_percent")}%",
+                    if (json.isNull("battery_temperature_celsius")) null else "电池 ${json.optDouble("battery_temperature_celsius")}℃"
+                ).joinToString(" · ").ifBlank { "未取得电池数据" }
+                "web_search", "provider_web_search" -> "检索到 ${json.optInt("results_count", 0)} 条摘要"
+                "plan", "personal" -> if (json.has("count")) "找到 ${json.optInt("count")} 条记录" else "清单已更新"
+                "reminder" -> json.optString("message", if (json.has("count")) "共 ${json.optInt("count")} 条提醒" else "提醒已更新")
+                "monitor" -> "可用存储 ${json.optLong("storage_free_bytes") / 1048576} MiB"
+                "time_calc" -> json.optString("local", json.optString("date"))
+                "fs_compare" -> if (json.optBoolean("equal")) "内容一致" else "内容不同"
+                "fs_inspect" -> "${json.optInt("bytes")} 字节 · SHA-256 ${json.optString("sha256").take(8)}…"
+                // 这个工具**从不**返回 temperature / weather 两个键（它只回 weather_status），
+                // 以前带默认值 "22℃"/"晴朗" 就等于替用户编造了一条天气结果 ——
+                // 工具胶囊上写着 22℃·晴朗，人会以为真查到了。
+                "query_time_weather" -> json.optString("current_time", "未取得时间")
+                "vibrate_device" -> "已请求振动"
+                "set_system_power_mode" -> "应用省电偏好已更新"
                 "adjust_matrix_density" -> "点阵网格已更新"
-                ShellPolicy.TOOL_RUN_SHELL ->
-                    "exit " + json.optInt("exit_code", -1) + " · 后端 " + json.optString("backend", "?")
+                "root_diagnose", ShellPolicy.TOOL_RUN_SHELL -> when {
+                    json.has("jobs") -> "后台任务 ${json.optInt("count", 0)} 个"
+                    json.isNull("exit_code") && json.has("job_id") ->
+                        "任务 " + json.optString("state", json.optString("status", "running")) +
+                            json.optString("backend", "").takeIf { it.isNotBlank() }?.let { " · 后端 $it" }.orEmpty()
+                    else -> "exit " + json.optInt("exit_code", -1) + " · 后端 " + json.optString("backend", "?")
+                }
                 ShellPolicy.TOOL_DEFINE_TOOL -> "已注册工具 " + json.optString("name", "")
                 ShellPolicy.TOOL_LIST_TOOLS -> "自写工具 " + json.optInt("count", 0) + " 个"
                 ShellPolicy.TOOL_REMOVE_TOOL -> "已删除 " + json.optString("removed", "")
@@ -1023,9 +2146,14 @@ class AgentDispatcher(
                 else -> json.optString("summary", json.optString("message", "执行成功"))
             }
         } catch (_: Exception) {
-            "执行成功"
+            "无法解析工具回执"
         }
     }
+
+    /** History restores ToolResult.isError from this flag, independently of the provider text. */
+    private fun ToolCall.notExecuted(receipt: String) = ChatMessage(
+        role = AgentRole.TOOL, content = receipt, toolCallId = id, name = name, toolError = true
+    )
 
     /**
      * 取消时给**还没有回执**的工具调用补一条 cancelled。
@@ -1036,20 +2164,36 @@ class AgentDispatcher(
      */
     private fun handleCancelledTools(pendingCalls: List<ToolCall>, turnGeneration: Long = sessionGeneration.get()) {
         mutateTurnHistory(turnGeneration) {
-            val alreadyReplied = conversationHistory
-                .asSequence()
+            val currentAssistant = conversationHistory.indexOfLast { it.role == AgentRole.ASSISTANT && !it.toolCalls.isNullOrEmpty() }
+            val alreadyReplied = conversationHistory.asSequence().drop(currentAssistant + 1)
                 .filter { it.role == AgentRole.TOOL }
                 .mapNotNull { it.toolCallId }
                 .toHashSet()
             for (call in pendingCalls) {
-                if (call.id in alreadyReplied) continue
+                if (!alreadyReplied.add(call.id)) continue
                 val cancelJson = JSONObject().apply {
                     put("status", "cancelled")
                     put("message", "任务已被主人终止")
                 }.toString()
-                conversationHistory.add(
-                    ChatMessage(role = AgentRole.TOOL, content = cancelJson, toolCallId = call.id, name = call.name)
-                )
+                conversationHistory.add(call.notExecuted(cancelJson))
+            }
+        }
+    }
+
+    private fun handleNotRunTools(pendingCalls: List<ToolCall>, turnGeneration: Long = sessionGeneration.get()) {
+        mutateTurnHistory(turnGeneration) {
+            val currentAssistant = conversationHistory.indexOfLast { it.role == AgentRole.ASSISTANT && !it.toolCalls.isNullOrEmpty() }
+            val alreadyReplied = conversationHistory.asSequence().drop(currentAssistant + 1)
+                .filter { it.role == AgentRole.TOOL }
+                .mapNotNull { it.toolCallId }
+                .toHashSet()
+            for (call in pendingCalls) {
+                if (!alreadyReplied.add(call.id)) continue
+                val notRunJson = JSONObject().apply {
+                    put("status", "not_run")
+                    put("message", "因前序工具结果未确认，本批剩余工具未执行")
+                }.toString()
+                conversationHistory.add(call.notExecuted(notRunJson))
             }
         }
     }
@@ -1154,8 +2298,11 @@ class AgentDispatcher(
         // 补缺失回执 + 丢孤儿回执：具体规则见 ConversationWindow（那边有纯逻辑单测）
         withHistoryLock {
             val sanitized = ConversationWindow.sanitizeForRequest(conversationHistory)
-            conversationHistory.clear()
-            conversationHistory.addAll(sanitized)
+            if (sanitized != conversationHistory) {
+                conversationHistory.clear()
+                conversationHistory.addAll(sanitized)
+                historyRevision++
+            }
         }
     }
 
@@ -1165,7 +2312,8 @@ class AgentDispatcher(
         val toolCalls: List<ToolCall>,
         val promptTokens: Int = 0,
         val completionTokens: Int = 0,
-        val finishReason: String? = null
+        val finishReason: String? = null,
+        val syntheticToolIds: Boolean = false,
     )
 
     /**
@@ -1212,6 +2360,7 @@ class AgentDispatcher(
     ): String? = withContext(Dispatchers.IO) {
         if (isCancelled) return@withContext null
         if (preferences.wifiOnlyRequests && !hasWifiNetwork()) return@withContext null
+        val shared = sharedMainModelBudget()
         var conn: HttpURLConnection? = null
         try {
             val effective = resolveEffectiveSettings()
@@ -1230,26 +2379,52 @@ class AgentDispatcher(
                     temperature = 0.0,
                     maxOutputTokens = 200
                 ),
-                forceStream = false
+                forceStream = false,
+                allowParallelToolCalls = parallelToolCallsAllowed(),
             )
+            val payload = mapToJsonObject(spec.body).toString()
+            val remaining = mainModelRemainingMs()
+            val payloadMeta = if (shared != null) streamPayloadMeta(spec.endpoint, payload) else null
+            if (shared != null && payloadMeta != null) {
+                shared.subModelCalls.consume(payloadMeta.fingerprint)
+            }
             conn = NetworkGate.openConnection(URL(spec.endpoint), activeProxyUrl(preferences)).apply {
                 requestMethod = "POST"
                 spec.headers.forEach { (k, v) -> setRequestProperty(k, v) }
                 setRequestProperty("Accept", "application/json")
-                connectTimeout = NARRATION_SOCKET_TIMEOUT_MS
-                readTimeout = NARRATION_SOCKET_TIMEOUT_MS
+                connectTimeout = NARRATION_SOCKET_TIMEOUT_MS.coerceAtMost(remaining)
+                readTimeout = NARRATION_SOCKET_TIMEOUT_MS.coerceAtMost(remaining)
+                if (payloadMeta != null) {
+                    instanceFollowRedirects = false
+                    if (payloadMeta.byteLength <= Int.MAX_VALUE) {
+                        setFixedLengthStreamingMode(payloadMeta.byteLength.toInt())
+                    } else {
+                        setFixedLengthStreamingMode(payloadMeta.byteLength)
+                    }
+                }
                 doOutput = true
             }
             registerConnection(conn)
-            OutputStreamWriter(conn.outputStream, "UTF-8").use {
-                it.write(mapToJsonObject(spec.body).toString())
-            }
+            coroutineContext.ensureActive()
+            if (isCancelled) return@withContext null
+            mainModelRemainingMs()
+            coroutineContext[TaskBudgetElement]?.budget?.dispatches?.mark(ModelDispatchRoute.RISK_NARRATION, false)
+            conn.outputStream.use { writeUtf8Chunked(it, payload) }
             if (conn.responseCode !in 200..299) return@withContext null
-            val payload = conn.inputStream.bufferedReader().use { it.readText() }
-            val events = parseProtocolWholeBodyEvents(payload, effective.protocol)
+            val riskBudget = coroutineContext[TaskBudgetElement]?.takeIf { it.shareMainModelTime }?.budget
+            val bounded = InputStreamReader(conn.inputStream, Charsets.UTF_8).use { reader ->
+                readBoundedText(reader, MAX_RESPONSE_CHARS) {
+                    if (isCancelled) throw CancellationException("cancelled")
+                    riskBudget?.requireMainModelTime()
+                }
+            }
+            if (bounded.truncated) return@withContext null
+            val events = parseProtocolWholeBodyEvents(bounded.text, effective.protocol)
             events.filterIsInstance<StreamDelta.Content>()
                 .joinToString("") { it.text }
                 .takeIf { it.isNotBlank() }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "AI 风险说明请求失败: ${e.javaClass.simpleName}")
             null
@@ -1261,9 +2436,11 @@ class AgentDispatcher(
 
     private suspend fun streamChatCompletions(
         blocks: MutableList<ConversationBlock>,
+        runIdentity: AgentRunIdentity,
         currentStateProvider: () -> AgentExecutionState,
         onStateUpdate: (AgentExecutionState) -> Unit
     ): Result<ModelTurnResult> = withContext(Dispatchers.IO) {
+        val shared = sharedMainModelBudget()
         var conn: HttpURLConnection? = null
         try {
             // 记忆同步先于压缩：remember_fact 落盘后系统头必须在本轮请求里就换上新的
@@ -1272,47 +2449,102 @@ class AgentDispatcher(
             sanitizeConversationHistory()
 
             val effective = resolveEffectiveSettings()
-            val activeTools = toolRegistry.activeDefinitions(
+            val activeTools = toolRegistry.currentModelDefinitions(
                 supportsToolCall = effective.capabilities.supportsToolCall
             )
 
             // 推理努力只在推理模型上发出去，且受 defaultThinkingEnabled 总闸约束；
             // 供应商不认这个字段时置空后重试一次（取值唯一来源见 requestReasoningEffort）
             var reasoningEffortValue: String? = requestReasoningEffort(preferences)
-            val historySnapshot = withHistoryLock { conversationHistory.toList() }
+            val hotMessageLimit = (preferences.maxContextTurns * 2).coerceIn(0, 512)
+            val (historyRevisionSnapshot, historySnapshot) = withHistoryLock {
+                val systemMessageCount = conversationHistory.takeWhile { it.role == AgentRole.SYSTEM }.size
+                FolioEvidenceSelector.requireBoundedHistory(
+                    messageCount = conversationHistory.size,
+                    leadingSystemMessages = systemMessageCount,
+                    hotMessageLimit = hotMessageLimit,
+                )
+                historyRevision to conversationHistory.toList()
+            }
+            val taskText = historySnapshot.lastOrNull { it.role == AgentRole.USER }?.content.orEmpty()
+            val contextProjection = DispatchContextProjection.build(
+                sessionId = runIdentity.requestId,
+                runId = runIdentity.runId,
+                historyRevision = historyRevisionSnapshot,
+                authoritativeHistory = historySnapshot,
+                taskText = taskText,
+                activeTools = activeTools,
+                hotMessageLimit = hotMessageLimit,
+                pageSize = 8,
+            )
+            val selectedEvidence = contextProjection.selectEvidenceHandleIds(taskText)
+            // Resolving older evidence is a bounded local read; it does not dispatch a model turn.
+            val materializedHistory = contextProjection.materializeOutboundHistory(selectedEvidence)
+            val hasOmittedEvidence = contextProjection.contextView.evidenceHandles.any { it.id !in selectedEvidence }
+            val outboundHistory = if (!hasOmittedEvidence) {
+                materializedHistory
+            } else {
+                val gapNote = if (selectedEvidence.isEmpty()) {
+                    "[Context view note / 上下文视图说明：本轮仅包含当前热窗口，旧历史未检索进入本次请求；中间省略的历史不表示没有发生。UNKNOWN、NOT_RUN、待确认回执不得视为成功。]"
+                } else {
+                    "[Context view note / 上下文视图说明：本轮包含当前热窗口及部分检索出的旧证据；中间省略的历史不表示没有发生。UNKNOWN、NOT_RUN、待确认回执不得视为成功。]"
+                }
+                val systemIndex = materializedHistory.indexOfFirst { it.role == AgentRole.SYSTEM }
+                if (systemIndex >= 0) {
+                    materializedHistory.toMutableList().apply {
+                        val system = this[systemIndex]
+                        this[systemIndex] = system.copy(
+                            content = listOfNotNull(system.content?.takeIf(String::isNotBlank), gapNote)
+                                .joinToString("\n\n")
+                        )
+                    }
+                } else {
+                    listOf(ChatMessage(AgentRole.SYSTEM, gapNote)) + materializedHistory
+                }
+            }
+            val selectedTools = contextProjection.outboundToolDefinitions
             val apiKeys = candidateApiKeys(preferences)
             var apiKeyIndex = 0
             val proxyUrl = activeProxyUrl(preferences)
+            val allowParallelToolCalls = parallelToolCallsAllowed()
 
             fun currentApiKey(): String = apiKeys.getOrNull(apiKeyIndex) ?: preferences.apiKey.trim()
 
-            fun buildSpec(): ProtocolRequestSpec = buildProtocolRequestSpec(
+            fun buildSpec(includeBody: Boolean): ProtocolRequestSpec = buildProtocolRequestSpec(
                 preferences = preferences,
-                history = historySnapshot,
-                toolDefinitions = activeTools,
+                history = outboundHistory,
+                toolDefinitions = selectedTools,
                 reasoningEffort = reasoningEffortValue,
                 supportsToolCall = effective.capabilities.supportsToolCall,
                 protocol = effective.protocol,
                 imageDetail = preferences.imageDetail,
                 effectiveSettings = effective,
-                apiKeyOverride = currentApiKey()
+                apiKeyOverride = currentApiKey(),
+                preprojectedContext = true,
+                allowParallelToolCalls = allowParallelToolCalls,
+                includeBody = includeBody,
             )
 
-            fun buildRequestBody(): JSONObject = if (effective.protocol == ApiProtocol.OPENAI_CHAT) {
-                buildMainRequestBody(
-                    preferences = preferences,
-                    history = historySnapshot,
-                    toolDefinitions = activeTools,
-                    reasoningEffort = reasoningEffortValue,
-                    supportsToolCall = effective.capabilities.supportsToolCall,
-                    effectiveSettings = effective
-                )
-            } else {
-                mapToJsonObject(buildSpec().body)
-            }
+            fun buildRequestSpecAndPayload(): Pair<ProtocolRequestSpec, String> =
+                if (effective.protocol == ApiProtocol.OPENAI_CHAT) {
+                    val spec = buildSpec(includeBody = false)
+                    val payload = buildMainRequestBody(
+                        preferences = preferences,
+                        history = outboundHistory,
+                        toolDefinitions = selectedTools,
+                        reasoningEffort = reasoningEffortValue,
+                        supportsToolCall = effective.capabilities.supportsToolCall,
+                        effectiveSettings = effective,
+                        preprojectedContext = true,
+                        allowParallelToolCalls = allowParallelToolCalls,
+                    ).toString()
+                    spec to payload
+                } else {
+                    val spec = buildSpec(includeBody = true)
+                    spec to mapToJsonObject(spec.body).toString()
+                }
 
-            fun openConnection(): HttpURLConnection {
-                val spec = buildSpec()
+            fun openConnection(spec: ProtocolRequestSpec, remaining: Int, bodyLength: Long?): HttpURLConnection {
                 return NetworkGate.openConnection(URL(spec.endpoint), proxyUrl).apply {
                     requestMethod = "POST"
                     spec.headers.forEach { (k, v) -> setRequestProperty(k, v) }
@@ -1323,9 +2555,17 @@ class AgentDispatcher(
                         setRequestProperty("Accept-Encoding", "identity")
                         setRequestProperty("Cache-Control", "no-cache, no-transform")
                     }
-                    connectTimeout = 15000
+                    connectTimeout = 15000.coerceAtMost(remaining)
+                    if (bodyLength != null) {
+                        instanceFollowRedirects = false
+                        if (bodyLength <= Int.MAX_VALUE) {
+                            setFixedLengthStreamingMode(bodyLength.toInt())
+                        } else {
+                            setFixedLengthStreamingMode(bodyLength)
+                        }
+                    }
                     // 读超时跟着设置走：表上网络抖动比手机大，默认给到 40s
-                    readTimeout = preferences.requestTimeoutSeconds * 1000
+                    readTimeout = (preferences.requestTimeoutSeconds * 1000).coerceAtMost(remaining)
                     doOutput = true
                 }
             }
@@ -1342,6 +2582,7 @@ class AgentDispatcher(
             // 思考耗时的起点 = 请求真正发出去的那一刻。以它为准，响应多久才回来都记作思考时间，
             // 非流式回显因此也不会退化成 0s（旧代码把起点记在了响应到达之后）。
             var requestStartedAtMs = 0L
+            var dispatchedAttempts = 0
             while (true) {
                 // 重试前先认取消：取消是靠 disconnect 打断阻塞读的，那条 IOException 会被
                 // 下面的 catch 当成"可重试网络错误"，于是用户点了停止仍会再发 1~3 次真实请求
@@ -1349,17 +2590,27 @@ class AgentDispatcher(
                 if (isCancelled) return@withContext Result.failure(CancellationException("cancelled"))
                 conn?.disconnect()
                 requestStartedAtMs = System.currentTimeMillis()
-                val activeConn = openConnection()
+                coroutineContext.ensureActive()
+                val (spec, payload) = buildRequestSpecAndPayload()
+                val remaining = mainModelRemainingMs()
+                val payloadMeta = if (shared != null) streamPayloadMeta(spec.endpoint, payload) else null
+                if (shared != null && payloadMeta != null) {
+                    shared.subModelCalls.consume(payloadMeta.fingerprint)
+                }
+                val activeConn = openConnection(spec, remaining, payloadMeta?.byteLength)
                 conn = activeConn
                 // 取消要能打断阻塞读：把在途连接挂到可被 cancelCurrentExecution() 找到的地方
                 activeConnection = activeConn
+                if (isCancelled) return@withContext Result.failure(CancellationException("cancelled"))
                 val responseCode = try {
-                    OutputStreamWriter(activeConn.outputStream, "UTF-8")
-                        .use { it.write(buildRequestBody().toString()) }
+                    coroutineContext[TaskBudgetElement]?.budget?.dispatches?.mark(ModelDispatchRoute.MAIN,
+                        dispatchedAttempts++ > 0)
+                    activeConn.outputStream.use { writeUtf8Chunked(it, payload) }
                     activeConn.responseCode
                 } catch (e: IOException) {
                     // 取消引起的 disconnect 不是网络故障，既不重试也不算失败
                     if (isCancelled) return@withContext Result.failure(CancellationException("cancelled"))
+                    mainModelRemainingMs()
                     if (retriesLeft > 0) {
                         val attempt = preferences.requestRetries - retriesLeft
                         retriesLeft--
@@ -1374,12 +2625,12 @@ class AgentDispatcher(
                         if (backoff > 0L) delay(backoff)
                         continue
                     }
-                    DiagnosticLogBuffer.record("E", TAG, "请求失败: ${e.javaClass.simpleName}: ${e.message}")
-                    return@withContext Result.failure(e)
+                    DiagnosticLogBuffer.record("E", TAG, "请求失败: " + e.javaClass.simpleName)
+                    return@withContext Result.failure(if (shared == null) e else IOException("模型请求失败"))
                 }
                 if (responseCode in 200..299) break
 
-                val errorBody = activeConn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                val errorBody = readBoundedErrorStream(activeConn.errorStream)
                 if (responseCode in setOf(401, 403, 429) && apiKeyIndex + 1 < apiKeys.size && retriesLeft > 0) {
                     apiKeyIndex++
                     retriesLeft--
@@ -1408,8 +2659,8 @@ class AgentDispatcher(
                     if (backoff > 0L) delay(backoff)
                     continue
                 }
-                DiagnosticLogBuffer.record("E", TAG, "HTTP $responseCode: ${errorBody.take(120)}")
-                return@withContext Result.failure(Exception("HTTP $responseCode: $errorBody"))
+                DiagnosticLogBuffer.record("E", TAG, "HTTP $responseCode")
+                return@withContext Result.failure(Exception(if (shared == null) "HTTP $responseCode: $errorBody" else "HTTP $responseCode"))
             }
 
             val accumulator = StreamAccumulator()
@@ -1417,6 +2668,10 @@ class AgentDispatcher(
             // 思考胶囊的时间线：每个 reasoning 增量各自提交一次状态，起点固定在请求发出时刻
             val thoughtTimeline = ThoughtTimeline(requestStartedAtMs)
             val showReasoning = preferences.showThoughtChain
+            val thoughtFrames = StreamFrameGate(preferences.streamEmitIntervalMs.toLong(), preferences.streamEmitChars)
+            val textFrames = StreamFrameGate(preferences.streamEmitIntervalMs.toLong(), preferences.streamEmitChars)
+            var lastPublishedReasoningLength = -1
+            var lastPublishedContentLength = -1
 
             // 首个真实正文和胶囊终态须在同一份快照，后续正文不再启动思考计时。
             fun finishThought(): Boolean {
@@ -1426,13 +2681,18 @@ class AgentDispatcher(
             }
 
             /**
-             * 思考胶囊：第一次拿到思考增量时建块，之后**每个增量都改写同一粒胶囊并提交一次状态**。
-             * 提交粒度就是流式粒度：日志里能看到每块增量各自的"距请求"时刻。
+             * 思考胶囊：首帧立即建块；中间帧在构造字符串前合并，
+             * 工具或正文边界和结束时仍使用完整累加结果。
              */
-            fun publishReasoning() {
-                if (!showReasoning) return
+            fun publishReasoning(force: Boolean = false) {
+                val reasoningLength = accumulator.reasoningLength
+                if (thoughtTimeline.id != null && reasoningLength == lastPublishedReasoningLength) return
+                if (!showReasoning || !thoughtFrames.allow(
+                        reasoningLength, android.os.SystemClock.elapsedRealtime(), structural = force
+                    )) return
                 val reasoning = accumulator.reasoning
                 if (!thoughtTimeline.onReasoning(blocks, reasoning)) return
+                lastPublishedReasoningLength = reasoningLength
                 Log.d(
                     TAG,
                     "思考增量 #${thoughtTimeline.incrementCount} +" +
@@ -1447,7 +2707,13 @@ class AgentDispatcher(
             }
 
             /** 正文块：与思考胶囊同一套增量上屏节奏。 */
-            fun publishContent() {
+            fun publishContent(force: Boolean = false) {
+                val contentLength = accumulator.contentLength
+                if (textBlockId != null && contentLength == lastPublishedContentLength && !currentStateProvider().isThinking) {
+                    return
+                }
+                if (!textFrames.allow(contentLength, android.os.SystemClock.elapsedRealtime(),
+                        structural = force || textBlockId == null)) return
                 val content = accumulator.content
                 if (textBlockId == null && content.isBlank()) return
                 finishThought()
@@ -1470,6 +2736,7 @@ class AgentDispatcher(
                         )
                     }
                 }
+                lastPublishedContentLength = contentLength
                 onStateUpdate(
                     currentStateProvider().copy(
                         isThinking = false,
@@ -1493,7 +2760,11 @@ class AgentDispatcher(
                     }
                 }
                 if (changed) {
-                    onStateUpdate(currentStateProvider().copy(isThinking = false, conversationBlocks = blocks.toList()))
+                    lastPublishedContentLength = accumulator.contentLength
+                    onStateUpdate(currentStateProvider().copy(isThinking = false,
+                        finalResponse = accumulator.content,
+                        thoughtChain = if (showReasoning) accumulator.reasoning else "",
+                        conversationBlocks = blocks.toList()))
                 }
             }
 
@@ -1513,13 +2784,17 @@ class AgentDispatcher(
                             processed.addAll(thinkExtractor.flush())
                             processed.add(event)
                         }
+                        is StreamDelta.Error -> {
+                            if (event.terminal) processed.addAll(thinkExtractor.flush())
+                            processed.add(event)
+                        }
                         else -> processed.add(event)
                     }
                 }
                 if (processed.isNotEmpty()) {
                     processed.forEach { event ->
                         // 同一条 data 行可同时包含摘要、正文和结束标记，按原顺序推进。
-                        accumulator.applyAll(listOf(event))
+                        accumulator.applyDelta(event)
                         when (event) {
                             is StreamDelta.Reasoning -> publishReasoning()
                             is StreamDelta.Content -> publishContent()
@@ -1527,6 +2802,7 @@ class AgentDispatcher(
                                 onStateUpdate(currentStateProvider().copy(isThinking = false, conversationBlocks = blocks.toList()))
                             }
                             is StreamDelta.Finish -> finalizeStreamingVisuals()
+                            is StreamDelta.Error -> if (event.terminal) finalizeStreamingVisuals()
                             StreamDelta.Done, is StreamDelta.Usage -> Unit
                         }
                     }
@@ -1543,23 +2819,48 @@ class AgentDispatcher(
                 }
             }
 
+            val streamTimeBudget = coroutineContext[TaskBudgetElement]?.takeIf { it.shareMainModelTime }?.budget
             if (preferences.streamMode) {
-                // 真正的 SSE 实时流式读取 (零 delay 字节到达即刻上屏)
-                val reader = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8"))
+                // 真正的 SSE 实时流式读取：按字符封顶（单行与累计均受 MAX_RESPONSE_CHARS 约束），
+                // 并在每个数据块/心跳帧上持续检查绝对主模型 deadline。
+                val lineReader = BoundedLineReader(
+                    reader = InputStreamReader(conn.inputStream, Charsets.UTF_8),
+                    maxLineChars = MAX_RESPONSE_CHARS,
+                    maxTotalChars = MAX_RESPONSE_CHARS,
+                    onProgress = {
+                        if (isCancelled) throw CancellationException("cancelled")
+                        streamTimeBudget?.requireMainModelTime()
+                    },
+                )
                 val ndjson = conn.contentType?.substringBefore(';')?.trim()?.lowercase() in
                     setOf("application/x-ndjson", "application/ndjson", "application/jsonl")
-                var line: String?
-                // 顺手留一份原始文本：网关忽略 Accept 直接回整段 JSON 时，靠它兜底
+                // 顺手留一份有界原始文本：网关忽略 Accept 直接回整段 JSON 时，靠它兜底
                 val rawForFallback = java.lang.StringBuilder()
+                var streamTooLarge = false
                 try {
-                    while (reader.readLine().also { line = it } != null) {
+                    while (true) {
+                        coroutineContext.ensureActive()
                         if (isCancelled) break
-                        val rawLine = line ?: continue
+                        mainModelRemainingMs()
+                        // Flush a coalesced tail before blocking for the next network chunk.
+                        if (!lineReader.hasBufferedOrReady()) {
+                            if (textBlockId != null && textFrames.hasPending(accumulator.contentLength)) publishContent(true)
+                            else if (currentStateProvider().isThinking && thoughtFrames.hasPending(accumulator.reasoningLength)) publishReasoning(true)
+                        }
+                        val nextLine = lineReader.readLine()
+                        if (isCancelled) break
+                        mainModelRemainingMs()
+                        val rawLine = when (nextLine) {
+                            BoundedLine.Eof -> break
+                            is BoundedLine.TooLarge -> {
+                                streamTooLarge = true
+                                break
+                            }
+                            is BoundedLine.Line -> nextLine.text
+                        }
                         val currentLine = rawLine.trim()
                         if (currentLine.isEmpty()) continue
-                        if (rawForFallback.length < FALLBACK_RAW_LIMIT) {
-                            rawForFallback.append(rawLine).append('\n')
-                        }
+                        appendFallbackLine(rawForFallback, rawLine, FALLBACK_RAW_LIMIT)
                         // 兼容网关逐行裸发增量 JSON。逐行交给同一套解析器，避免一直等到 EOF。
                         val eventLine = if (ndjson && currentLine.startsWith("{")) "data: $currentLine" else currentLine
                         val parsedEvents = if (effective.protocol == ApiProtocol.ANTHROPIC_MESSAGES) {
@@ -1572,11 +2873,17 @@ class AgentDispatcher(
                     }
                 } catch (e: Exception) {
                     finalizeStreamingVisuals()
-                    // 取消时是**我们主动 disconnect** 打断 readLine 的：这不是网络故障，
+                    // 取消时是**我们主动 disconnect** 打断阻塞读的：这不是网络故障，
                     // 当成正常收尾（继续走下面的翻牌），否则用户点了取消却看到"网络通信异常"
                     if (!isCancelled || e !is IOException) throw e
                 } finally {
-                    runCatching { reader.close() }
+                    runCatching { lineReader.close() }
+                }
+                if (streamTooLarge) {
+                    finalizeStreamingVisuals()
+                    return@withContext Result.failure(
+                        IOException("流式响应体超过 " + (MAX_RESPONSE_CHARS / 1024) + "K 字符，已中止解析")
+                    )
                 }
                 if (!isCancelled) {
                     flushThinkTail()
@@ -1584,7 +2891,7 @@ class AgentDispatcher(
                 // 兜底：服务端回了 200 但根本没走 SSE（整段 JSON），此时所有行都不以 data: 开头，
                 // 累加器一个字都没收到 —— 不兜的话界面表现是"模型回了空消息"，而且没有任何错误提示。
                 if (!isCancelled && accumulator.content.isEmpty() && accumulator.reasoning.isEmpty() &&
-                    accumulator.toolCalls().isEmpty()
+                    accumulator.toolCalls().isEmpty() && accumulator.error == null && accumulator.finishReason == null
                 ) {
                     val fallbackEvents = parseProtocolWholeBodyEvents(rawForFallback.toString(), effective.protocol)
                     if (fallbackEvents.isNotEmpty()) {
@@ -1593,38 +2900,28 @@ class AgentDispatcher(
                     }
                 }
             } else {
-                // 非流式分支以前把整段响应无上限读进 StringBuilder，随后 JSONObject 再复制一份 ——
-                // 网关回一个大响应（或恶意端点）在手表数百 MB 堆上直接 OOM。
-                // 这里按字符封顶；超出就中止并如实报错，不要把半截 JSON 丢给解析器。
-                val reader = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8"))
-                val sb = java.lang.StringBuilder()
-                var l: String?
-                var tooLarge = false
-                try {
-                    while (reader.readLine().also { l = it } != null) {
-                        if (isCancelled) break
-                        val current = l ?: continue
-                        if (sb.length + current.length > MAX_RESPONSE_CHARS) {
-                            tooLarge = true
-                            break
+                // 非流式分支按字符封顶；超出就中止并如实报错，不在检查前调用无上限 readLine/readText。
+                val bounded = try {
+                    InputStreamReader(conn.inputStream, Charsets.UTF_8).use { reader ->
+                        readBoundedText(reader, MAX_RESPONSE_CHARS) {
+                            if (isCancelled) throw CancellationException("cancelled")
+                            streamTimeBudget?.requireMainModelTime()
                         }
-                        sb.append(current)
                     }
                 } catch (e: IOException) {
                     if (!isCancelled) throw e
-                } finally {
-                    runCatching { reader.close() }
+                    null
                 }
-                if (isCancelled) {
+                if (isCancelled || bounded == null) {
                     return@withContext Result.failure(CancellationException("cancelled"))
                 }
-                if (tooLarge) {
+                if (bounded.truncated) {
                     return@withContext Result.failure(
                         IOException("响应体超过 " + (MAX_RESPONSE_CHARS / 1024) + "K 字符，已中止解析")
                     )
                 }
 
-                val rootJson by lazy { JSONObject(sb.toString()) }
+                val rootJson by lazy { JSONObject(bounded.text) }
                 when (effective.protocol) {
                     ApiProtocol.ANTHROPIC_MESSAGES -> {
                         val events = parseAnthropicWholeBody(rootJson)
@@ -1635,7 +2932,7 @@ class AgentDispatcher(
                     }
                     ApiProtocol.GEMINI_NATIVE -> {
                         val events = ModelStreamParser.geminiEvents(
-                            com.example.myapplication.agent.remote.ConsoleJson.parseObject(sb.toString()).orEmpty()
+                            com.example.myapplication.agent.remote.ConsoleJson.parseObject(bounded.text).orEmpty()
                         )
                         if (events.isNotEmpty()) {
                             dispatchAccumulatedEvents(events)
@@ -1650,25 +2947,30 @@ class AgentDispatcher(
                         }
                     }
                     ApiProtocol.OPENAI_CHAT, ApiProtocol.AZURE_OPENAI -> {
-                        val firstChoice = rootJson.optJSONArray("choices")?.optJSONObject(0)
-                        val message = firstChoice?.optJSONObject("message")
-                        if (message != null) {
-                            val events = ModelStreamParser.messageEvents(message)
-                            dispatchAccumulatedEvents(events)
-                            flushThinkTail()
-                            val finishReason = firstChoice.optString("finish_reason").takeIf { it.isNotBlank() }
-                            if (finishReason != null) accumulator.applyAll(listOf(StreamDelta.Finish(finishReason)))
-                            val usageObj = rootJson.optJSONObject("usage")
-                            if (usageObj != null) {
-                                accumulator.applyAll(
-                                    listOf(
-                                        StreamDelta.Usage(
-                                            promptTokens = usageObj.optInt("prompt_tokens", 0),
-                                            completionTokens = usageObj.optInt("completion_tokens", 0),
-                                            totalTokens = usageObj.optInt("total_tokens", 0)
+                        val errObj = rootJson.optJSONObject("error")
+                        if (errObj != null) {
+                            dispatchAccumulatedEvents(ModelStreamParser.parseErrorObjectDeltas(errObj))
+                        } else {
+                            val firstChoice = rootJson.optJSONArray("choices")?.optJSONObject(0)
+                            val message = firstChoice?.optJSONObject("message")
+                            if (message != null) {
+                                val events = ModelStreamParser.messageEvents(message)
+                                dispatchAccumulatedEvents(events)
+                                flushThinkTail()
+                                val finishReason = firstChoice.optString("finish_reason").takeIf { it.isNotBlank() }
+                                if (finishReason != null) accumulator.applyAll(listOf(StreamDelta.Finish(finishReason)))
+                                val usageObj = rootJson.optJSONObject("usage")
+                                if (usageObj != null) {
+                                    accumulator.applyAll(
+                                        listOf(
+                                            StreamDelta.Usage(
+                                                promptTokens = usageObj.optInt("prompt_tokens", 0),
+                                                completionTokens = usageObj.optInt("completion_tokens", 0),
+                                                totalTokens = usageObj.optInt("total_tokens", 0)
+                                            )
                                         )
                                     )
-                                )
+                                }
                             }
                         }
                     }
@@ -1691,6 +2993,10 @@ class AgentDispatcher(
 
             finalizeStreamingVisuals()
 
+            terminalModelFailure(accumulator)?.let { failure ->
+                return@withContext Result.failure(IllegalStateException(failure))
+            }
+
             val finalToolCalls = accumulator.toolCalls()
 
             Result.success(ModelTurnResult(
@@ -1699,10 +3005,13 @@ class AgentDispatcher(
                 toolCalls = finalToolCalls,
                 promptTokens = accumulator.usage?.promptTokens ?: 0,
                 completionTokens = accumulator.usage?.completionTokens ?: 0,
-                finishReason = accumulator.finishReason
+                finishReason = accumulator.finishReason,
+                syntheticToolIds = effective.protocol == ApiProtocol.GEMINI_NATIVE,
             ))
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(if (shared == null || e is ModelCallRejected || e is CancellationException ||
+                e is FolioEvidenceScanLimitException) e
+                else IOException("模型请求失败"))
         } finally {
             conn?.disconnect()
             // 在途连接只在这一轮内有效：不清掉的话下一次取消会去断开一条已经关掉的连接
@@ -1718,8 +3027,29 @@ class AgentDispatcher(
      * 唯一省略的是主循环里的 AI 风险说明（applyNarration，一次外呼）：少了它只会让审批更保守，
      * 不会出现"主循环要批、子代理却静默执行"的情况。
      */
-    private suspend fun executeSubAgentTool(call: ToolCall): ToolResult {
-        val risk = guardrail.assessTool(call.name, call.arguments, preferences.securityMode)
+    private suspend fun executeSubAgentTool(
+        call: ToolCall,
+        taskBudget: TaskBudget,
+        runIdentity: AgentRunIdentity,
+        turnOrdinal: Int,
+        callOrdinal: Int,
+        harnessRecorder: HarnessToolRecorder? = null,
+        delegationIdentity: DelegationIdentity? = null,
+    ): ToolResult {
+        val invocationId = durableInvocationId(runIdentity, turnOrdinal, callOrdinal, call)
+        fun recordToolHarness(
+            kind: HarnessEventKind,
+            toolName: String,
+            outcome: HarnessToolOutcome?,
+            id: String,
+        ) {
+            harnessRecorder?.record(kind, toolName, outcome, id, delegationIdentity)
+        }
+        fun recordTerminal(outcome: HarnessToolOutcome) {
+            recordToolHarness(HarnessEventKind.TOOL_RESULT_RECORDED, call.name, outcome, invocationId)
+        }
+        recordToolHarness(HarnessEventKind.TOOL_REQUESTED, call.name, null, invocationId)
+        val risk = guardrail.assessTool(toolRegistry.policyName(call), call.arguments, preferences.securityMode)
         val forcedApproval = toolRegistry.requiresApprovalAlways(call.name)
         val shellCommand = toolRegistry.shellCommandOf(call)
         val rememberedFact = toolRegistry.memoryFactOf(call)
@@ -1731,7 +3061,10 @@ class AgentDispatcher(
 
         // 致命黑名单硬拦截：与主循环同一条判定，特权工具的原文仍然走审批页
         if (!forcedApproval && risk.isHardBlocked) {
-            return rejectedToolResult(call, "致命指令已被安全护栏拦截：" + risk.riskSummary)
+            toolRegistry.recordDenial(call)
+            return rejectedToolResult(call, "致命指令已被安全护栏拦截：" + risk.riskSummary).also {
+                recordTerminal(HarnessToolOutcome.DECLINED)
+            }
         }
 
         // 沙箱等级先于审批：与主循环同一处判定（等级不允许 → 直接挡下，不进审批页）。
@@ -1740,36 +3073,196 @@ class AgentDispatcher(
             SandboxGate.blockMessage(preferences.sandboxLevel, ShellPolicy.dangerOf(command))
         }
         if (sandboxBlock != null) {
-            return rejectedToolResult(call, sandboxBlock)
+            toolRegistry.recordDenial(call)
+            return rejectedToolResult(call, sandboxBlock).also { recordTerminal(HarnessToolOutcome.DECLINED) }
         }
 
-        val toolRule = toolRegistry.resolveToolApproval(call.name)
+        val preparedPolicy = toolRegistry.preparedToolPolicy(call)
+        val toolRule = ToolPermissionRule.valueOf(preparedPolicy.rule)
         if (toolRule == ToolPermissionRule.DENY) {
-            return rejectedToolResult(call, "工具 [${call.name}] 已被权限规则拒绝")
+            toolRegistry.recordDenial(call)
+            return rejectedToolResult(call, "工具 [${call.name}] 已被权限规则拒绝").also {
+                recordTerminal(HarnessToolOutcome.DECLINED)
+            }
         }
 
         val gate = when {
             allowRuleBeatsApproval(toolRule, forcedApproval) -> ApprovalGate.Decision.AUTO_ALLOW
+            toolRule == ToolPermissionRule.ASK && shellCommand == null -> ApprovalGate.Decision.REQUIRE_APPROVAL
             shellCommand != null -> ShellPolicy.gate(
                 ShellPolicy.dangerOf(shellCommand),
-                ShellPolicy.isRemembered(shellCommand, preferences.rememberedShellCommandList())
+                call.name != "root_diagnose" && ShellPolicy.isRemembered(shellCommand, preferences.rememberedShellCommandList())
             )
             forcedApproval -> ApprovalGate.Decision.REQUIRE_APPROVAL
             else -> ApprovalGate.decide(risk, preferences.securityMode, preferences.toolApprovalPolicy)
         }
 
+        var durablePermit: PreparedToolInvocationPermit? = null
         if (gate == ApprovalGate.Decision.REQUIRE_APPROVAL) {
             val evaluatedRisk = if (forcedApproval) forcedApprovalRisk(call.name) else risk
-            // 同主循环：回调缺失 = 没人能批准 = 拒绝，不能默认放行
-            val allowed = onRequireConfirmation?.invoke(call.name, actionDesc, evaluatedRisk) ?: false
+            when (val preparation = toolRegistry.prepareToolInvocation(
+                call, preparedPolicy, runIdentity, invocationId, approvalRef = invocationId,
+            )) {
+                is ToolInvocationPreparation.Ready -> durablePermit = preparation.permit
+                // An existing durable intent without a terminal receipt is an unresolved
+                // side-effect boundary. It must stay UNKNOWN so the parent loop enters
+                // recovery; reporting a clean NOT_RUN would hide a possibly executed tool.
+                ToolInvocationPreparation.Unresolved -> return unknownToolResult(
+                    call,
+                    "子代理调用已有未决执行意图，需恢复核对后才能继续。",
+                ).also { recordTerminal(HarnessToolOutcome.UNKNOWN) }
+                else -> return rejectedToolResult(call, "工具执行账本不可用，子代理调用未执行").also {
+                    recordTerminal(HarnessToolOutcome.NOT_RUN)
+                }
+            }
+            // 同主循环：回调缺失 = 没人能批准 = 拒绝，不能默认放行。
+            // The callback can suspend across a UI lifecycle change.  Close the
+            // durable intent before cancellation escapes; otherwise recovery
+            // sees an in-flight invocation that the child loop will never run.
+            val allowed = try {
+                onRequireConfirmation?.invoke(call.name, actionDesc,
+                    approvalDetails(call, evaluatedRisk)) ?: false
+            } catch (cancelled: CancellationException) {
+                // Cancellation may already mark this coroutine inactive before the
+                // completion helper reaches its own journal write context. Keep the
+                // pre-dispatch closure explicitly non-cancellable so the durable
+                // intent cannot remain as an orphan INTENT row.
+                delegationIdentity?.parentInvocationId?.let(preDispatchCancelledDelegations::add)
+                val durableClosed = durablePermit?.let {
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        toolRegistry.completePreparedToolInvocation(
+                            it,
+                            ToolInvocationOutcome.NOT_RUN,
+                            "subagent-approval-cancelled",
+                        )
+                    }
+                } ?: true
+                if (!durableClosed) {
+                    Log.e(TAG, "子代理审批取消回执未持久化：tool=${call.name}")
+                    recordTerminal(HarnessToolOutcome.UNKNOWN)
+                    throw cancelled
+                }
+                recordTerminal(HarnessToolOutcome.NOT_RUN)
+                throw cancelled
+            }
             if (!allowed) {
+                val durableClosed = durablePermit?.let {
+                    toolRegistry.completePreparedToolInvocation(
+                        it,
+                        ToolInvocationOutcome.DECLINED,
+                        "user-declined",
+                    )
+                } ?: true
+                if (!durableClosed) {
+                    // A failed terminal write is UNKNOWN, never a confirmed
+                    // denial.  The parent loop must surface recovery instead of
+                    // letting the child report a clean DECLINED result.
+                    Log.e(TAG, "子代理拒绝回执未持久化：tool=${call.name}")
+                    return unknownToolResult(call, "拒绝结果未能持久化，需恢复核对。").also {
+                        recordTerminal(HarnessToolOutcome.UNKNOWN)
+                    }
+                }
+                toolRegistry.recordDenial(call)
                 Log.i(TAG, "子代理工具被拒绝：tool=" + call.name)
-                return rejectedToolResult(call, "主人已在手腕端拒绝执行此操作")
+                return rejectedToolResult(call, "主人已在手腕端拒绝执行此操作").also {
+                    recordTerminal(HarnessToolOutcome.DECLINED)
+                }
             }
         }
 
-        return toolRegistry.executeTool(call)
+        // 审批可能耗尽剩余时间。实际执行前再次核对，避免过期同意触发副作用。
+        try {
+            coroutineContext.ensureActive()
+            if (isCancelled) throw CancellationException("cancelled")
+            taskBudget.requireModelTime()
+        } catch (cancelled: CancellationException) {
+            delegationIdentity?.parentInvocationId?.let(preDispatchCancelledDelegations::add)
+            val durableClosed = durablePermit?.let {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    toolRegistry.completePreparedToolInvocation(
+                        it,
+                        ToolInvocationOutcome.NOT_RUN,
+                        "subagent-cancelled-before-dispatch",
+                    )
+                }
+            } ?: true
+            if (!durableClosed) {
+                Log.e(TAG, "子代理取消前回执未持久化：tool=${call.name}")
+                recordTerminal(HarnessToolOutcome.UNKNOWN)
+                throw cancelled
+            }
+            recordTerminal(HarnessToolOutcome.NOT_RUN)
+            throw cancelled
+        } catch (expired: ModelCallRejected) {
+            val durableClosed = durablePermit?.let {
+                toolRegistry.completePreparedToolInvocation(
+                    it,
+                    ToolInvocationOutcome.NOT_RUN,
+                    "subagent-model-time-exhausted",
+                )
+            } ?: true
+            if (!durableClosed) {
+                Log.e(TAG, "子代理超时回执未持久化：tool=${call.name}")
+            }
+            recordTerminal(if (durableClosed) HarnessToolOutcome.NOT_RUN else HarnessToolOutcome.UNKNOWN)
+            toolRegistry.recordDenial(call)
+            throw expired
+        }
+        return try {
+            withContext(ToolInvocationContextElement(invocationId)) {
+                (durablePermit?.let { toolRegistry.executePreparedTool(call, preparedPolicy, it) }
+                    ?: toolRegistry.executePreparedTool(
+                        call, preparedPolicy, runIdentity, invocationId, approvalRef = invocationId,
+                    ))
+            }.also { result ->
+                    val status = runCatching { JSONObject(result.output).optString("status") }.getOrNull()
+                    recordTerminal(
+                        when {
+                            status == "unknown" -> HarnessToolOutcome.UNKNOWN
+                            result.isError || status == "failed" || status == "error" -> HarnessToolOutcome.FAILED
+                            status == "rejected" -> HarnessToolOutcome.DECLINED
+                            else -> HarnessToolOutcome.REPORTED_OK
+                        }
+                    )
+                }
+        } catch (cancelled: CancellationException) {
+            // ToolRegistry records its durable invocation receipt before rethrowing
+            // cancellation.  Keep the Harness sidecar in the same terminal state;
+            // otherwise a TOOL_REQUESTED row would remain without a child terminal
+            // event and recovery could not distinguish an interrupted call from an
+            // in-flight one.  UNKNOWN is deliberate: cancellation may have crossed
+            // the effect admission boundary, so NOT_RUN would be unsafe.
+            recordTerminal(HarnessToolOutcome.UNKNOWN)
+            throw cancelled
+        }
     }
+
+    private fun toolBudgetRefusalJson(message: String): String {
+        val detail = runCatching {
+            JSONObject().apply {
+                put("status", "error")
+                put("error_type", StepBudgetGate.ERROR_TOOL_BUDGET_EXCEEDED)
+                put("message", message)
+            }.toString()
+        }.getOrNull()
+        return detail?.takeIf { it.isNotBlank() }
+            ?: (StepBudgetGate.ERROR_TOOL_BUDGET_EXCEEDED + ": " + message)
+    }
+
+    /** Stable, privacy-minimal identity for one logical tool call in a run. */
+    private fun durableInvocationId(
+        runIdentity: AgentRunIdentity,
+        turnOrdinal: Int,
+        callOrdinal: Int,
+        call: ToolCall,
+    ): String = DurableInvocationIdentity.create(
+        runId = runIdentity.runId,
+        turnOrdinal = turnOrdinal,
+        callOrdinal = callOrdinal,
+        providerCallId = call.id.takeIf { PROVIDER_CALL_ID.matches(it) },
+        toolName = call.name,
+        argumentDigest = AuditLogStore.digestArguments(call.arguments),
+    )
 
     /** 子代理工具被拦下时回给它的结构化回执：让子代理知道这条路走不通，而不是当成功继续编。 */
     private fun rejectedToolResult(call: ToolCall, message: String): ToolResult = ToolResult(
@@ -1782,14 +3275,30 @@ class AgentDispatcher(
         isError = true
     )
 
+    /** Durable terminal write failed: never let the child turn this into a clean denial. */
+    private fun unknownToolResult(call: ToolCall, message: String): ToolResult = ToolResult(
+        toolCallId = call.id,
+        toolName = call.name,
+        output = JSONObject().apply {
+            put("status", "unknown")
+            put("error_type", "tool_result_unknown")
+            put("message", message)
+            put("verified", false)
+        }.toString(),
+        isError = true
+    )
+
     /**
      * 子代理的模型请求：非流式、单次往返，用子代理自己的 history 与工具集组装请求。
      * 全程不碰 conversationHistory，主时间线状态也不参与。
      */
     private suspend fun requestSubAgentTurn(
         history: List<ChatMessage>,
-        tools: List<ToolDefinition>
+        catalog: List<ToolDefinition>,
+        taskBudget: TaskBudget
     ): SubAgentTurn = withContext(Dispatchers.IO) {
+        val budget = taskBudget.subModelCalls
+        val shared = sharedMainModelBudget() != null
         if (isCancelled) throw CancellationException("cancelled")
         if (preferences.wifiOnlyRequests && !hasWifiNetwork()) {
             throw IllegalStateException("已开启「仅 WiFi 请求」：当前没有可用的 WiFi 网络")
@@ -1797,6 +3306,8 @@ class AgentDispatcher(
         var conn: HttpURLConnection? = null
         try {
             val effective = resolveEffectiveSettings()
+            val tools = toolRegistry.currentModelDefinitions(effective.capabilities.supportsToolCall,
+                catalog.map { it.name }.toSet())
             var retriesLeft = preferences.requestRetries
             val usesLegacySubAgentBody =
                 effective.protocol == ApiProtocol.OPENAI_CHAT || effective.protocol == ApiProtocol.AZURE_OPENAI
@@ -1817,13 +3328,18 @@ class AgentDispatcher(
                         "Authorization" to "Bearer " + preferences.apiKey.trim()
                     )
                 )
-                val body = buildSubAgentRequestBody(preferences, history, tools)
+                val body = buildSubAgentRequestBody(
+                    preferences,
+                    history,
+                    tools,
+                    allowParallelToolCalls = parallelToolCallsAllowed(),
+                )
                 body.apply {
                     put("model", effective.modelId)
                     put("temperature", effective.temperature)
                     put("max_tokens", effective.maxOutputTokens)
                     put("top_p", effective.topP)
-                    if (!preferences.parallelToolCalls && has("tools")) {
+                    if (!parallelToolCallsAllowed() && has("tools")) {
                         put("parallel_tool_calls", false)
                     }
                     if (!effective.capabilities.supportsToolCall) {
@@ -1843,30 +3359,53 @@ class AgentDispatcher(
                     protocol = effective.protocol,
                     imageDetail = preferences.imageDetail,
                     effectiveSettings = effective,
-                    forceStream = false
+                    forceStream = false,
+                    // SubAgentRunner already supplied the bounded, request-scoped
+                    // projection.  Preserve selected older evidence and recovery
+                    // receipts instead of applying a second tail trim here.
+                    preprojectedContext = true,
                 )
                 endpoint = spec.endpoint
                 requestHeaders = spec.headers + ("Accept" to "application/json")
                 requestPayload = mapToJsonObject(spec.body)
             }
+            val payload = requestPayload.toString()
+            val payloadMeta = streamPayloadMeta(endpoint, payload)
+            var dispatchedAttempts = 0
             while (true) {
                 if (isCancelled) throw CancellationException("cancelled")
                 unregisterConnection(conn)
                 runCatching { conn?.disconnect() }
+                coroutineContext.ensureActive()
+                val remainingMs = taskBudget.requireModelTime()
+                budget.consume(payloadMeta.fingerprint)
                 val activeConn = NetworkGate.openConnection(URL(endpoint), activeProxyUrl(preferences)).apply {
                     requestMethod = "POST"
                     requestHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
-                    connectTimeout = SUB_AGENT_CONNECT_TIMEOUT_MS
-                    readTimeout = preferences.subagentReadTimeoutMs.toInt()
+                    connectTimeout = SUB_AGENT_CONNECT_TIMEOUT_MS.coerceAtMost(remainingMs)
+                    readTimeout = preferences.subagentReadTimeoutMs.toInt().coerceAtMost(remainingMs)
+                    if (shared) {
+                        instanceFollowRedirects = false
+                        if (payloadMeta.byteLength <= Int.MAX_VALUE) {
+                            setFixedLengthStreamingMode(payloadMeta.byteLength.toInt())
+                        } else {
+                            setFixedLengthStreamingMode(payloadMeta.byteLength)
+                        }
+                    }
                     doOutput = true
                 }
                 conn = activeConn
                 registerConnection(activeConn)
+                if (isCancelled) throw CancellationException("cancelled")
+                taskBudget.requireModelTime()
                 val responseCode = try {
-                    OutputStreamWriter(activeConn.outputStream, "UTF-8").use { it.write(requestPayload.toString()) }
+                    taskBudget.dispatches.mark(ModelDispatchRoute.SUB_AGENT, dispatchedAttempts++ > 0)
+                    activeConn.outputStream.use { writeUtf8Chunked(it, payload) }
                     activeConn.responseCode
                 } catch (e: IOException) {
                     if (isCancelled) throw CancellationException("cancelled")
+                    coroutineContext.ensureActive()
+                    taskBudget.requireModelTime()
                     if (retriesLeft > 0) {
                         val attempt = preferences.requestRetries - retriesLeft
                         retriesLeft--
@@ -1874,13 +3413,17 @@ class AgentDispatcher(
                             attempt = attempt,
                             baseDelayMs = preferences.retryBackoffMs.toLong(),
                         )
-                        if (backoff > 0L) delay(backoff)
+                        if (backoff > 0L) delay(backoff.coerceAtMost(taskBudget.remainingModelMs()))
                         continue
                     }
+                    if (shared) throw IOException("子代理模型请求失败")
                     throw e
                 }
+                coroutineContext.ensureActive()
+                taskBudget.requireModelTime()
                 if (responseCode in 200..299) break
-                val errorBody = activeConn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                val errorBody = readBoundedErrorStream(activeConn.errorStream)
+                taskBudget.requireModelTime()
                 if ((responseCode >= 500 || RetryBackoffPolicy.isRetryableStatus(responseCode)) && retriesLeft > 0) {
                     val attempt = preferences.requestRetries - retriesLeft
                     retriesLeft--
@@ -1890,53 +3433,54 @@ class AgentDispatcher(
                         retryAfterHeader = retryAfter,
                         baseDelayMs = preferences.retryBackoffMs.toLong(),
                     )
-                    if (backoff > 0L) delay(backoff)
+                    if (backoff > 0L) delay(backoff.coerceAtMost(taskBudget.remainingModelMs()))
                     continue
                 }
-                throw IllegalStateException("HTTP " + responseCode + ": " + errorBody.take(200))
+                throw IllegalStateException("HTTP " + responseCode + if (shared) "" else ": " + errorBody.take(200))
             }
-            val reader = BufferedReader(InputStreamReader(conn!!.inputStream, "UTF-8"))
-            val sb = java.lang.StringBuilder()
-            var line: String?
-            var tooLarge = false
-            try {
-                while (reader.readLine().also { line = it } != null) {
-                    if (isCancelled) throw CancellationException("cancelled")
-                    val current = line ?: continue
-                    if (sb.length + current.length > MAX_RESPONSE_CHARS) {
-                        tooLarge = true
-                        break
+            val bounded = try {
+                InputStreamReader(conn!!.inputStream, Charsets.UTF_8).use { reader ->
+                    readBoundedText(reader, MAX_RESPONSE_CHARS) {
+                        if (isCancelled) throw CancellationException("cancelled")
+                        taskBudget.requireModelTime()
                     }
-                    sb.append(current)
                 }
             } catch (e: IOException) {
                 if (isCancelled) throw CancellationException("cancelled")
                 throw e
-            } finally {
-                runCatching { reader.close() }
             }
-            if (tooLarge) {
+            coroutineContext.ensureActive()
+            if (bounded.truncated) {
                 throw IOException("子代理响应体超过 " + (MAX_RESPONSE_CHARS / 1024) + "K 字符")
             }
-            val payload = sb.toString()
+            val payloadText = bounded.text
             val events = if (usesLegacySubAgentBody) {
-                val message = JSONObject(payload)
-                    .optJSONArray("choices")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("message")
-                    ?: throw IllegalStateException("响应缺少 choices[0].message")
-                ModelStreamParser.messageEvents(message)
+                val root = JSONObject(payloadText)
+                val errObj = root.optJSONObject("error")
+                if (errObj != null) {
+                    ModelStreamParser.parseErrorObjectDeltas(errObj)
+                } else {
+                    val choice = root.optJSONArray("choices")?.optJSONObject(0)
+                    val message = choice?.optJSONObject("message")
+                        ?: throw IllegalStateException("响应缺少 choices[0].message")
+                    buildList {
+                        addAll(ModelStreamParser.messageEvents(message))
+                        choice.optString("finish_reason").takeIf { it.isNotBlank() }?.let { add(StreamDelta.Finish(it)) }
+                    }
+                }
             } else {
-                parseProtocolWholeBodyEvents(payload, effective.protocol)
+                parseProtocolWholeBodyEvents(payloadText, effective.protocol)
             }
 
             // 复用主链路的同一套解析器与累加器：非流式回包的分片拼装规则不需要第二份实现
             val accumulator = StreamAccumulator()
             accumulator.applyAll(events)
+            terminalModelFailure(accumulator)?.let { throw IllegalStateException(it) }
             SubAgentTurn(
                 content = accumulator.content,
                 reasoning = accumulator.reasoning,
-                toolCalls = accumulator.toolCalls()
+                toolCalls = accumulator.toolCalls(),
+                syntheticToolIds = effective.protocol == ApiProtocol.GEMINI_NATIVE,
             )
         } finally {
             unregisterConnection(conn)
@@ -1965,14 +3509,15 @@ class AgentDispatcher(
     }
 
     companion object {
+        private val HARNESS_DETAIL_CODE = Regex("^[A-Za-z0-9_.:-]{1,64}$")
+        private val PROVIDER_CALL_ID = Regex("^[A-Za-z0-9_.:-]{1,256}$")
         // 上下文摘要上限 4 秒；审批风险说明收紧到 1.8 秒避免弹出延迟过久
         private const val NARRATION_TIMEOUT_MS = 4000L
         private const val RISK_NARRATION_TIMEOUT_MS = 1800L
         private const val NARRATION_SOCKET_TIMEOUT_MS = 1600
 
-        // 子代理单次请求的连接 / 读取上限；整体时限由 SubAgentRunner.DEFAULT_TIMEOUT_MS 兜底
+        // 子代理单次连接上限也受本次任务的剩余时间约束。
         private const val SUB_AGENT_CONNECT_TIMEOUT_MS = 15000
-        private const val SUB_AGENT_READ_TIMEOUT_MS = 60000
 
         suspend fun fetchRemoteModels(
             baseUrl: String,
@@ -2004,8 +3549,11 @@ class AgentDispatcher(
                 val code = conn.responseCode
                 val latency = System.currentTimeMillis() - startTime
                 if (code in 200..299) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    val json = JSONObject(body)
+                    val bounded = InputStreamReader(conn.inputStream, Charsets.UTF_8).use { reader ->
+                        readBoundedText(reader, MAX_RESPONSE_CHARS)
+                    }
+                    if (bounded.truncated) return@withContext -1L to emptyList()
+                    val json = JSONObject(bounded.text)
                     val dataArr = json.optJSONArray("data")
                     val result = mutableListOf<String>()
                     if (dataArr != null) {
@@ -2045,11 +3593,223 @@ class AgentDispatcher(
         }
 
         /** SSE 兜底最多留多少原始字符：够装一整段 chat completion，又不至于让内存跟着响应体涨。 */
-        private const val FALLBACK_RAW_LIMIT = 512 * 1024
+        internal const val FALLBACK_RAW_LIMIT = 512 * 1024
 
-        /** 非流式响应体上限（字符）。超过就中止，不把半截 JSON 交给解析器。 */
-        private const val MAX_RESPONSE_CHARS = 4 * 1024 * 1024
+        /** 非流式与流式响应体上限（字符）。超过就中止，不把半截或巨型响应交给解析器。 */
+        internal const val MAX_RESPONSE_CHARS = 4 * 1024 * 1024
+
+        /** HTTP 错误响应体上限（字符）。超出时截断并附带标记。 */
+        internal const val MAX_ERROR_CHARS = 64 * 1024
+        internal const val ERROR_TRUNCATION_MARKER = "\n...[truncated]"
     }
+}
+
+internal data class BoundedReadResult(val text: String, val truncated: Boolean)
+
+internal sealed class BoundedLine {
+    data class Line(val text: String) : BoundedLine()
+    object Eof : BoundedLine()
+    data class TooLarge(val limitChars: Int, val cumulative: Boolean) : BoundedLine()
+}
+
+/**
+ * Character-bounded line reader for SSE/NDJSON streams. Enforces both per-line and cumulative
+ * character limits while reading into a fixed buffer, so a single giant line without newlines
+ * never allocates an unbounded String first. [onProgress] runs before blocking reads and after
+ * each buffer fill so callers can enforce wall-clock deadlines even on heartbeat-only streams.
+ */
+internal class BoundedLineReader(
+    private val reader: Reader,
+    private val maxLineChars: Int,
+    private val maxTotalChars: Int,
+    private val onProgress: () -> Unit = {},
+) : java.io.Closeable {
+    private val buffer = CharArray(minOf(8192, maxOf(1, minOf(maxLineChars, maxTotalChars))))
+    private var pos = 0
+    private var limit = 0
+    private var totalChars = 0L
+    private var skipNextLf = false
+    private val lineBuilder = StringBuilder()
+
+    fun hasBufferedOrReady(): Boolean = pos < limit || reader.ready()
+
+    fun readLine(): BoundedLine {
+        lineBuilder.setLength(0)
+        while (true) {
+            if (pos >= limit) {
+                onProgress()
+                val read = reader.read(buffer, 0, buffer.size)
+                onProgress()
+                if (read < 0) {
+                    return if (lineBuilder.isNotEmpty()) {
+                        val text = lineBuilder.toString()
+                        lineBuilder.setLength(0)
+                        BoundedLine.Line(text)
+                    } else {
+                        BoundedLine.Eof
+                    }
+                }
+                pos = 0
+                limit = read
+            }
+            while (pos < limit) {
+                val ch = buffer[pos++]
+                totalChars++
+                if (totalChars > maxTotalChars.toLong()) {
+                    lineBuilder.setLength(0)
+                    return BoundedLine.TooLarge(maxTotalChars, cumulative = true)
+                }
+                if (skipNextLf) {
+                    skipNextLf = false
+                    if (ch == '\n') continue
+                }
+                if (ch == '\n') {
+                    val text = lineBuilder.toString()
+                    lineBuilder.setLength(0)
+                    return BoundedLine.Line(text)
+                }
+                if (ch == '\r') {
+                    skipNextLf = true
+                    val text = lineBuilder.toString()
+                    lineBuilder.setLength(0)
+                    return BoundedLine.Line(text)
+                }
+                if (lineBuilder.length >= maxLineChars) {
+                    lineBuilder.setLength(0)
+                    return BoundedLine.TooLarge(maxLineChars, cumulative = false)
+                }
+                lineBuilder.append(ch)
+            }
+        }
+    }
+
+    override fun close() {
+        reader.close()
+    }
+}
+
+/** Reads at most [maxChars] characters from [reader], never constructing an unbounded String first. */
+internal fun readBoundedText(
+    reader: Reader,
+    maxChars: Int,
+    truncationMarker: String? = null,
+    onChunk: (() -> Unit)? = null,
+): BoundedReadResult {
+    require(maxChars >= 0) { "maxChars must be non-negative" }
+    val sb = StringBuilder()
+    val bufSize = minOf(8192, maxOf(1, maxChars))
+    val buffer = CharArray(bufSize)
+    var totalRead = 0
+    while (true) {
+        onChunk?.invoke()
+        val remainingBeforeOverflow = (maxChars.toLong() + 1L - totalRead.toLong()).coerceAtLeast(1L)
+        val toRead = minOf(buffer.size.toLong(), remainingBeforeOverflow).toInt()
+        val read = reader.read(buffer, 0, toRead)
+        if (read < 0) break
+        totalRead += read
+        if (totalRead > maxChars) {
+            val allowed = maxChars - sb.length
+            if (truncationMarker == null) {
+                return BoundedReadResult("", truncated = true)
+            }
+            if (allowed > 0) sb.append(buffer, 0, allowed)
+            if (maxChars > truncationMarker.length) {
+                var cut = maxChars - truncationMarker.length
+                if (cut > 0 && cut <= sb.length && sb[cut - 1].isHighSurrogate()) cut--
+                sb.setLength(cut)
+                sb.append(truncationMarker)
+            } else if (sb.length > maxChars) {
+                sb.setLength(maxChars)
+            }
+            return BoundedReadResult(sb.toString(), truncated = true)
+        }
+        sb.append(buffer, 0, read)
+    }
+    return BoundedReadResult(sb.toString(), truncated = false)
+}
+
+internal fun readBoundedErrorStream(
+    stream: InputStream?,
+    maxChars: Int = AgentDispatcher.MAX_ERROR_CHARS,
+): String {
+    if (stream == null) return ""
+    return InputStreamReader(stream, Charsets.UTF_8).use { reader ->
+        readBoundedText(reader, maxChars, AgentDispatcher.ERROR_TRUNCATION_MARKER).text
+    }
+}
+
+/** Appends [rawLine] (plus newline when room remains) without exceeding [limit] characters. */
+internal fun appendFallbackLine(
+    rawForFallback: StringBuilder,
+    rawLine: String,
+    limit: Int = AgentDispatcher.FALLBACK_RAW_LIMIT,
+) {
+    val remaining = limit - rawForFallback.length
+    if (remaining <= 0) return
+    if (rawLine.length <= remaining) {
+        rawForFallback.append(rawLine)
+        if (rawForFallback.length < limit) rawForFallback.append('\n')
+    } else {
+        rawForFallback.append(rawLine, 0, remaining)
+    }
+}
+
+internal data class StreamedPayloadMeta(val fingerprint: ByteArray, val byteLength: Long)
+
+private fun forEachUtf8Chunk(text: String, onChunk: (ByteArray, Int) -> Unit) {
+    if (text.isEmpty()) return
+    val encoder = Charsets.UTF_8.newEncoder()
+        .onMalformedInput(CodingErrorAction.REPLACE)
+        .onUnmappableCharacter(CodingErrorAction.REPLACE)
+    val charBuf = CharBuffer.allocate(2048)
+    val byteArray = ByteArray(4096)
+    val byteBuf = ByteBuffer.wrap(byteArray)
+    var offset = 0
+    while (offset < text.length) {
+        val copyLen = minOf(charBuf.remaining(), text.length - offset)
+        charBuf.put(text, offset, offset + copyLen)
+        offset += copyLen
+        charBuf.flip()
+        val endOfInput = offset >= text.length
+        while (true) {
+            val result = encoder.encode(charBuf, byteBuf, endOfInput)
+            if (byteBuf.position() > 0) {
+                onChunk(byteArray, byteBuf.position())
+                byteBuf.clear()
+            }
+            if (!result.isOverflow) break
+        }
+        charBuf.compact()
+    }
+    while (true) {
+        val result = encoder.flush(byteBuf)
+        if (byteBuf.position() > 0) {
+            onChunk(byteArray, byteBuf.position())
+            byteBuf.clear()
+        }
+        if (!result.isOverflow) break
+    }
+}
+
+/**
+ * Computes SHA-256(endpoint_utf8 || 0x00 || payload_utf8) and exact UTF-8 byte length incrementally
+ * without allocating a full-size UTF-8 ByteArray copy of [payload].
+ */
+internal fun streamPayloadMeta(endpoint: String, payload: String): StreamedPayloadMeta {
+    val digest = MessageDigest.getInstance("SHA-256")
+    forEachUtf8Chunk(endpoint) { bytes, length -> digest.update(bytes, 0, length) }
+    digest.update(0.toByte())
+    var byteLength = 0L
+    forEachUtf8Chunk(payload) { bytes, length ->
+        digest.update(bytes, 0, length)
+        byteLength += length
+    }
+    return StreamedPayloadMeta(digest.digest(), byteLength)
+}
+
+internal fun writeUtf8Chunked(output: OutputStream, payload: String) {
+    forEachUtf8Chunk(payload) { bytes, length -> output.write(bytes, 0, length) }
+    output.flush()
 }
 
 /**
@@ -2075,12 +3835,16 @@ internal fun parseProtocolWholeBodyEvents(raw: String, protocol: ApiProtocol): L
             )
             ApiProtocol.OPENAI_RESPONSES -> parseResponsesWholeBody(JSONObject(trimmed))
             ApiProtocol.OPENAI_CHAT, ApiProtocol.AZURE_OPENAI -> {
-                val message = JSONObject(trimmed)
-                    .optJSONArray("choices")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("message")
-                    ?: return emptyList()
-                ModelStreamParser.messageEvents(message)
+                val root = JSONObject(trimmed)
+                root.optJSONObject("error")?.let { errObj ->
+                    return ModelStreamParser.parseErrorObjectDeltas(errObj)
+                }
+                val choice = root.optJSONArray("choices")?.optJSONObject(0)
+                val message = choice?.optJSONObject("message") ?: return emptyList()
+                buildList {
+                    addAll(ModelStreamParser.messageEvents(message))
+                    choice.optString("finish_reason").takeIf { it.isNotBlank() }?.let { add(StreamDelta.Finish(it)) }
+                }
             }
         }
     } catch (_: Throwable) {
@@ -2090,6 +3854,11 @@ internal fun parseProtocolWholeBodyEvents(raw: String, protocol: ApiProtocol): L
 
 private fun parseResponsesWholeBody(root: JSONObject): List<StreamDelta> {
     val events = mutableListOf<StreamDelta>()
+    root.optJSONObject("error")?.let { errObj ->
+        val code = errObj.optString("code").ifBlank { errObj.optString("type") }.ifBlank { "response_failed" }
+        val message = errObj.optString("message").ifBlank { "模型响应失败: $code" }
+        events += StreamDelta.Error(code = code, message = message, terminal = true, onlyIfEmpty = false)
+    }
     val outputArr = root.optJSONArray("output")
     if (outputArr != null) {
         for (i in 0 until outputArr.length()) {
@@ -2128,13 +3897,34 @@ private fun parseResponsesWholeBody(root: JSONObject): List<StreamDelta> {
                         )
                     }
                 }
+                "refusal" -> {
+                    val refusal = item.optString("refusal").ifBlank { item.optString("text") }.ifBlank { "模型拒绝了该请求" }
+                    events += StreamDelta.Error(
+                        code = "refusal",
+                        message = refusal,
+                        terminal = true,
+                        onlyIfEmpty = true,
+                        replaceMessage = true,
+                    )
+                }
                 "message" -> {
                     val contentArr = item.optJSONArray("content")
                     if (contentArr != null) {
                         for (j in 0 until contentArr.length()) {
                             val part = contentArr.optJSONObject(j) ?: continue
                             val partType = part.optString("type")
-                            if (partType == "output_text" || partType == "text" || partType.isEmpty()) {
+                            if (partType == "refusal") {
+                                val refusal = part.optString("refusal")
+                                    .ifBlank { part.optString("text") }
+                                    .ifBlank { "模型拒绝了该请求" }
+                                events += StreamDelta.Error(
+                                    code = "refusal",
+                                    message = refusal,
+                                    terminal = true,
+                                    onlyIfEmpty = true,
+                                    replaceMessage = true,
+                                )
+                            } else if (partType == "output_text" || partType == "text" || partType.isEmpty()) {
                                 part.optString("text").takeIf { it.isNotEmpty() }?.let {
                                     events += StreamDelta.Content(it)
                                 }
@@ -2150,7 +3940,30 @@ private fun parseResponsesWholeBody(root: JSONObject): List<StreamDelta> {
             events += StreamDelta.Content(it)
         }
     }
-    root.optString("status").takeIf { it.isNotBlank() }?.let { events += StreamDelta.Finish(it) }
+    val status = root.optString("status").takeIf { it.isNotBlank() }
+    if (status != null) {
+        events += StreamDelta.Finish(status)
+        when (status.lowercase(Locale.ROOT)) {
+            "failed" -> if (events.none { it is StreamDelta.Error && !it.onlyIfEmpty }) {
+                events += StreamDelta.Error(
+                    code = "response_failed",
+                    message = "模型响应失败",
+                    terminal = true,
+                    onlyIfEmpty = false,
+                )
+            }
+            "incomplete" -> {
+                val reason = root.optJSONObject("incomplete_details")?.optString("reason")
+                    ?.takeIf { it.isNotBlank() } ?: "incomplete"
+                events += StreamDelta.Error(
+                    code = "incomplete",
+                    message = "模型响应未完成: $reason",
+                    terminal = true,
+                    onlyIfEmpty = false,
+                )
+            }
+        }
+    }
     root.optJSONObject("usage")?.let { usage ->
         val inputTokens = usage.optInt("input_tokens", 0)
         val outputTokens = usage.optInt("output_tokens", 0)
@@ -2197,7 +4010,10 @@ internal fun buildMainRequestBody(
     toolDefinitions: List<ToolDefinition>,
     reasoningEffort: String?,
     supportsToolCall: Boolean = true,
-    effectiveSettings: EffectiveModelSettings? = null
+    effectiveSettings: EffectiveModelSettings? = null,
+    /** Input has already been projected and bounded by the dispatcher context adapter. */
+    preprojectedContext: Boolean = false,
+    allowParallelToolCalls: Boolean = preferences.parallelToolCalls,
 ): JSONObject = JSONObject().apply {
     val modelName = effectiveSettings?.modelId ?: requestModelName(preferences)
     put("model", modelName)
@@ -2226,10 +4042,11 @@ internal fun buildMainRequestBody(
     val systemMsg = history.firstOrNull { it.role == AgentRole.SYSTEM }
     // 按条数裁剪最容易切在"assistant 发起 → tool 返回"中间：切完必须以 assistant/user 开头，
     // 否则第一条是孤儿回执，上游整单 400（表现是整段对话卡在"网络通信异常"）。
-    val dialogMsgs = ConversationWindow.trimRecentTurns(
-        history.filter { it.role != AgentRole.SYSTEM },
-        turnsLimit * 2
-    ).let { ImageAttachmentProcessor.stripOlderHistoryImages(it, preferences.visionEnabled) }
+    val sourceDialog = history.filter { it.role != AgentRole.SYSTEM }
+    // A Folio projection may intentionally reinsert selected older evidence. Do not apply a
+    // second tail trim here, or the selected evidence would be dropped again before serialization.
+    val dialogMsgs = (if (preprojectedContext) sourceDialog else ConversationWindow.trimRecentTurns(sourceDialog, turnsLimit * 2))
+        .let { ImageAttachmentProcessor.stripOlderHistoryImages(it, preferences.visionEnabled) }
     if (systemMsg != null) msgs.put(systemMsg.toJson(preferences.imageDetail))
     dialogMsgs.forEach { msgs.put(it.forPayload(preferences.toolResultMaxChars).toJson(preferences.imageDetail)) }
     put("messages", msgs)
@@ -2244,13 +4061,28 @@ internal fun buildMainRequestBody(
         filteredTools.forEach { tools.put(it.toJson()) }
         put("tools", tools)
         put("tool_choice", "auto")
-        if (!preferences.parallelToolCalls) {
+        if (!allowParallelToolCalls) {
             put("parallel_tool_calls", false)
         }
     }
 }
 
 private fun parseAnthropicWholeBody(root: JSONObject): List<StreamDelta> {
+    if (root.optString("type") == "error") {
+        val errObj = root.optJSONObject("error")
+        return if (errObj != null) {
+            ModelStreamParser.parseErrorObjectDeltas(errObj)
+        } else {
+            listOf(
+                StreamDelta.Error(code = "provider_error", message = "模型服务返回错误", terminal = true, onlyIfEmpty = false),
+                StreamDelta.Finish("error"),
+                StreamDelta.Done,
+            )
+        }
+    }
+    root.optJSONObject("error")?.let { errObj ->
+        return ModelStreamParser.parseErrorObjectDeltas(errObj)
+    }
     val events = mutableListOf<StreamDelta>()
     val contentArr = root.optJSONArray("content")
     if (contentArr != null) {
@@ -2370,7 +4202,12 @@ internal fun buildProtocolRequestSpec(
     imageDetail: String = "auto",
     effectiveSettings: EffectiveModelSettings? = null,
     forceStream: Boolean? = null,
-    apiKeyOverride: String? = null
+    apiKeyOverride: String? = null,
+    /** Input has already been projected and bounded by the dispatcher context adapter. */
+    preprojectedContext: Boolean = false,
+    allowParallelToolCalls: Boolean = preferences.parallelToolCalls,
+    /** Set false when the caller serializes the body through another builder to avoid duplicate work. */
+    includeBody: Boolean = true,
 ): ProtocolRequestSpec {
     val streamFlag = forceStream ?: preferences.streamMode
     val resolvedApiKey = apiKeyOverride?.trim()?.ifEmpty { null } ?: preferences.apiKey.trim()
@@ -2380,12 +4217,56 @@ internal fun buildProtocolRequestSpec(
     val topP = effectiveSettings?.topP ?: preferences.samplingTopP.toDouble()
     val maxTokens = effectiveSettings?.maxOutputTokens ?: preferences.maxOutputTokens
 
+    if (!includeBody) {
+        val endpoint = when (protocol) {
+            ApiProtocol.ANTHROPIC_MESSAGES -> when {
+                base.endsWith("/messages") -> base
+                base.endsWith("/v1") -> "$base/messages"
+                else -> "$base/v1/messages"
+            }
+            ApiProtocol.GEMINI_NATIVE -> if (base.contains(":generateContent") || base.contains(":streamGenerateContent")) {
+                base
+            } else {
+                val action = if (streamFlag) "streamGenerateContent?alt=sse" else "generateContent"
+                "$base/models/$modelName:$action"
+            }
+            ApiProtocol.OPENAI_RESPONSES -> if (base.endsWith("/responses")) base else "$base/responses"
+            ApiProtocol.OPENAI_CHAT, ApiProtocol.AZURE_OPENAI ->
+                if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
+        }
+        val headers = when (protocol) {
+            ApiProtocol.ANTHROPIC_MESSAGES -> mergedCustomHeaders(
+                preferences,
+                mapOf(
+                    "Content-Type" to "application/json; charset=utf-8",
+                    "x-api-key" to resolvedApiKey,
+                    "anthropic-version" to "2023-06-01"
+                )
+            )
+            ApiProtocol.GEMINI_NATIVE -> mergedCustomHeaders(
+                preferences,
+                mapOf(
+                    "Content-Type" to "application/json; charset=utf-8",
+                    "x-goog-api-key" to resolvedApiKey
+                )
+            )
+            ApiProtocol.OPENAI_RESPONSES, ApiProtocol.OPENAI_CHAT, ApiProtocol.AZURE_OPENAI -> mergedCustomHeaders(
+                preferences,
+                mapOf(
+                    "Content-Type" to "application/json; charset=utf-8",
+                    "Authorization" to "Bearer $resolvedApiKey"
+                )
+            )
+        }
+        return ProtocolRequestSpec(protocol, endpoint, headers, emptyMap())
+    }
+
     val turnsLimit = preferences.maxContextTurns
     val systemMsg = history.firstOrNull { it.role == AgentRole.SYSTEM }
-    val dialogMsgs = ConversationWindow.trimRecentTurns(
-        history.filter { it.role != AgentRole.SYSTEM },
-        turnsLimit * 2
-    ).let { ImageAttachmentProcessor.stripOlderHistoryImages(it, preferences.visionEnabled) }
+    val sourceDialog = history.filter { it.role != AgentRole.SYSTEM }
+    // Keep selected evidence in the actual request after Folio has made its bounded projection.
+    val dialogMsgs = (if (preprojectedContext) sourceDialog else ConversationWindow.trimRecentTurns(sourceDialog, turnsLimit * 2))
+        .let { ImageAttachmentProcessor.stripOlderHistoryImages(it, preferences.visionEnabled) }
         .map { it.forPayload(preferences.toolResultMaxChars) }
 
     val effectiveTools = if (
@@ -2687,7 +4568,7 @@ internal fun buildProtocolRequestSpec(
                     )
                 }
                 body["tool_choice"] = "auto"
-                if (!preferences.parallelToolCalls) {
+                if (!allowParallelToolCalls) {
                     body["parallel_tool_calls"] = false
                 }
             }
@@ -2724,7 +4605,7 @@ internal fun buildProtocolRequestSpec(
             if (effectiveTools.isNotEmpty()) {
                 body["tools"] = effectiveTools.map { it.toOpenAiMap() }
                 body["tool_choice"] = "auto"
-                if (!preferences.parallelToolCalls) {
+                if (!allowParallelToolCalls) {
                     body["parallel_tool_calls"] = false
                 }
             }
@@ -2774,7 +4655,8 @@ private fun valueToJson(value: Any?): Any = when (value) {
 internal fun buildSubAgentRequestBody(
     preferences: AgentPreferences,
     history: List<ChatMessage>,
-    toolDefinitions: List<ToolDefinition>
+    toolDefinitions: List<ToolDefinition>,
+    allowParallelToolCalls: Boolean = preferences.parallelToolCalls,
 ): JSONObject = JSONObject().apply {
     put("model", requestModelName(preferences))
     put("temperature", preferences.temperature)
@@ -2792,6 +4674,7 @@ internal fun buildSubAgentRequestBody(
     if (toolDefinitions.isNotEmpty()) {
         put("tools", JSONArray().apply { toolDefinitions.forEach { put(it.toJson()) } })
         put("tool_choice", "auto")
+        if (!allowParallelToolCalls) put("parallel_tool_calls", false)
     }
 }
 

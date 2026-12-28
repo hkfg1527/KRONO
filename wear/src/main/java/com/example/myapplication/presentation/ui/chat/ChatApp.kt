@@ -30,7 +30,6 @@ import androidx.compose.ui.platform.LocalContext
 import com.example.myapplication.agent.AgentPreferences
 import com.example.myapplication.agent.SettingsChangeBus
 import com.example.myapplication.agent.AgentToolRegistry
-import com.example.myapplication.agent.remote.ConsoleBridge
 import com.example.myapplication.presentation.ChatViewModel
 import com.example.myapplication.presentation.ExternalPrompt
 import com.example.myapplication.presentation.ui.OnboardingScreen
@@ -101,17 +100,13 @@ fun KronoApp(
         }
     }
 
-    DisposableEffect(viewModel) {
-        ConsoleBridge.onCompactNow = { viewModel.compactNowForConsole() }
-        onDispose {
-            ConsoleBridge.onCompactNow = null
-        }
-    }
-
     DisposableEffect(Unit) {
         toolRegistry.onMatrixDensityChange = { spacing ->
             liveSpacingDp = spacing
             preferences.matrixSpacingDp = spacing
+        }
+        toolRegistry.onPowerModeChange = { ultra ->
+            preferences.ultraSaving = ultra
         }
         onDispose {
             voiceInputManager.destroy()
