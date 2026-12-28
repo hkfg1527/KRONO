@@ -2,6 +2,8 @@ package com.example.myapplication.presentation.ui.brand
 
 import androidx.compose.ui.graphics.Color
 import com.example.myapplication.R
+import java.net.URI
+import java.util.Locale
 
 /**
  * 当前接入的是哪一家模型供应商。
@@ -24,67 +26,74 @@ internal enum class BrandId(
     val officialRes: Int,
     /** 官方标识是否为纯黑/极暗单色 fill（在 OLED 深色底上需要浅色圆底托举以保证对比度）。 */
     val officialNeedsLightBacking: Boolean = false,
-    private val hosts: List<String>,
+    private val domains: List<String>,
+    private val localPorts: Set<Int> = emptySet(),
     private val models: List<String>
 ) {
     DEEPSEEK(
         accent = Color(0xFF4D6BFE), markRes = R.drawable.brand_deepseek_mark,
         officialRes = R.drawable.brand_official_deepseek,
-        hosts = listOf("deepseek"), models = listOf("deepseek")
+        domains = listOf("deepseek.com"), models = listOf("deepseek")
     ),
     OPENAI(
         accent = Color(0xFF10A37F), markRes = R.drawable.brand_openai_mark,
         officialRes = R.drawable.brand_official_openai,
-        hosts = listOf("openai", "azure.com"), models = listOf("gpt", "o1-", "o3-", "o4-")
+        domains = listOf("openai.com", "openai.azure.com"), models = listOf("gpt", "o1-", "o3-", "o4-")
     ),
     ANTHROPIC(
         accent = Color(0xFFD97757), markRes = R.drawable.brand_anthropic_mark,
         officialRes = R.drawable.brand_official_anthropic,
         officialNeedsLightBacking = true,
-        hosts = listOf("anthropic", "claude"), models = listOf("claude")
+        domains = listOf("anthropic.com", "claude.ai"), models = listOf("claude")
     ),
     GEMINI(
         accent = Color(0xFF8AB4F8), markRes = R.drawable.brand_gemini_mark,
         officialRes = R.drawable.brand_official_gemini,
-        hosts = listOf("generativelanguage", "gemini", "googleapis", "google"), models = listOf("gemini", "gemma")
+        domains = listOf(
+            "generativelanguage.googleapis.com", "aiplatform.googleapis.com", "gemini.google.com",
+        ),
+        models = listOf("gemini", "gemma")
     ),
     KIMI(
         accent = Color(0xFF8E7CFF), markRes = R.drawable.brand_kimi_mark,
         officialRes = R.drawable.brand_official_kimi,
         officialNeedsLightBacking = true,
-        hosts = listOf("moonshot", "kimi"), models = listOf("moonshot", "kimi")
+        domains = listOf("moonshot.cn", "kimi.com"), models = listOf("moonshot", "kimi")
     ),
     QWEN(
         accent = Color(0xFF33B1FF), markRes = R.drawable.brand_qwen_mark,
         officialRes = R.drawable.brand_official_qwen,
-        hosts = listOf("dashscope", "aliyuncs", "qwen"), models = listOf("qwen", "qwq")
+        domains = listOf(
+            "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com", "qwen.ai",
+        ),
+        models = listOf("qwen", "qwq")
     ),
     OLLAMA(
         accent = Color(0xFFB9C2CF), markRes = R.drawable.brand_ollama_mark,
         officialRes = R.drawable.brand_official_ollama,
         officialNeedsLightBacking = true,
-        hosts = listOf("ollama", "11434"), models = listOf("ollama")
+        domains = listOf("ollama.com"), localPorts = setOf(11434), models = listOf("ollama")
     ),
     MISTRAL(
         accent = Color(0xFFFF7000), markRes = R.drawable.brand_mistral_mark,
         officialRes = R.drawable.brand_official_mistral,
-        hosts = listOf("mistral"), models = listOf("mistral", "codestral", "mixtral")
+        domains = listOf("mistral.ai"), models = listOf("mistral", "codestral", "mixtral")
     ),
     GROK(
         accent = Color(0xFFE8ECF2), markRes = R.drawable.brand_grok_mark,
         officialRes = R.drawable.brand_official_grok,
         officialNeedsLightBacking = true,
-        hosts = listOf("x.ai", "xai"), models = listOf("grok")
+        domains = listOf("x.ai", "xai.com"), models = listOf("grok")
     ),
     LLAMA(
         accent = Color(0xFF0866FF), markRes = R.drawable.brand_llama_mark,
         officialRes = R.drawable.brand_official_llama,
-        hosts = listOf("llama", "meta.ai"), models = listOf("llama", "codellama")
+        domains = listOf("llama.com", "meta.ai"), models = listOf("llama", "codellama")
     ),
     UNKNOWN(
         accent = Color(0xFF7E8899), markRes = R.drawable.brand_unknown_mark,
         officialRes = 0,
-        hosts = emptyList(), models = emptyList()
+        domains = emptyList(), models = emptyList()
     );
 
     /** 优先返回官方标识资源；没有官方图（如 [UNKNOWN]）时退回单色 [markRes]。 */
@@ -95,17 +104,11 @@ internal enum class BrandId(
         /**
          * 端点 → 品牌。host 优先，模型名兜底；都不中返回 [UNKNOWN]。
          *
-         * host 判断用"包含"而不是"后缀相等"：自建网关常把原厂 host 挂在路径里
-         * （`https://gw.internal/proxy/api.deepseek.com`），这种也要认出来。
+         * 只按 URL 的实际 host 与完整域名后缀识别，避免把相似字符串或路径误认为供应商域名。
          */
         fun fromEndpoint(baseUrl: String, modelName: String = ""): BrandId {
-            val haystack = baseUrl.lowercase()
-            if (haystack.isNotBlank()) {
-                for (brand in entries) {
-                    if (brand.hosts.any { haystack.contains(it) }) return brand
-                }
-            }
-            val model = modelName.lowercase()
+            endpointBrand(baseUrl)?.let { return it }
+            val model = modelName.lowercase(Locale.ROOT)
             if (model.isNotBlank()) {
                 for (brand in entries) {
                     if (brand.models.any { model.contains(it) }) return brand
@@ -120,19 +123,33 @@ internal enum class BrandId(
          * 聚合网关与中转端点常在同一域名下托管多家模型，模型名比 host 更能反映当前模型身份。
          */
         fun fromModelFirst(modelName: String, baseUrl: String = ""): BrandId {
-            val model = modelName.lowercase()
+            val model = modelName.lowercase(Locale.ROOT)
             if (model.isNotBlank()) {
                 for (brand in entries) {
                     if (brand.models.any { model.contains(it) }) return brand
                 }
             }
-            val haystack = baseUrl.lowercase()
-            if (haystack.isNotBlank()) {
-                for (brand in entries) {
-                    if (brand.hosts.any { haystack.contains(it) }) return brand
-                }
-            }
-            return UNKNOWN
+            return endpointBrand(baseUrl) ?: UNKNOWN
         }
+
+        private fun endpointBrand(baseUrl: String): BrandId? {
+            val uri = runCatching { URI(baseUrl.trim()) }.getOrNull() ?: return null
+            if (uri.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https")) return null
+            val host = uri.host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return null
+            val normalizedHost = host.removePrefix("[").removeSuffix("]")
+            for (brand in entries) {
+                if (brand.domains.any { domain ->
+                        normalizedHost == domain || normalizedHost.endsWith(".$domain")
+                    } || (brand == GEMINI && REGIONAL_VERTEX_HOST.matches(normalizedHost))
+                ) {
+                    return brand
+                }
+                if (uri.port in brand.localPorts && normalizedHost in LOCAL_HOSTS) return brand
+            }
+            return null
+        }
+
+        private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "::1")
+        private val REGIONAL_VERTEX_HOST = Regex("^[a-z0-9]+(?:-[a-z0-9]+)*-aiplatform\\.googleapis\\.com$")
     }
 }

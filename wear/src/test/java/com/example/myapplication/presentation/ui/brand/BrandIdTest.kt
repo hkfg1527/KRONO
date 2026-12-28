@@ -27,7 +27,7 @@ class BrandIdTest {
         assertEquals(BrandId.KIMI, BrandId.fromModelFirst("   ", "https://api.moonshot.cn/v1"))
         assertEquals(BrandId.QWEN, BrandId.fromModelFirst("custom-proxy-model", "https://dashscope.aliyuncs.com/v1"))
         assertEquals(BrandId.OLLAMA, BrandId.fromModelFirst("local-ft", "http://127.0.0.1:11434/v1"))
-        assertEquals(BrandId.ANTHROPIC, BrandId.fromModelFirst("custom", "https://gw.internal/proxy/api.anthropic.com"))
+        assertEquals(BrandId.UNKNOWN, BrandId.fromModelFirst("custom", "https://gw.internal/proxy/api.anthropic.com"))
     }
 
     @Test
@@ -35,6 +35,49 @@ class BrandIdTest {
         assertEquals(BrandId.UNKNOWN, BrandId.fromModelFirst("acme-2-turbo", "https://acme.internal/v1"))
         assertEquals(BrandId.UNKNOWN, BrandId.fromModelFirst("", ""))
         assertEquals(BrandId.UNKNOWN, BrandId.fromModelFirst("   ", "   "))
+    }
+
+    @Test
+    fun endpointMatchingAcceptsOfficialDomainsAndTheirSubdomains() {
+        assertEquals(BrandId.OPENAI, BrandId.fromEndpoint("https://api.openai.com/v1"))
+        assertEquals(BrandId.OPENAI, BrandId.fromEndpoint("https://tenant.openai.azure.com/v1"))
+        assertEquals(BrandId.GEMINI, BrandId.fromEndpoint("https://generativelanguage.googleapis.com/v1beta"))
+        assertEquals(BrandId.OLLAMA, BrandId.fromEndpoint("http://localhost:11434/v1"))
+        assertEquals(BrandId.OLLAMA, BrandId.fromEndpoint("http://127.0.0.1:11434/v1"))
+    }
+
+    @Test
+    fun endpointMatchingRejectsLookalikeDomainsAndProviderNamesInPaths() {
+        val lookalikes = listOf(
+            "https://not-openai.example/v1",
+            "https://evil-googleapis.example/v1",
+            "https://openai.example/v1",
+            "https://gateway.internal/proxy/api.anthropic.com",
+            "https://storage.googleapis.com/v1",
+            "https://console.google.com/v1",
+            "https://console.aliyuncs.com/v1",
+        )
+        for (endpoint in lookalikes) {
+            assertEquals(endpoint, BrandId.UNKNOWN, BrandId.fromEndpoint(endpoint))
+            assertEquals(endpoint, BrandId.UNKNOWN, BrandId.fromModelFirst("custom-proxy-model", endpoint))
+        }
+        assertEquals(
+            BrandId.ANTHROPIC,
+            BrandId.fromModelFirst("claude-3-5", "https://not-openai.example/v1"),
+        )
+        assertEquals(
+            BrandId.GEMINI,
+            BrandId.fromEndpoint("https://us-central1-aiplatform.googleapis.com/v1"),
+        )
+    }
+
+    @Test
+    fun endpointMatchingSupportsRegionalVertexAndDashScopeDomainsWithoutBroadCloudMatches() {
+        assertEquals(BrandId.GEMINI, BrandId.fromEndpoint("https://us-central1-aiplatform.googleapis.com/v1"))
+        assertEquals(BrandId.QWEN, BrandId.fromEndpoint("https://dashscope-intl.aliyuncs.com/compatible-mode/v1"))
+        assertEquals(BrandId.QWEN, BrandId.fromEndpoint("https://dashscope-us.aliyuncs.com/compatible-mode/v1"))
+        assertEquals(BrandId.QWEN, BrandId.fromEndpoint("https://cn-hongkong.dashscope.aliyuncs.com/compatible-mode/v1"))
+        assertEquals(BrandId.UNKNOWN, BrandId.fromEndpoint("https://ecs.aliyuncs.com/v1"))
     }
 
     @Test
