@@ -13,9 +13,12 @@ import com.example.myapplication.agent.session.SessionStore
 import com.example.myapplication.agent.workspace.TaskWorkspaceContext
 import com.example.myapplication.agent.workspace.TaskWorkspaceLease
 import com.example.myapplication.agent.workspace.TaskWorkspaceStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -100,6 +103,112 @@ class TaskWorkspaceRuntimeTest {
                 assertThrows(IllegalStateException::class.java) { it.readArtifact("artifact.txt") }
             }
         } finally { owner.shutdown() }
+    }
+
+    @Test
+    fun liveOptInTaskPublishesOwnerLeaseAndRevokesItOnStopAndCompletion() = runTest {
+        val root = temp.newFolder()
+        val stopEntered = CompletableDeferred<TaskWorkspaceLease>()
+        val completionEntered = CompletableDeferred<TaskWorkspaceLease>()
+        val allowCompletion = CompletableDeferred<Unit>()
+        val owner = AgentRuntime(null, {
+            Gateway { prompt, update ->
+                val lease = checkNotNull(currentCoroutineContext()[TaskWorkspaceContext]?.lease)
+                lease.writeArtifact("proof.txt", prompt.encodeToByteArray())
+                if (prompt == "stop") {
+                    stopEntered.complete(lease)
+                    awaitCancellation()
+                } else {
+                    completionEntered.complete(lease)
+                    allowCompletion.await()
+                    update(AgentExecutionState(prompt = prompt, isFinished = true))
+                }
+            }
+        }, scope = backgroundScope, ioDispatcher = StandardTestDispatcher(testScheduler),
+            taskWorkspaces = TaskWorkspaceStore(root, freeBytes = { Long.MAX_VALUE }))
+        try {
+            val sessionId = owner.state.value.activeSessionId
+            assertTrue(owner.startTaskWithModels(sessionId, "stop", approved()))
+            runCurrent()
+            val stoppedLease = stopEntered.await()
+            assertTrue("a live trusted task must expose its lease to the owner", owner.canRetainOwnerArtifact(sessionId))
+
+            owner.stopTask(sessionId)
+            runCurrent()
+            assertFalse("stopping must revoke owner access before closing the lease", owner.canRetainOwnerArtifact(sessionId))
+            assertThrows(IllegalStateException::class.java) { stoppedLease.readArtifact("proof.txt") }
+
+            assertTrue(owner.startTaskWithModels(sessionId, "complete", approved()))
+            runCurrent()
+            val completedLease = completionEntered.await()
+            assertTrue(owner.canRetainOwnerArtifact(sessionId))
+            allowCompletion.complete(Unit)
+            runCurrent()
+            assertEquals(TaskStatus.COMPLETED, owner.state.value.activeSession.taskStatus)
+            assertFalse("completion must revoke owner access before closing the lease", owner.canRetainOwnerArtifact(sessionId))
+            assertThrows(IllegalStateException::class.java) { completedLease.readArtifact("proof.txt") }
+            assertEquals(0, taskFolders(root))
+        } finally {
+            allowCompletion.complete(Unit)
+            owner.shutdown()
+        }
+    }
+
+    @Test
+    fun restartRevokesPreviousOwnerLeaseBeforeNewRunBecomesLive() = runTest {
+        val root = temp.newFolder()
+        val firstEntered = CompletableDeferred<TaskWorkspaceLease>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<TaskWorkspaceLease>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        val owner = AgentRuntime(null, {
+            Gateway { prompt, update ->
+                val lease = checkNotNull(currentCoroutineContext()[TaskWorkspaceContext]?.lease)
+                lease.writeArtifact("proof.txt", prompt.encodeToByteArray())
+                if (prompt == "first") {
+                    firstEntered.complete(lease)
+                    withContext(NonCancellable) { releaseFirst.await() }
+                } else {
+                    secondEntered.complete(lease)
+                    releaseSecond.await()
+                    update(AgentExecutionState(prompt = prompt, isFinished = true))
+                }
+            }
+        }, scope = backgroundScope, ioDispatcher = StandardTestDispatcher(testScheduler),
+            taskWorkspaces = TaskWorkspaceStore(root, freeBytes = { Long.MAX_VALUE }))
+        try {
+            val sessionId = owner.state.value.activeSessionId
+            assertTrue(owner.startTaskWithModels(sessionId, "first", approved()))
+            runCurrent()
+            val previousLease = firstEntered.await()
+            assertTrue(owner.canRetainOwnerArtifact(sessionId))
+
+            owner.stopTask(sessionId)
+            runCurrent()
+            assertFalse(owner.canRetainOwnerArtifact(sessionId))
+
+            assertTrue(owner.startTaskWithModels(sessionId, "second", approved()))
+            assertFalse(
+                "a newly live run must not inherit the prior run's workspace lease",
+                owner.canRetainOwnerArtifact(sessionId),
+            )
+            runCurrent()
+            releaseFirst.complete(Unit)
+            runCurrent()
+            val currentLease = secondEntered.await()
+            assertNotSame(previousLease, currentLease)
+            assertTrue(owner.canRetainOwnerArtifact(sessionId))
+
+            releaseSecond.complete(Unit)
+            runCurrent()
+            assertEquals(TaskStatus.COMPLETED, owner.state.value.activeSession.taskStatus)
+            assertFalse(owner.canRetainOwnerArtifact(sessionId))
+            assertEquals(0, taskFolders(root))
+        } finally {
+            releaseFirst.complete(Unit)
+            releaseSecond.complete(Unit)
+            owner.shutdown()
+        }
     }
 
     @Test

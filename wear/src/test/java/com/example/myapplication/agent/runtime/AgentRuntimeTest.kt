@@ -9,6 +9,10 @@ import com.example.myapplication.agent.ChatMessage
 import com.example.myapplication.agent.ChatSession
 import com.example.myapplication.agent.TaskStatus
 import com.example.myapplication.agent.broker.TaskModelOptIn
+import com.example.myapplication.agent.profile.ExecutionProfile
+import com.example.myapplication.agent.profile.ProfileAdmission
+import com.example.myapplication.agent.profile.ProfileAdmissionMode
+import com.example.myapplication.agent.profile.ProfileSnapshot
 import com.example.myapplication.agent.ToolDefinition
 import com.example.myapplication.agent.contract.ConversationBlock
 import com.example.myapplication.agent.contract.RiskAssessment
@@ -48,6 +52,18 @@ class AgentRuntimeTest {
 
     @get:Rule
     val temp = TemporaryFolder()
+
+    private fun readyAdmissionSnapshot() = ProfileSnapshot(
+        profile = ExecutionProfile.BALANCED,
+        strategyVersion = "test-v0",
+        maxModelAttempts = 8,
+        maxToolAttempts = 8,
+        maxParallelTools = 2,
+        maxCandidateBranches = 0,
+        maxSearchDepth = 0,
+        frontierMechanismsEnabled = false,
+        admission = ProfileAdmission(ProfileAdmissionMode.READY),
+    )
 
     @Test
     fun projectionMarkerIsPairedWithSnapshotCapturedBeforeAConcurrentTerminalUpdate() = runTest {
@@ -335,6 +351,154 @@ class AgentRuntimeTest {
         assertEquals(sent.runId, terminal.runId)
         assertEquals(sent.ownerEpoch, terminal.ownerEpoch)
         runtime.shutdown()
+    }
+
+    @Test
+    fun blockedStartCheckpointDoesNotHoldOwnerMonitorAndKeepsAdmissionSerialized() = runTest {
+        val sessionFile = File(temp.root, "blocked-start-sessions.txt")
+        val blockNextSessionWrite = AtomicBoolean(false)
+        val sessionWriteEntered = CountDownLatch(1)
+        val releaseSessionWrite = CountDownLatch(1)
+        val sessionStore = SessionStore(sessionFile) { fileName, phase ->
+            if (fileName == sessionFile.name && phase == SessionStore.WritePhase.BEFORE_WRITE &&
+                blockNextSessionWrite.compareAndSet(true, false)
+            ) {
+                sessionWriteEntered.countDown()
+                check(releaseSessionWrite.await(5, TimeUnit.SECONDS)) {
+                    "timed out waiting to release blocked session-store write"
+                }
+            }
+        }
+        val initial = ChatSession(id = "blocked-start-session", title = "initial")
+        sessionStore.save(listOf(initial), initial.id).getOrThrow()
+
+        val checkpointStore = TaskCheckpointStore(File(temp.root, "blocked-start-checkpoints.txt"))
+        val startPreflightEntered = CountDownLatch(1)
+        val gatewayCreations = AtomicInteger()
+        val runtime = AgentRuntime(
+            sessionStore = sessionStore,
+            gatewayFactory = {
+                ControlledGateway(gatewayCreations.incrementAndGet(), AgentPreferences(FakeSharedPreferences()))
+            },
+            scope = backgroundScope,
+            checkpointStore = checkpointStore,
+            maxConcurrentTasks = { 1 },
+            profileSnapshotProvider = { startPreflightEntered.countDown(); readyAdmissionSnapshot() },
+        )
+        val firstSessionId = runtime.state.value.activeSessionId
+        val secondSession = runtime.createSession("second")
+        val executor = Executors.newFixedThreadPool(4)
+
+        try {
+            blockNextSessionWrite.set(true)
+            val sessionWrite = executor.submit<Boolean> {
+                sessionStore.save(runtime.state.value.sessions, secondSession.id).isSuccess
+            }
+            assertTrue(
+                "the session-store writer must hold its file lock",
+                sessionWriteEntered.await(5, TimeUnit.SECONDS),
+            )
+
+            val firstStart = executor.submit<Boolean> { runtime.startTask(firstSessionId, "first") }
+            assertTrue(
+                "the first start must reach admission before session-store I/O blocks",
+                startPreflightEntered.await(5, TimeUnit.SECONDS),
+            )
+
+            val secondAttempted = CountDownLatch(1)
+            val secondStart = executor.submit<Boolean> {
+                secondAttempted.countDown()
+                runtime.startTask(secondSession.id, "second")
+            }
+            assertTrue(secondAttempted.await(5, TimeUnit.SECONDS))
+
+            val switchFinished = CountDownLatch(1)
+            val switched = AtomicBoolean(false)
+            executor.submit {
+                switched.set(runtime.switchSession(secondSession.id))
+                switchFinished.countDown()
+            }
+            val switchCompletedWhileCheckpointBlocked = switchFinished.await(1, TimeUnit.SECONDS)
+
+            assertFalse("the first admission must still be waiting for the session-store lock", firstStart.isDone)
+            releaseSessionWrite.countDown()
+            assertTrue(sessionWrite.get(5, TimeUnit.SECONDS))
+            assertTrue(firstStart.get(5, TimeUnit.SECONDS))
+            assertFalse(secondStart.get(5, TimeUnit.SECONDS))
+            assertTrue("session switching must stay responsive during store I/O", switchCompletedWhileCheckpointBlocked)
+            assertTrue(switched.get())
+            assertEquals("admission must commit against the latest owner snapshot", secondSession.id,
+                runtime.state.value.activeSessionId)
+            assertEquals("only the accepted start may create a gateway", 1, gatewayCreations.get())
+        } finally {
+            releaseSessionWrite.countDown()
+            executor.shutdownNow()
+            runtime.shutdown()
+        }
+    }
+
+    @Test
+    fun deletedSessionDuringBlockedStartClosesItsOwnedAdmissionCheckpoint() = runTest {
+        val sessionFile = File(temp.root, "deleted-blocked-start-sessions.txt")
+        val blockNextSessionWrite = AtomicBoolean(false)
+        val sessionWriteEntered = CountDownLatch(1)
+        val releaseSessionWrite = CountDownLatch(1)
+        val sessionStore = SessionStore(sessionFile) { fileName, phase ->
+            if (fileName == sessionFile.name && phase == SessionStore.WritePhase.BEFORE_WRITE &&
+                blockNextSessionWrite.compareAndSet(true, false)
+            ) {
+                sessionWriteEntered.countDown()
+                check(releaseSessionWrite.await(5, TimeUnit.SECONDS)) {
+                    "timed out waiting to release blocked session-store write"
+                }
+            }
+        }
+        val initial = ChatSession(id = "deleted-blocked-session", title = "initial")
+        sessionStore.save(listOf(initial), initial.id).getOrThrow()
+        val checkpointStore = TaskCheckpointStore(File(temp.root, "deleted-blocked-checkpoints.txt"))
+        val startPreflightEntered = CountDownLatch(1)
+        val gatewayCreations = AtomicInteger()
+        val runtime = AgentRuntime(
+            sessionStore = sessionStore,
+            gatewayFactory = {
+                ControlledGateway(gatewayCreations.incrementAndGet(), AgentPreferences(FakeSharedPreferences()))
+            },
+            scope = backgroundScope,
+            checkpointStore = checkpointStore,
+            profileSnapshotProvider = { startPreflightEntered.countDown(); readyAdmissionSnapshot() },
+        )
+        val sessionId = runtime.state.value.activeSessionId
+        val retainedSession = runtime.createSession("retained")
+        val executor = Executors.newFixedThreadPool(3)
+
+        try {
+            blockNextSessionWrite.set(true)
+            val sessionWrite = executor.submit<Boolean> {
+                sessionStore.save(runtime.state.value.sessions, retainedSession.id).isSuccess
+            }
+            assertTrue(sessionWriteEntered.await(5, TimeUnit.SECONDS))
+
+            val start = executor.submit<Boolean> { runtime.startTask(sessionId, "must be invalidated") }
+            assertTrue(startPreflightEntered.await(5, TimeUnit.SECONDS))
+            val deletionFinished = CountDownLatch(1)
+            executor.submit {
+                runtime.deleteSession(sessionId)
+                deletionFinished.countDown()
+            }
+            val deletedWhileAdmissionBlocked = deletionFinished.await(1, TimeUnit.SECONDS)
+
+            releaseSessionWrite.countDown()
+            assertTrue(sessionWrite.get(5, TimeUnit.SECONDS))
+            assertFalse(start.get(5, TimeUnit.SECONDS))
+            assertTrue("deleting a session must not wait on blocked admission I/O", deletedWhileAdmissionBlocked)
+            assertFalse(runtime.state.value.sessions.any { it.id == sessionId })
+            assertEquals(0, gatewayCreations.get())
+            assertEquals(TaskCheckpointStatus.CANCELLED, checkpointStore.load(sessionId)?.status)
+        } finally {
+            releaseSessionWrite.countDown()
+            executor.shutdownNow()
+            runtime.shutdown()
+        }
     }
 
     @Test

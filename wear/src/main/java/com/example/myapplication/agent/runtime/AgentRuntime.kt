@@ -267,6 +267,9 @@ class AgentRuntime(
     // All slot transitions and state writes hold the owner monitor. Disk operations take
     // persistenceLock first and never take it while already holding the owner monitor.
     private val persistenceLock = Any()
+    // Checkpoint admission can block on session and checkpoint file locks; serialize starts
+    // here so capacity cannot be consumed twice while the owner monitor stays available.
+    private val taskAdmissionLock = Any()
     private val slots = mutableMapOf<String, TaskSlot>()
     private var terminalOrder = 0L
     private val _state: MutableStateFlow<AgentRuntimeSnapshot>
@@ -778,7 +781,8 @@ class AgentRuntime(
         }
     }
 
-    // 不同会话各有一把锁。检查全局名额与发布 RUNNING 必须在同一临界区完成。
+    // Durable preflight runs outside the owner monitor; serialize starts, then revalidate and
+    // publish RUNNING under the owner monitor against the latest snapshot.
     override fun startTask(sessionId: String, prompt: String, imageDataUrls: List<String>): Boolean =
         startTaskInternal(sessionId, prompt, imageDataUrls, null)
 
@@ -794,19 +798,21 @@ class AgentRuntime(
 
     private fun startTaskInternal(
         sessionId: String, prompt: String, imageDataUrls: List<String>, optIn: TaskModelOptIn?
-    ): Boolean {
-        synchronized(this) {
-            if (closed || scope.coroutineContext[Job]?.isActive == false) return false
+    ): Boolean = synchronized(taskAdmissionLock) start@{
+        val preflight = synchronized(this) preflight@{
+            if (closed || scope.coroutineContext[Job]?.isActive == false) return@preflight null
             val current = _state.value
-            val session = current.sessions.firstOrNull { it.id == sessionId } ?: return false
-            if (current.historyReadOnly || current.isTaskLive(sessionId) || current.runningTaskCount >= maxConcurrentTasks()) return false
+            val session = current.sessions.firstOrNull { it.id == sessionId } ?: return@preflight null
+            if (current.historyReadOnly || current.isTaskLive(sessionId) ||
+                current.runningTaskCount >= maxConcurrentTasks()
+            ) return@preflight null
 
-            if (slots[sessionId]?.compaction != null) return false
+            if (slots[sessionId]?.compaction != null) return@preflight null
             val profileSnapshot = try {
                 profileSnapshotProvider?.invoke()
             } catch (failure: Exception) {
                 showProfileAdmissionFailure(sessionId, "档位资源检查失败，任务未启动：${failure.message?.take(160) ?: "未知错误"}")
-                return false
+                return@preflight null
             }
             if (profileSnapshot != null) {
                 val activeTasks = current.tasks.values.count { it.isExecuting || it.pendingApproval != null }
@@ -816,44 +822,72 @@ class AgentRuntime(
                             sessionId,
                             "当前档位暂不可运行（${profileSnapshot.admission.reason.name}），任务未启动。",
                         )
-                        return false
+                        return@preflight null
                     }
                     ProfileAdmissionMode.SERIALIZED -> if (activeTasks > 0) {
                         showProfileAdmissionFailure(
                             sessionId,
                             "当前档位要求串行运行（${profileSnapshot.admission.reason.name}），请等待现有任务结束。",
                         )
-                        return false
+                        return@preflight null
                     }
                     ProfileAdmissionMode.READY -> Unit
                 }
             }
-            if (optIn != null && !optIn.tryClaimForStart()) return false
-            val identity = AgentRunIdentity.create(ownerEpoch)
-            val admissionFailure = persistStartCheckpoint(sessionId,
-                current.tasks[sessionId]?.completionSeq ?: 0L, identity)
-            if (admissionFailure != null) {
-                optIn?.releaseClaimForStart()
-                showCheckpointAdmissionFailure(sessionId, admissionFailure)
-                return false
+            if (optIn != null && !optIn.tryClaimForStart()) return@preflight null
+            profileSnapshot to (current.tasks[sessionId]?.completionSeq ?: 0L)
+        } ?: return@start false
+
+        val profileSnapshot = preflight.first
+        val checkpointCursor = preflight.second
+        val identity = AgentRunIdentity.create(ownerEpoch)
+        val admissionFailure = persistStartCheckpoint(sessionId, checkpointCursor, identity)
+        if (admissionFailure != null) {
+            optIn?.releaseClaimForStart()
+            synchronized(this) {
+                if (!closed && _state.value.sessions.any { it.id == sessionId }) {
+                    showCheckpointAdmissionFailure(sessionId, admissionFailure)
+                }
             }
+            return@start false
+        }
+
+        var rejectedCheckpointStatus = TaskCheckpointStatus.CANCELLED
+        var rejectedCheckpointDetail = "admission_invalidated"
+        val accepted = synchronized(this) commit@{
+            if (closed || scope.coroutineContext[Job]?.isActive == false) return@commit false
+            val current = _state.value
+            val session = current.sessions.firstOrNull { it.id == sessionId } ?: return@commit false
+            if (current.historyReadOnly || current.isTaskLive(sessionId) ||
+                current.runningTaskCount >= maxConcurrentTasks()
+            ) return@commit false
+            if (slots[sessionId]?.compaction != null) return@commit false
+            if (profileSnapshot?.admission?.mode == ProfileAdmissionMode.SERIALIZED &&
+                current.tasks.values.any { it.isExecuting || it.pendingApproval != null }
+            ) {
+                showProfileAdmissionFailure(
+                    sessionId,
+                    "当前档位要求串行运行（${profileSnapshot.admission.reason.name}），请等待现有任务结束。",
+                )
+                return@commit false
+            }
+
             val slot = try {
                 slotFor(sessionId)
             } catch (failure: Exception) {
-                persistCheckpoint(sessionId, TaskCheckpointStatus.FAILED,
-                    current.tasks[sessionId]?.completionSeq ?: 0L,
-                    requestId = identity.requestId,
-                    detailCode = "gateway_unavailable",
-                    runId = identity.runId,
-                    checkpointOwnerEpoch = identity.ownerEpoch)
-                optIn?.releaseClaimForStart()
+                rejectedCheckpointStatus = TaskCheckpointStatus.FAILED
+                rejectedCheckpointDetail = "gateway_unavailable"
                 _state.update { state ->
                     val task = state.tasks[sessionId] ?: defaultTaskState(session)
                     state.withTask(sessionId, task.copy(agentState = task.agentState.copy(
                         errorMessage = failure.message?.take(256) ?: "模型网关不可用")))
                 }
-                return false
+                return@commit false
             }
+            // A previous run can still be unwinding after cancellation. Revoke its
+            // preview lease before publishing this run as live; the previous coroutine
+            // remains responsible for closing the lease in its finally block.
+            slot.ownerPreviewLease = null
             slot.runIdentity = identity
             slot.profileSnapshot = profileSnapshot
             val previousJob = slot.gatewayOwner
@@ -910,6 +944,12 @@ class AgentRuntime(
                             workspaceOpening = true
                             withContext(ioDispatcher) { workspace = store.acquire() }
                             workspaceOpening = false
+                            workspace?.let { lease ->
+                                synchronized(this@AgentRuntime) {
+                                    if (!isLive(slot, epoch)) throw CancellationException("Task is no longer live")
+                                    slot.ownerPreviewLease = lease
+                                }
+                            }
                         }
                         currentCoroutineContext().ensureActive()
                         val lease = workspace
@@ -958,9 +998,23 @@ class AgentRuntime(
                 }
             }
             execution.start()
+            true
+        }
+        if (!accepted) {
+            persistCheckpoint(
+                taskId = sessionId,
+                status = rejectedCheckpointStatus,
+                cursor = checkpointCursor,
+                requestId = identity.requestId,
+                detailCode = rejectedCheckpointDetail,
+                runId = identity.runId,
+                checkpointOwnerEpoch = identity.ownerEpoch,
+            )
+            optIn?.releaseClaimForStart()
+            return@start false
         }
         onTaskAccepted()
-        return true
+        true
     }
 
     /**
