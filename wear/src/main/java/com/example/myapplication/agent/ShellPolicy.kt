@@ -211,6 +211,24 @@ object ShellPolicy {
                                 '\\' -> { text.append('\\'); meta.append('\\'); i++ }
                                 '\'' -> { text.append('\''); meta.append('\''); i++ }
                                 '"' -> { text.append('"'); meta.append('"'); i++ }
+                                'c' -> {
+                                    if (i + 1 >= n) {
+                                        malformed = true
+                                        text.append("\\c")
+                                        meta.append("\\c")
+                                        i++
+                                    } else {
+                                        val escaped = input[i + 1]
+                                        val control = if (escaped == '?') {
+                                            '\u007f'
+                                        } else {
+                                            (escaped.code and 0x9f).toChar()
+                                        }
+                                        text.append(control)
+                                        meta.append(control)
+                                        i += 2
+                                    }
+                                }
                                 'x' -> {
                                     val (decoded, nextIdx) = parseHexEscape(input, i + 1, maxDigits = 2)
                                     if (decoded == null) {

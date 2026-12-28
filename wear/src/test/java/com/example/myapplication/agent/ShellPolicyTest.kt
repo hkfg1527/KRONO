@@ -320,6 +320,8 @@ class ShellPolicyTest {
             "rm -rf \$'/\\x64\\141\\u0074\\U00000061'",
             "dd if=/dev/zero of=\$'\\x2fdev/block/mmcblk0'",
             "pm uninstall \$'com.android.systemui'",
+            "sh -c \$'echo ok\\cJrm -rf /data'",
+            "sh -c \$'rm\\cI-rf\\cI/data'",
             "sh -c \$'rm\\t-rf\\t/data'",
             "sh -c \$'ls\\nrm -rf /data'",
             "rm -rf \$'/da'ta",
@@ -347,6 +349,7 @@ class ShellPolicyTest {
             "echo 'a\\nb'",
             "echo \$'hello'",
             "echo \$''",
+            "echo \$'control\\cAcharacter'",
             "echo \$'a\\'b'",
             "echo \$'it\\a\\b\\f\\n\\r\\t\\v\\\\\\'\\\"done'",
             "echo \$'\\U0001F600'"
