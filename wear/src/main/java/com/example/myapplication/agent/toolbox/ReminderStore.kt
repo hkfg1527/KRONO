@@ -174,11 +174,11 @@ class ReminderStore(
             dedupeKey?.trim()?.takeIf { it.isNotEmpty() } ?: defaultDedupeKey(title.trim(), dueAtMs)
         )
         if (hasUnresolvedReconciliation(operationKey)) {
-            return reconciliationNotice(operationKey)
+            return reconciliationNoticeForPending(operationKey)
         }
         return try {
             ledger.transaction { records ->
-        if (hasUnresolvedReconciliation(operationKey)) return@transaction reconciliationNotice(operationKey)
+        if (hasUnresolvedReconciliation(operationKey)) return@transaction reconciliationNoticeForPending(operationKey)
         val cleanTitle = title.trim()
         if (cleanTitle.length !in 1..MAX_TITLE_LENGTH) {
             return@transaction error("invalid_title", "提醒内容须为 1 至 $MAX_TITLE_LENGTH 字")
@@ -259,12 +259,12 @@ class ReminderStore(
             "$id\u0000${title ?: ""}\u0000${dueAtMs ?: ""}\u0000${zoneId ?: ""}\u0000${repeat ?: ""}"
         )
         if (hasUnresolvedReconciliation(operationKey) || hasUnresolvedReconciliationForReminder(id)) {
-            return reconciliationNotice(operationKey)
+            return reconciliationNoticeForPending(operationKey)
         }
         return try {
             ledger.transaction { records ->
         if (hasUnresolvedReconciliation(operationKey) || hasUnresolvedReconciliationForReminder(id)) {
-            return@transaction reconciliationNotice(operationKey)
+            return@transaction reconciliationNoticeForPending(operationKey)
         }
         val index = records.indexOfFirst { it.id == id }
         if (index < 0) return@transaction error("not_found", "找不到指定提醒")
@@ -292,7 +292,7 @@ class ReminderStore(
                 title = nextTitle,
                 dueAtMs = nextDue,
                 zoneId = nextZone.id,
-                dedupeKey = defaultDedupeKey(nextTitle, nextDue),
+                dedupeKey = dedupeKeyAfterChange(current, nextTitle, nextDue),
                 revision = current.revision + 1,
                 repeat = nextRepeat,
                 paused = true,
@@ -307,7 +307,7 @@ class ReminderStore(
                     title = nextTitle,
                     dueAtMs = nextDue,
                     zoneId = nextZone.id,
-                    dedupeKey = defaultDedupeKey(nextTitle, nextDue),
+                    dedupeKey = dedupeKeyAfterChange(current, nextTitle, nextDue),
                     revision = current.revision + 1,
                     repeat = nextRepeat,
                     updatedAtMs = now
@@ -329,12 +329,12 @@ class ReminderStore(
     fun pause(id: String): JSONObject {
         val operationKey = "pause:$id"
         if (hasUnresolvedReconciliation(operationKey) || hasUnresolvedReconciliationForReminder(id)) {
-            return reconciliationNotice(operationKey)
+            return reconciliationNoticeForPending(operationKey)
         }
         return try {
             ledger.transaction { records ->
         if (hasUnresolvedReconciliation(operationKey) || hasUnresolvedReconciliationForReminder(id)) {
-            return@transaction reconciliationNotice(operationKey)
+            return@transaction reconciliationNoticeForPending(operationKey)
         }
         val index = records.indexOfFirst { it.id == id }
         if (index < 0) return@transaction error("not_found", "找不到指定提醒")
@@ -369,12 +369,12 @@ class ReminderStore(
     fun resume(id: String): JSONObject {
         val operationKey = "resume:$id"
         if (hasUnresolvedReconciliation(operationKey) || hasUnresolvedReconciliationForReminder(id)) {
-            return reconciliationNotice(operationKey)
+            return reconciliationNoticeForPending(operationKey)
         }
         return try {
             ledger.transaction { records ->
         if (hasUnresolvedReconciliation(operationKey) || hasUnresolvedReconciliationForReminder(id)) {
-            return@transaction reconciliationNotice(operationKey)
+            return@transaction reconciliationNoticeForPending(operationKey)
         }
         val index = records.indexOfFirst { it.id == id }
         if (index < 0) return@transaction error("not_found", "找不到指定提醒")
@@ -390,11 +390,7 @@ class ReminderStore(
         } else {
             current.dueAtMs
         }
-        val nextDedupe = if (nextDue != current.dueAtMs) {
-            defaultDedupeKey(current.title, nextDue)
-        } else {
-            current.dedupeKey
-        }
+        val nextDedupe = dedupeKeyAfterChange(current, dueAtMs = nextDue)
         val resumed = applySchedule(
             current.copy(
                 dueAtMs = nextDue,
@@ -421,12 +417,12 @@ class ReminderStore(
     fun cancel(id: String): JSONObject {
         val operationKey = "cancel:$id"
         if (hasUnresolvedReconciliation(operationKey) || hasUnresolvedReconciliationForReminder(id)) {
-            return reconciliationNotice(operationKey)
+            return reconciliationNoticeForPending(operationKey)
         }
         return try {
             ledger.transaction { records ->
         if (hasUnresolvedReconciliation(operationKey) || hasUnresolvedReconciliationForReminder(id)) {
-            return@transaction reconciliationNotice(operationKey)
+            return@transaction reconciliationNoticeForPending(operationKey)
         }
         val index = records.indexOfFirst { it.id == id }
         if (index < 0) return@transaction error("not_found", "找不到指定提醒")
@@ -468,7 +464,8 @@ class ReminderStore(
                     return@transaction false
                 }
                 val index = records.indexOfFirst {
-                    it.id == id && it.revision == revision && it.status == ReminderStatus.FIRED
+                    it.revision == revision && it.status == ReminderStatus.FIRED &&
+                        (it.id == id || it.id == "$id:occurrence:$revision")
                 }
                 if (index < 0) return@transaction false
                 val next = scheduleSnooze(records[index], delayMs)
@@ -554,12 +551,12 @@ class ReminderStore(
     fun snooze(id: String, delayMs: Long = DEFAULT_SNOOZE_MS): JSONObject {
         val operationKey = "snooze:$id:$delayMs"
         if (hasUnresolvedReconciliation(operationKey) || hasUnresolvedReconciliationForReminder(id)) {
-            return reconciliationNotice(operationKey)
+            return reconciliationNoticeForPending(operationKey)
         }
         return try {
             ledger.transaction { records ->
         if (hasUnresolvedReconciliation(operationKey) || hasUnresolvedReconciliationForReminder(id)) {
-            return@transaction reconciliationNotice(operationKey)
+            return@transaction reconciliationNoticeForPending(operationKey)
         }
         if (delayMs !in MIN_SNOOZE_MS..MAX_SNOOZE_MS) {
             return@transaction error("invalid_snooze", "稍后时间必须在 $MIN_SNOOZE_MS 至 $MAX_SNOOZE_MS 毫秒之间")
@@ -593,7 +590,7 @@ class ReminderStore(
         return applySchedule(
             current.copy(
                 dueAtMs = nextDue,
-                dedupeKey = defaultDedupeKey(current.title, nextDue),
+                dedupeKey = dedupeKeyAfterChange(current, dueAtMs = nextDue),
                 revision = current.revision + 1,
                 status = ReminderStatus.SCHEDULED,
                 deliveryMode = ScheduleOutcome.UNSCHEDULED.wire,
@@ -716,9 +713,15 @@ class ReminderStore(
                     nextOccurrenceMs(current.dueAtMs, current.zoneId, repeatMode, now)
                 } else null
                 if (nextDue != null) {
+                    records += current.copy(
+                        id = "${current.id}:occurrence:${current.revision}",
+                        status = ReminderStatus.FIRED,
+                        updatedAtMs = now,
+                        repeat = ReminderRepeat.ONCE.wire
+                    )
                     val nextBase = current.copy(
                         dueAtMs = nextDue,
-                        dedupeKey = defaultDedupeKey(current.title, nextDue),
+                        dedupeKey = dedupeKeyAfterChange(current, dueAtMs = nextDue),
                         revision = current.revision + 1,
                         status = ReminderStatus.SCHEDULED,
                         deliveryMode = ScheduleOutcome.UNSCHEDULED.wire,
@@ -726,6 +729,9 @@ class ReminderStore(
                         updatedAtMs = now
                     )
                     records[index] = applySchedule(nextBase)
+                    val pruned = pruneHistory(records)
+                    records.clear()
+                    records.addAll(pruned)
                 } else {
                     records[index] = current.copy(
                         status = ReminderStatus.FIRED,
@@ -789,7 +795,7 @@ class ReminderStore(
         )
         val next = current.copy(
             dueAtMs = nextDue,
-            dedupeKey = defaultDedupeKey(current.title, nextDue),
+            dedupeKey = dedupeKeyAfterChange(current, dueAtMs = nextDue),
             revision = current.revision + 1,
             status = ReminderStatus.SCHEDULED,
             deliveryMode = ScheduleOutcome.UNSCHEDULED.wire,
@@ -820,9 +826,16 @@ class ReminderStore(
                             nextOccurrenceMs(item.dueAtMs, item.zoneId, repeatMode, now)
                         } else null
                         if (nextDue != null) {
+                            records += item.copy(
+                                id = "${item.id}:occurrence:${item.revision}",
+                                status = ReminderStatus.MISSED,
+                                deliveryGuaranteed = false,
+                                updatedAtMs = now,
+                                repeat = ReminderRepeat.ONCE.wire
+                            )
                             val advanced = item.copy(
                                 dueAtMs = nextDue,
-                                dedupeKey = defaultDedupeKey(item.title, nextDue),
+                                dedupeKey = dedupeKeyAfterChange(item, dueAtMs = nextDue),
                                 revision = item.revision + 1,
                                 deliveryMode = ScheduleOutcome.UNSCHEDULED.wire,
                                 deliveryGuaranteed = false,
@@ -846,6 +859,9 @@ class ReminderStore(
                     records[i] = next
                     if (next.isArmed()) rescheduled += 1
                 }
+                val pruned = pruneHistory(records)
+                records.clear()
+                records.addAll(pruned)
                 rescheduled
             }
         } catch (_: Exception) {
@@ -902,6 +918,19 @@ class ReminderStore(
     private fun defaultDedupeKey(title: String, dueAtMs: Long): String =
         normalizeTitle(title) + "@" + dueAtMs
 
+    private fun dedupeKeyAfterChange(
+        current: ReminderRecord,
+        title: String = current.title,
+        dueAtMs: Long = current.dueAtMs
+    ): String {
+        val previousDefault = defaultDedupeKey(current.title, current.dueAtMs)
+        return if (current.dedupeKey.isBlank() || current.dedupeKey == previousDefault) {
+            defaultDedupeKey(title, dueAtMs)
+        } else {
+            current.dedupeKey
+        }
+    }
+
     private fun error(type: String, message: String): JSONObject = JSONObject().apply {
         put("status", "error")
         put("error_type", type)
@@ -927,10 +956,16 @@ class ReminderStore(
             put("reconciliation_persisted", runCatching { ledger.recordReconciliation(marker) }.getOrDefault(false))
         }
 
+    private fun reconciliationNoticeForPending(operationKey: String): JSONObject {
+        val operationMarker = runCatching { ledger.hasReconciliation(operationKey) }.getOrDefault(false)
+        return reconciliationNotice(operationKey).apply {
+            put("reconciliation_persisted", operationMarker)
+        }
+    }
+
     private fun reconciliationNotice(operationKey: String): JSONObject =
         error("reconciliation_required", "提醒操作的持久回执未确认，请检查后再处理。").apply {
             put("reconciliation_key", operationKey)
-            put("reconciliation_persisted", true)
         }
 
     companion object {

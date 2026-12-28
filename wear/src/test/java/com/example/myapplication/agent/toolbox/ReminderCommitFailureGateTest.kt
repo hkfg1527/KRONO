@@ -54,6 +54,73 @@ class ReminderCommitFailureGateTest {
     }
 
     @Test
+    fun failedReconciliationLookupDoesNotClaimMarkerWasPersisted() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("reminder_reconciliation_lookup_failure", Context.MODE_PRIVATE)
+            .apply { edit().clear().commit() }
+        val ledger = object : ReminderLedger {
+            override fun <T> transaction(block: (MutableList<ReminderRecord>) -> T): T =
+                error("transaction must not run when reconciliation lookup fails")
+
+            override fun hasReconciliation(operationKey: String): Boolean =
+                throw IllegalStateException("simulated reconciliation read failure")
+        }
+        val store = ReminderStore(
+            prefs = prefs,
+            scheduler = CountingScheduler(),
+            notifier = object : ReminderNotifier {
+                override fun notify(record: ReminderRecord): Boolean = true
+            },
+            notificationGranted = { true },
+            clock = { 100L },
+            ledger = ledger
+        )
+
+        val result = store.add("喝水", 200L, zoneId = "UTC")
+
+        assertEquals("reconciliation_required", result.getString("error_type"))
+        assertTrue("reconciliation_persisted remains an explicit Boolean in the response",
+            result.has("reconciliation_persisted"))
+        assertFalse("a failed lookup cannot prove the reconciliation marker was persisted",
+            result.getBoolean("reconciliation_persisted"))
+    }
+
+    @Test
+    fun unrelatedReminderMarkerDoesNotClaimCurrentOperationWasPersisted() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("reminder_unrelated_reconciliation_marker", Context.MODE_PRIVATE)
+            .apply { edit().clear().commit() }
+        val ledger = object : ReminderLedger {
+            override fun <T> transaction(block: (MutableList<ReminderRecord>) -> T): T =
+                error("transaction must not run while another operation for the reminder is unresolved")
+
+            override fun hasReconciliation(operationKey: String): Boolean = false
+
+            override fun hasReconciliationForReminder(reminderId: String): Boolean =
+                reminderId == "existing-reminder"
+        }
+        val store = ReminderStore(
+            prefs = prefs,
+            scheduler = CountingScheduler(),
+            notifier = object : ReminderNotifier {
+                override fun notify(record: ReminderRecord): Boolean = true
+            },
+            notificationGranted = { true },
+            clock = { 100L },
+            ledger = ledger
+        )
+
+        val result = store.pause("existing-reminder")
+
+        assertEquals("reconciliation_required", result.getString("error_type"))
+        assertEquals("pause:existing-reminder", result.getString("reconciliation_key"))
+        assertTrue("reconciliation_persisted remains an explicit Boolean in the response",
+            result.has("reconciliation_persisted"))
+        assertFalse("a marker for another operation cannot confirm this operation key",
+            result.getBoolean("reconciliation_persisted"))
+    }
+
+    @Test
     fun deliveredNotificationWithFailedCommitIsUnknownAndNotDeliveredTwice() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val prefs = app.getSharedPreferences("reminder_trigger_commit_failure", Context.MODE_PRIVATE)

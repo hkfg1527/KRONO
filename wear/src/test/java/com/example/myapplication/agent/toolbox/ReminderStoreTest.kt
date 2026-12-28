@@ -56,6 +56,42 @@ class ReminderStoreTest {
         assertFalse(customIntent.toUri(0).contains("private title"))
     }
 
+    @Test fun snoozeActionsKeepDistinctReminderIdsWhenSeveralRemindersShareRevision() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val shadowApp = Shadows.shadowOf(app)
+        shadowApp.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val notifier = AndroidReminderNotifier(app)
+        val now = System.currentTimeMillis()
+        val first = ReminderRecord(
+            "snooze-first", "first", now + 60_000L, "UTC", "first-key", 1,
+            ReminderStatus.SCHEDULED, "exact", true, now
+        )
+        val second = ReminderRecord(
+            "snooze-second", "second", now + 120_000L, "UTC", "second-key", 1,
+            ReminderStatus.SCHEDULED, "exact", true, now
+        )
+
+        assertTrue(notifier.notify(first))
+        assertTrue(notifier.notify(second))
+
+        val manager = app.getSystemService(NotificationManager::class.java)!!
+        val firstNotification = manager.activeNotifications.single { it.id == first.id.hashCode() }.notification
+        val secondNotification = manager.activeNotifications.single { it.id == second.id.hashCode() }.notification
+        val firstQuickId = Shadows.shadowOf(firstNotification.actions[0].actionIntent)
+            .savedIntent.getStringExtra(AlarmManagerReminderScheduler.EXTRA_ID)
+        val secondQuickId = Shadows.shadowOf(secondNotification.actions[0].actionIntent)
+            .savedIntent.getStringExtra(AlarmManagerReminderScheduler.EXTRA_ID)
+        val firstCustomId = Shadows.shadowOf(firstNotification.actions[1].actionIntent)
+            .savedIntent.getStringExtra(AlarmManagerReminderScheduler.EXTRA_ID)
+        val secondCustomId = Shadows.shadowOf(secondNotification.actions[1].actionIntent)
+            .savedIntent.getStringExtra(AlarmManagerReminderScheduler.EXTRA_ID)
+
+        assertEquals(first.id, firstQuickId)
+        assertEquals(second.id, secondQuickId)
+        assertEquals(first.id, firstCustomId)
+        assertEquals(second.id, secondCustomId)
+    }
+
     private class DeliveredReminder {
         val app = ApplicationProvider.getApplicationContext<Application>()
         private val now = AtomicLong(System.currentTimeMillis())
@@ -304,6 +340,27 @@ class ReminderStoreTest {
         store.cancel(id)
         assertFalse(store.onTrigger(id, revision = 2))
         assertTrue(notifier.notified.isEmpty())
+    }
+
+    @Test
+    fun customDedupeKeySurvivesUpdateAndPreventsRetryDuplicate() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("test_custom_reminder_dedupe_update", Application.MODE_PRIVATE)
+            .apply { edit().clear().commit() }
+        val now = AtomicLong(10_000L)
+        val store = ReminderStore(prefs, RecordingScheduler(), RecordingNotifier(), { true }, now::get)
+        val key = "stable-external-reminder"
+        val created = store.add("初始标题", 20_000L, zoneId = "UTC", dedupeKey = key)
+        val originalId = created.getString("id")
+
+        val updated = store.update(originalId, title = "修改后的标题", dueAtMs = 30_000L)
+        assertEquals("scheduled", updated.getString("status"))
+
+        val retried = store.add("重试请求", 40_000L, zoneId = "UTC", dedupeKey = key)
+
+        assertTrue("the stable key should still identify the updated reminder", retried.getBoolean("duplicate"))
+        assertEquals(originalId, retried.getString("id"))
+        assertEquals(1, store.list().getInt("count"))
     }
 
     @Test
@@ -921,6 +978,36 @@ class ReminderStoreTest {
     }
 
     @Test
+    fun recurringNotificationCanSnoozeItsDeliveredOccurrenceWithoutMovingNextOccurrence() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("test_reminders_recurring_snooze", Context.MODE_PRIVATE).apply {
+            edit().clear().commit()
+        }
+        val due1 = Instant.parse("2026-12-25T09:00:00Z").toEpochMilli()
+        val due2 = Instant.parse("2026-12-26T09:00:00Z").toEpochMilli()
+        val now = AtomicLong(Instant.parse("2026-12-25T08:00:00Z").toEpochMilli())
+        val scheduler = RecordingScheduler(ScheduleOutcome.EXACT)
+        val store = ReminderStore(prefs, scheduler, RecordingNotifier(), { true }, now::get)
+        val id = store.add("每日服药", due1, zoneId = "UTC", repeat = "daily").getString("id")
+
+        now.set(due1)
+        assertTrue(store.onTrigger(id, revision = 1))
+
+        assertTrue("the notification action must still resolve its delivered occurrence",
+            store.snoozeFromNotification(id, revision = 1, delayMs = 10 * 60_000L))
+
+        val records = store.list(includeHistory = true).getJSONArray("items")
+        val listed = (0 until records.length()).map { records.getJSONObject(it) }
+        val nextOccurrence = listed.single { it.getString("id") == id }
+        assertEquals("scheduled", nextOccurrence.getString("status"))
+        assertEquals(2, nextOccurrence.getInt("revision"))
+        assertEquals(due2, nextOccurrence.getLong("due_at_ms"))
+        val snoozedOccurrence = listed.single { it.getString("id") == "$id:occurrence:1" }
+        assertEquals("scheduled", snoozedOccurrence.getString("status"))
+        assertEquals(due1 + 10 * 60_000L, snoozedOccurrence.getLong("due_at_ms"))
+    }
+
+    @Test
     fun recurringReminderAdvancesAfterNotificationPermissionIsDenied() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val prefs = app.getSharedPreferences("test_reminders_recurring_denied", Context.MODE_PRIVATE).apply {
@@ -1118,11 +1205,15 @@ class ReminderStoreTest {
         assertEquals(2, daily.getInt("revision"))
         assertEquals(Instant.parse("2026-12-27T09:00:00Z").toEpochMilli(), daily.getLong("due_at_ms"))
         assertEquals("exact", daily.getString("delivery_mode"))
+        val missedDailyOccurrence = items.getValue("$dailyId:occurrence:1")
+        assertEquals("missed", missedDailyOccurrence.getString("status"))
+        assertEquals(dueFri, missedDailyOccurrence.getLong("due_at_ms"))
 
         val weekdays = items.getValue(weekdaysId)
         assertEquals("scheduled", weekdays.getString("status"))
         assertEquals(2, weekdays.getInt("revision"))
         assertEquals(Instant.parse("2026-12-28T09:00:00Z").toEpochMilli(), weekdays.getLong("due_at_ms"))
+        assertEquals("missed", items.getValue("$weekdaysId:occurrence:1").getString("status"))
 
         val once = items.getValue(onceId)
         assertEquals("missed", once.getString("status"))
