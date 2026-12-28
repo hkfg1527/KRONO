@@ -297,3 +297,35 @@ test('items render badges, status-gated actions, snooze bounds, and escape XSS t
   assert.deepEqual(JSON.parse(snoozeCalls[1].body), { id: 'rem-fired', delayMs: 15 * 60_000 });
   assert.deepEqual(JSON.parse(snoozeCalls[2].body), { id: 'rem-fired', delayMs: 30 * 60_000 });
 });
+
+test('missed filter includes reminders missed because notification permission was denied', async t => {
+  const page = await openTools(t, {
+    listPayload: {
+      ok: true,
+      status: 'success',
+      reconciliationCount: 0,
+      readiness: {
+        postNotificationsGranted: false,
+        appNotificationsEnabled: true,
+        channelExists: true,
+        channelImportance: 'high',
+        notificationsReady: false,
+        exactAlarmAllowed: true,
+      },
+      items: [
+        { id: 'missed-delivered', title: '普通错过', status: 'missed', due_at_ms: 1000 },
+        { id: 'missed-no-permission', title: '缺权限错过', status: 'missed_no_permission', due_at_ms: 2000 },
+      ],
+    },
+  });
+
+  const filter = page.content.find('agenda-filter');
+  filter.value = 'missed';
+  filter.change();
+
+  assert.equal(page.content.find('agenda-count').textContent, '2 / 2');
+  const visibleRows = page.content.findAll('reminder-item');
+  assert.equal(visibleRows.length, 2);
+  assert.match(collectText(visibleRows[0]), /普通错过/);
+  assert.match(collectText(visibleRows[1]), /缺权限错过/);
+});

@@ -1733,7 +1733,7 @@
           case 'today': return active && new Date(Number(item.due_at_ms)).toDateString() === today;
           case 'risk': return active && item.delivery_guaranteed !== true;
           case 'paused': return isPaused(item);
-          case 'missed': return item.status === 'missed';
+          case 'missed': return item.status === 'missed' || item.status === 'missed_no_permission';
           default: return true;
         }
       });
@@ -4390,6 +4390,11 @@
     return (isFinite(n) && n >= 1 && n <= 65535) ? n : 18765;
   }
 
+  var BRIDGE_SCRIPT_SHA256 = {
+    py: 'ddbf3dd8ef71e240ef1986bd849ca7e6334ea195397eeab7833dac30b1eeb535',
+    ps: 'bd863ffdb2e1e2939bb04e6025a9ae4787ff41d694aee9491de6766d15232c4b'
+  };
+
   function buildBridgeCommands(origin, port, token) {
     if (!token || !/^[0-9a-f]{32}$/.test(token)) {
       return {
@@ -4404,12 +4409,16 @@
     if (safeOrigin) {
       pyArgs.push("'--origin'", "'" + safeOrigin + "'");
     }
-    var py = 'python3 -c "import urllib.request,sys;s=urllib.request.urlopen(\'' + baseUrl +
-      '/bridge.py\').read().decode(\'utf-8\');sys.argv=[' + pyArgs.join(',') +
-      '];exec(compile(s,\'bridge.py\',\'exec\'),{\'__name__\':\'__main__\'})"';
-    var ps = '& ([scriptblock]::Create((Invoke-RestMethod -Uri \'' + baseUrl +
-      '/bridge.ps1\'))) -Port ' + safePort + " -Root '.' -Token '" + token + "'" +
-      (safeOrigin ? " -Origin '" + safeOrigin + "'" : '');
+    var py = 'python3 -c "import hashlib,urllib.request,sys;s=urllib.request.urlopen(\'' + baseUrl +
+      '/bridge.py\').read();hashlib.sha256(s).hexdigest()==\'' + BRIDGE_SCRIPT_SHA256.py +
+      '\' or sys.exit(\'bridge.py integrity check failed\');sys.argv=[' + pyArgs.join(',') +
+      '];exec(compile(s.decode(\'utf-8\'),\'bridge.py\',\'exec\'),{\'__name__\':\'__main__\'})"';
+    var ps = "$tmp=Join-Path $env:TEMP ('krono-bridge-'+[guid]::NewGuid().ToString('N')+'.ps1');try{Invoke-WebRequest -Uri '" + baseUrl +
+      "/bridge.ps1' -OutFile $tmp;$sha=[Security.Cryptography.SHA256]::Create();try{$actual=[BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($tmp))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()};if($actual -ne '" +
+      BRIDGE_SCRIPT_SHA256.ps + "'){throw 'bridge.ps1 integrity check failed'};&([scriptblock]::Create([IO.File]::ReadAllText($tmp))) -Port " + safePort +
+      " -Root '.' -Token '" + token + "'" +
+      (safeOrigin ? " -Origin '" + safeOrigin + "'" : '') +
+      '}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}';
     return { py: py, ps: ps };
   }
 
@@ -4427,7 +4436,7 @@
     var statusEl = h('span', { class: 'bridge-status', dataset: { tone: 'idle' }, text: '未连接' });
     var noticeEl = h('p', {
       class: 'bridge-notice',
-      text: '请确认脚本来源与工作目录；关掉终端立刻失效。一次性配对码仅驻留当前页面内存，绝不写入浏览器存储。'
+      text: '启动前检查下载脚本是否与此页面版本一致；此摘要由同一控制台页面提供，不验证来源。关掉终端立刻失效。一次性配对码仅驻留当前页面内存，绝不写入浏览器存储。'
     });
     var pyCode = h('code', { class: 'bridge-cmd-py', text: '' });
     var psCode = h('code', { class: 'bridge-cmd-ps', text: '' });

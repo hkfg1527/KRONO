@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
@@ -764,6 +765,25 @@ test('ephemeral bridge commands exclude the watch token and never touch browser 
   assert.match(psCmd, /-Token\b/);
   assert.equal(pyCmd.includes('2468'), false);
   assert.equal(psCmd.includes('2468'), false);
+  const sha256 = name => createHash('sha256')
+    .update(readFileSync(new URL(`../../main/assets/console/${name}`, import.meta.url)))
+    .digest('hex');
+  const pyDigest = sha256('bridge.py');
+  const psDigest = sha256('bridge.ps1');
+  assert.ok(pyCmd.includes(pyDigest), 'Python bootstrap must pin the bundled script digest');
+  assert.ok(psCmd.includes(psDigest), 'PowerShell bootstrap must pin the bundled script digest');
+  assert.ok(
+    pyCmd.indexOf(`hashlib.sha256(s).hexdigest()=='${pyDigest}' or sys.exit(`) < pyCmd.indexOf('exec(compile('),
+    'Python bootstrap must explicitly stop on a digest mismatch before execution',
+  );
+  assert.equal(pyCmd.includes('assert hashlib.sha256(s).hexdigest()=='), false,
+    'Python bootstrap integrity checks must remain active under python -O');
+  assert.ok(
+    psCmd.indexOf('[Security.Cryptography.SHA256]::Create()') < psCmd.indexOf('[scriptblock]::Create('),
+    'PowerShell bootstrap must verify downloaded bytes before execution',
+  );
+  assert.ok(psCmd.includes(`if($actual -ne '${psDigest}')`), 'PowerShell bootstrap must fail on a digest mismatch');
+  assert.match(note, /摘要由同一控制台页面提供，不验证来源/);
   assert.match(note, /关掉终端立刻失效/);
   assert.deepEqual(storageWrites, writesBeforeBridge);
 });
