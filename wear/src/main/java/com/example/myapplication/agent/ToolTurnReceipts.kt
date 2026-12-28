@@ -1,6 +1,7 @@
 package com.example.myapplication.agent
 
 import org.json.JSONObject
+import java.util.Locale
 
 /** Bounded, local summary of what the dispatcher actually observed. Neither a
  * model's final claim nor a transport timeout is evidence of completed work. */
@@ -31,9 +32,17 @@ internal class ToolTurnReceipts(private val detailLimit: Int = 12) {
             val json = if (text.startsWith("{")) runCatching { JSONObject(text) }.getOrNull() else null
             val status = json?.optString("status")
             val type = json?.optString("error_type")
+            val outcomeStage = json?.optString("outcome_stage")?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val outcomeVerified = json?.takeIf { it.has("outcome_verified") && !it.isNull("outcome_verified") }
+                ?.opt("outcome_verified") as? Boolean
             return when {
-                type in setOf("tool_result_unknown", "tool_audit_unavailable") ||
-                    status in setOf(
+                type in setOf("tool_result_unknown", "tool_audit_unavailable") -> Outcome.UNKNOWN
+                outcomeStage == "failed" -> Outcome.FAILED
+                outcomeStage == "unsupported" -> Outcome.NOT_RUN
+                outcomeStage == "succeeded" ->
+                    if (outcomeVerified == true) Outcome.REPORTED_OK else Outcome.UNKNOWN
+                outcomeStage.isNotEmpty() || outcomeVerified == false -> Outcome.UNKNOWN
+                status in setOf(
                         "unknown", "requested", "partial", "running", "pending",
                         "needs_user_confirmation", "opened", "accepted",
                     ) ||

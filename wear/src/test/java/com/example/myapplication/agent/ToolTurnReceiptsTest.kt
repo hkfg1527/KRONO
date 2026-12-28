@@ -48,4 +48,41 @@ class ToolTurnReceiptsTest {
         assertEquals(ToolTurnReceipts.Outcome.UNKNOWN, outcome)
         assertTrue(checkNotNull(book.incompleteSummary()).contains("请先核对结果，不要直接重试。"))
     }
+
+    @Test fun structuredUnverifiedOutcomeIsNotReportedAsSuccess() {
+        val book = ToolTurnReceipts()
+
+        val outcome = book.receipt(ToolResult(
+            "vibrate-unavailable",
+            "vibrate_device",
+            """{"status":"unavailable","pattern":"short","outcome_stage":"unknown","outcome_verified":false}""",
+        ))
+
+        assertEquals(ToolTurnReceipts.Outcome.UNKNOWN, outcome)
+        assertEquals(
+            ToolTurnReceipts.Outcome.UNKNOWN,
+            book.receipt(ToolResult(
+                "unverified-success",
+                "workspace_script",
+                """{"status":"success","outcome_stage":"succeeded","outcome_verified":false}""",
+            )),
+        )
+        assertEquals(
+            ToolTurnReceipts.Outcome.FAILED,
+            book.receipt(ToolResult(
+                "failed-stage",
+                "workspace_script",
+                """{"status":"success","outcome_stage":"failed","outcome_verified":false}""",
+            )),
+        )
+        assertEquals(
+            ToolTurnReceipts.Outcome.REPORTED_OK,
+            book.receipt(ToolResult(
+                "verified-success",
+                "workspace_script",
+                """{"status":"success","outcome_stage":"succeeded","outcome_verified":true}""",
+            )),
+        )
+        assertTrue(checkNotNull(book.incompleteSummary()).contains("结果未确认 2"))
+    }
 }
